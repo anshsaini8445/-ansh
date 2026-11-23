@@ -23,20 +23,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * High-Craft Pixar-Grade Real 3D Plush Photo Animation Engine:
- * - Renders the user's real studio 3D plush characters (all 12 high-resolution transparent cutouts)
- *   with ZERO scary vector outlines, ZERO boxes, and ZERO clutter under the feet or around the sides.
- * - When paused & upright: renders the crisp, seamless full studio 3D plush cutout (0% CPU).
- * - When playing music, dancing, walking, dragging, falling, or flipped upside-down:
- *   independently animates all 6 real plush anatomical photo layers (Left Leg, Right Leg, Torso,
- *   Left Arm, Right Arm, Head) with Pixar squash-and-stretch, rhythmic hop, natural soft fur-tinted
- *   eye blinks, joyful cheek glow, and a cute playful tongue peek!
+ * Pixar-Grade Living 3D Plush Companion Renderer:
+ * - Renders high-resolution, tightly-cropped 3D plush characters at full grand scale (no tiny shrunk look).
+ * - ALWAYS alive: even when music is paused, gently breathes, tilts its head, blinks with adorable curved
+ *   eyelashes, and subtly wiggles its paws like a real living cartoon companion.
+ * - When music plays, tapped, dragged, or tilted: erupts into energetic full-body Pixar squash-and-stretch
+ *   hops, lively arm waves, stomping leg kicks, rhythmic head bob, rosy cheek glow, floating beat sparkles,
+ *   and a cute playful tongue peek!
  * - Zero recompositions per frame: reads MascotLiveMotionState strictly inside the Canvas draw phase.
  */
 @Composable
@@ -94,7 +94,7 @@ internal fun RealPlush3DAnimatedMascot(
         val activeVelY = liveMotion?.velY ?: 0f
 
         val activeStyle = if (danceMode == MascotDanceMode.AUTO_MIX) {
-            when (((t / 6.5f).toInt()) % 6) {
+            when (((t / 5.5f).toInt()) % 6) {
                 0 -> MascotDanceMode.TRAMPOLINE_ACROBAT
                 1 -> MascotDanceMode.BHANGRA_GROOVE
                 2 -> MascotDanceMode.DJ_BOUNCE
@@ -106,25 +106,24 @@ internal fun RealPlush3DAnimatedMascot(
             danceMode
         }
 
-        // Smooth multi-step transition curve (0f = 100% Stationary Paused, 1f = Full Living 3D Plush Dance)
+        // Smooth dance intensity (0f = living idle breathing/blinking/swaying, 1f = full cartoon dance!)
         val rawDanceWeight = if (activeHappyJump > 0) {
-            max(activeDanceTransition, 0.88f).coerceIn(0f, 1f)
+            max(activeDanceTransition, 0.95f).coerceIn(0f, 1f)
         } else {
             activeDanceTransition.coerceIn(0f, 1f)
         }
-        val headGrooveW = (rawDanceWeight / 0.40f).coerceIn(0f, 1f)
-        val armGrooveW = ((rawDanceWeight - 0.10f) / 0.50f).coerceIn(0f, 1f)
-        val legDanceW = ((rawDanceWeight - 0.20f) / 0.70f).coerceIn(0f, 1f)
-        val isDancingActive = rawDanceWeight > 0.005f
+        val headGrooveW = (rawDanceWeight / 0.35f).coerceIn(0f, 1f)
+        val armGrooveW = ((rawDanceWeight - 0.08f) / 0.45f).coerceIn(0f, 1f)
+        val legDanceW = ((rawDanceWeight - 0.14f) / 0.60f).coerceIn(0f, 1f)
+        val isDancingActive = rawDanceWeight > 0.01f
 
-        val extraLandingSquash = if (activeLandingSquash > 0) sin(activeLandingSquash * 0.48f) * 0.16f else 0f
+        val extraLandingSquash = if (activeLandingSquash > 0) sin(activeLandingSquash * 0.48f) * 0.19f else 0f
         val isPhysicsActive = activeLifted || activeUpsideDownOrFalling || abs(activeVelX) > 1.2f || abs(activeVelY) > 1.2f || activeTonguePop > 0
-        val isStationaryPaused = !isDancingActive && !isPhysicsActive && extraLandingSquash <= 0.005f
 
-        // Aspect-preserving destination bounds with generous breathing room so jumping/kicking limbs never clip!
+        // Grand, crisp aspect-preserving scale filling the box cleanly
         val bmpW = activeParts.fullCutoutBmp.width.coerceAtLeast(1).toFloat()
         val bmpH = activeParts.fullCutoutBmp.height.coerceAtLeast(1).toFloat()
-        val scaleFit = min(w / bmpW, h / bmpH) * 0.90f
+        val scaleFit = min(w / bmpW, h / bmpH) * 0.94f
         val dstW = bmpW * scaleFit
         val dstH = bmpH * scaleFit
         val baseLeft = (w - dstW) * 0.5f
@@ -132,24 +131,30 @@ internal fun RealPlush3DAnimatedMascot(
         val dstSizeInt = IntSize(dstW.roundToInt().coerceAtLeast(1), dstH.roundToInt().coerceAtLeast(1))
         val dstOffsetInt = IntOffset(baseLeft.roundToInt(), baseTop.roundToInt())
 
-        // 1. PAUSED & UPRIGHT: Crisp, seamless 100% original studio 3D plush photo (zero flicker, zero artifacts!)
-        if (isStationaryPaused) {
-            drawImage(
-                image = activeParts.fullCutoutBmp,
-                dstOffset = dstOffsetInt,
-                dstSize = dstSizeInt,
-                colorFilter = tintFilter,
-                filterQuality = FilterQuality.Medium
+        // Soft glowing beat floor shadow + joyful aura when actively dancing
+        if (isDancingActive && !activeLifted && !activeUpsideDownOrFalling) {
+            val beatPulse = (0.5f + 0.5f * sin(t * 6.4f)) * rawDanceWeight
+            val floorCenter = Offset(baseLeft + dstW * 0.5f, baseTop + dstH * 0.95f)
+            drawOval(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        breed.headphoneAccent.copy(alpha = 0.30f * beatPulse),
+                        Color.Transparent
+                    ),
+                    center = floorCenter,
+                    radius = dstW * 0.46f
+                ),
+                topLeft = Offset(floorCenter.x - dstW * 0.42f, floorCenter.y - dstH * 0.09f),
+                size = Size(dstW * 0.84f, dstH * 0.18f)
             )
-            return@Canvas
         }
 
-        // 2. LIVE 3D ANIMATED PLUSH: Real Pixar squash-and-stretch, hop, groove & 6-part limb articulation!
+        // Energetic Pixar squash-and-stretch hop + lively idle breathing!
         val jumpSpeed = when {
-            !isDancingActive -> 2.0f
-            activeStyle == MascotDanceMode.TRAMPOLINE_ACROBAT -> 4.2f
-            activeStyle == MascotDanceMode.BHANGRA_GROOVE -> 3.9f
-            else -> 3.6f
+            !isDancingActive -> 1.8f
+            activeStyle == MascotDanceMode.TRAMPOLINE_ACROBAT -> 4.6f
+            activeStyle == MascotDanceMode.BHANGRA_GROOVE -> 4.2f
+            else -> 3.9f
         }
         val jumpCycle = t * jumpSpeed
         val normPhase = ((jumpCycle / 6.2831855f) % 1f + 1f) % 1f
@@ -162,67 +167,104 @@ internal fun RealPlush3DAnimatedMascot(
         } else if (!isDancingActive) {
             airborneFactor = 0f
             crouchFactor = 0f
-        } else if (normPhase in 0.24f..0.86f) {
-            val airU = (normPhase - 0.24f) / 0.62f
+        } else if (normPhase in 0.22f..0.86f) {
+            val airU = (normPhase - 0.22f) / 0.64f
             airborneFactor = (sin(airU * 3.1415927f) * legDanceW).coerceIn(0f, 1f)
             crouchFactor = 0f
         } else {
             airborneFactor = 0f
-            val groundU = if (normPhase < 0.24f) (normPhase + 0.14f) / 0.38f else (normPhase - 0.86f) / 0.38f
+            val groundU = if (normPhase < 0.22f) (normPhase + 0.14f) / 0.36f else (normPhase - 0.86f) / 0.36f
             crouchFactor = (sin(groundU * 3.1415927f) * legDanceW).coerceIn(0f, 1f)
         }
 
         val totalCrouch = (crouchFactor + extraLandingSquash).coerceIn(0f, 1.0f)
-        val stuntBoost = if (activeHappyJump > 0) 1.18f else 1.0f
+        val stuntBoost = if (activeHappyJump > 0) 1.24f else 1.0f
+        val idleFloatY = if (!isDancingActive && !isPhysicsActive) sin(t * 2.1f) * dstH * 0.012f else 0f
         val hopY = when {
-            activeLifted || activeUpsideDownOrFalling -> -dstH * 0.03f
-            else -> (-airborneFactor * dstH * 0.082f * stuntBoost + totalCrouch * dstH * 0.022f) * legDanceW
+            activeLifted || activeUpsideDownOrFalling -> -dstH * 0.035f
+            isDancingActive -> (-airborneFactor * dstH * 0.120f * stuntBoost + totalCrouch * dstH * 0.030f) * legDanceW
+            else -> idleFloatY
         }
-        val bodySwayX = if (activeLifted) 0f else sin(t * 2.9f) * dstW * 0.024f * legDanceW
+        val idleSwayX = if (!isDancingActive && !isPhysicsActive) sin(t * 1.4f) * dstW * 0.012f else 0f
+        val bodySwayX = if (activeLifted) 0f else if (isDancingActive) sin(t * 3.2f) * dstW * 0.042f * legDanceW else idleSwayX
         val bodyTiltDeg = when {
-            activeUpsideDownOrFalling -> sin(t * 10f) * 8f
-            activeStyle == MascotDanceMode.BHANGRA_GROOVE -> sin(t * 3.8f) * 7.5f * armGrooveW
-            activeStyle == MascotDanceMode.ZERO_G_FLOAT -> sin(t * 2.4f) * 6.5f * headGrooveW
-            else -> sin(t * 3.2f) * 5.0f * legDanceW
+            activeUpsideDownOrFalling -> sin(t * 11f) * 11f
+            isDancingActive && activeStyle == MascotDanceMode.BHANGRA_GROOVE -> sin(t * 4.2f) * 10.5f * armGrooveW
+            isDancingActive && activeStyle == MascotDanceMode.ZERO_G_FLOAT -> sin(t * 2.8f) * 9.0f * headGrooveW
+            isDancingActive -> sin(t * 3.5f) * 7.5f * legDanceW
+            else -> sin(t * 1.5f) * 2.6f // cute gentle alive idle sway!
         }
-        val squashX = 1.0f - airborneFactor * 0.045f + totalCrouch * 0.085f
-        val stretchY = 1.0f + airborneFactor * 0.055f - totalCrouch * 0.075f
-        val breathScale = 1.0f + sin(t * 4.4f) * 0.022f * headGrooveW
 
-        // Independent limb kinematics for the 6 real plush photo layers
+        val idleBreath = sin(t * 2.3f) * 0.024f
+        val squashX = (1.0f - airborneFactor * 0.075f + totalCrouch * 0.125f) + (if (!isDancingActive) idleBreath else 0f)
+        val stretchY = (1.0f + airborneFactor * 0.085f - totalCrouch * 0.110f) - (if (!isDancingActive) idleBreath * 0.85f else 0f)
+        val torsoBreathScale = 1.0f + sin(t * (if (isDancingActive) 4.8f else 2.3f)) * (if (isDancingActive) 0.034f * headGrooveW else 0.022f)
+
+        // Independent lively limb kinematics for all 6 real plush layers
         val legWave = if (activeLifted || activeUpsideDownOrFalling) {
-            sin(t * 13.5f)
+            sin(t * 14.5f)
         } else if (activeWalking) {
-            sin(activeWalkStride * 1.6f)
+            sin(activeWalkStride * 1.8f)
         } else {
-            sin(t * 5.6f)
+            sin(t * 6.0f)
         }
-        val leftLegDeg = legWave * (if (activeLifted || activeUpsideDownOrFalling) 22f else 15f * legDanceW)
-        val rightLegDeg = -legWave * (if (activeLifted || activeUpsideDownOrFalling) 22f else 15f * legDanceW)
-        val leftLegLiftY = -max(0f, -legWave) * dstH * (if (activeLifted || activeUpsideDownOrFalling) 0.032f else 0.026f * legDanceW)
-        val rightLegLiftY = -max(0f, legWave) * dstH * (if (activeLifted || activeUpsideDownOrFalling) 0.032f else 0.026f * legDanceW)
+        val leftLegDeg = when {
+            activeLifted || activeUpsideDownOrFalling -> legWave * 28f
+            isDancingActive -> legWave * 23f * legDanceW
+            else -> sin(t * 1.9f) * 2.4f
+        }
+        val rightLegDeg = when {
+            activeLifted || activeUpsideDownOrFalling -> -legWave * 28f
+            isDancingActive -> -legWave * 23f * legDanceW
+            else -> -sin(t * 1.9f) * 2.4f
+        }
+        val leftLegLiftY = when {
+            activeLifted || activeUpsideDownOrFalling -> -max(0f, -legWave) * dstH * 0.042f
+            isDancingActive -> -max(0f, -legWave) * dstH * 0.044f * legDanceW
+            else -> 0f
+        }
+        val rightLegLiftY = when {
+            activeLifted || activeUpsideDownOrFalling -> -max(0f, legWave) * dstH * 0.042f
+            isDancingActive -> -max(0f, legWave) * dstH * 0.044f * legDanceW
+            else -> 0f
+        }
 
         val armWave = if (activeLifted || activeUpsideDownOrFalling) {
-            sin(t * 14.5f)
+            sin(t * 15.5f)
+        } else if (isDancingActive) {
+            sin(t * 5.2f)
         } else {
-            sin(t * 4.8f)
+            sin(t * 2.1f)
         }
-        val cheerLiftDeg = if (airborneFactor > 0.25f || activeHappyJump > 0) 14f * armGrooveW else 0f
-        val leftArmDeg = (-armWave * (if (activeLifted || activeUpsideDownOrFalling) 32f else 18f * armGrooveW)) + cheerLiftDeg
-        val rightArmDeg = (armWave * (if (activeLifted || activeUpsideDownOrFalling) 32f else 18f * armGrooveW)) - cheerLiftDeg
+        val cheerLiftDeg = if (airborneFactor > 0.20f || activeHappyJump > 0) 22f * armGrooveW else 0f
+        val leftArmDeg = when {
+            activeLifted || activeUpsideDownOrFalling -> (-armWave * 38f) + 18f
+            isDancingActive -> (-armWave * 28f * armGrooveW) + cheerLiftDeg
+            else -> -armWave * 5.5f // cute alive paw wiggle while idle!
+        }
+        val rightArmDeg = when {
+            activeLifted || activeUpsideDownOrFalling -> (armWave * 38f) - 18f
+            isDancingActive -> (armWave * 28f * armGrooveW) - cheerLiftDeg
+            else -> armWave * 5.5f
+        }
 
         val headBobDeg = when {
-            activeUpsideDownOrFalling -> sin(t * 11f) * 10f
-            activeStyle == MascotDanceMode.DJ_BOUNCE -> sin(t * 5.2f) * 9.5f * headGrooveW
-            else -> sin(t * 3.9f) * 8.0f * headGrooveW
+            activeUpsideDownOrFalling -> sin(t * 12f) * 13f
+            isDancingActive && activeStyle == MascotDanceMode.DJ_BOUNCE -> sin(t * 5.6f) * 12.5f * headGrooveW
+            isDancingActive -> sin(t * 4.2f) * 10.5f * headGrooveW
+            else -> sin(t * 1.6f) * 4.8f // adorable curious head tilt even when paused!
         }
-        val headBounceY = sin(t * 5.2f) * dstH * 0.014f * headGrooveW
+        val headBounceY = if (isDancingActive) {
+            sin(t * 5.6f) * dstH * 0.022f * headGrooveW
+        } else {
+            sin(t * 2.3f) * dstH * 0.008f
+        }
 
         val feetPivot = Offset(baseLeft + dstW * 0.5f, baseTop + dstH * 0.90f)
         val leftHipPivot = Offset(baseLeft + dstW * 0.37f, baseTop + dstH * 0.72f)
         val rightHipPivot = Offset(baseLeft + dstW * 0.63f, baseTop + dstH * 0.72f)
-        val leftShoulderPivot = Offset(baseLeft + dstW * 0.31f, baseTop + dstH * 0.50f)
-        val rightShoulderPivot = Offset(baseLeft + dstW * 0.69f, baseTop + dstH * 0.50f)
+        val leftShoulderPivot = Offset(baseLeft + dstW * 0.30f, baseTop + dstH * 0.50f)
+        val rightShoulderPivot = Offset(baseLeft + dstW * 0.70f, baseTop + dstH * 0.50f)
         val neckPivot = Offset(baseLeft + dstW * 0.50f, baseTop + dstH * 0.47f)
 
         withTransform({
@@ -256,11 +298,11 @@ internal fun RealPlush3DAnimatedMascot(
                 )
             }
 
-            // Layer 2: Real Plush Torso with soft breathing pulse
+            // Layer 2: Real Plush Torso with soft alive breathing pulse
             withTransform({
                 scale(
-                    scaleX = breathScale,
-                    scaleY = 2f - breathScale,
+                    scaleX = torsoBreathScale,
+                    scaleY = 2f - torsoBreathScale,
                     pivot = Offset(baseLeft + dstW * 0.5f, baseTop + dstH * 0.62f)
                 )
             }) {
@@ -273,7 +315,7 @@ internal fun RealPlush3DAnimatedMascot(
                 )
             }
 
-            // Layer 3: Left & Right Real Fluffy Plush Arms & Pink Paw Pads
+            // Layer 3: Left & Right Real Fluffy Plush Arms & Paws
             withTransform({
                 rotate(degrees = leftArmDeg, pivot = leftShoulderPivot)
             }) {
@@ -297,7 +339,7 @@ internal fun RealPlush3DAnimatedMascot(
                 )
             }
 
-            // Layer 4: Real Plush Head & Headphones with rhythmic bob, natural soft blink & playful tongue peek
+            // Layer 4: Real Plush Head & Headphones with rhythmic bob, adorable natural blink & tongue peek
             withTransform({
                 translate(top = headBounceY)
                 rotate(degrees = headBobDeg, pivot = neckPivot)
@@ -311,15 +353,15 @@ internal fun RealPlush3DAnimatedMascot(
                 )
 
                 // Soft natural fur-tinted blink with adorable curved Pixar smiling eyelash arcs
-                val blinkPhase = ((t * 0.42f) % 1f + 1f) % 1f
-                val blinkClose = if (blinkPhase > 0.92f) {
-                    sin(((blinkPhase - 0.92f) / 0.08f) * 3.1415927f).coerceIn(0f, 1f)
+                val blinkPhase = ((t * 0.34f) % 1f + 1f) % 1f
+                val blinkClose = if (blinkPhase > 0.91f) {
+                    sin(((blinkPhase - 0.91f) / 0.09f) * 3.1415927f).coerceIn(0f, 1f)
                 } else 0f
-                if (blinkClose > 0.16f) {
+                if (blinkClose > 0.14f) {
                     val eyeR = dstW * faceRig.eyeRadiusRatio
-                    val lidColor = (customFurColor ?: breed.primaryFur).copy(alpha = 0.94f * blinkClose)
-                    val lashColor = Color(0xFF3E2723).copy(alpha = 0.78f * blinkClose)
-                    val lashStroke = Stroke(width = (dstW * 0.011f).coerceAtLeast(1.4f), cap = StrokeCap.Round)
+                    val lidColor = (customFurColor ?: breed.primaryFur).copy(alpha = 0.95f * blinkClose)
+                    val lashColor = Color(0xFF3E2723).copy(alpha = 0.82f * blinkClose)
+                    val lashStroke = Stroke(width = (dstW * 0.012f).coerceAtLeast(1.5f), cap = StrokeCap.Round)
                     val lEye = Offset(baseLeft + dstW * faceRig.leftEyeX, baseTop + dstH * faceRig.leftEyeY)
                     val rEye = Offset(baseLeft + dstW * faceRig.rightEyeX, baseTop + dstH * faceRig.rightEyeY)
                     drawOval(
@@ -332,7 +374,7 @@ internal fun RealPlush3DAnimatedMascot(
                         topLeft = Offset(rEye.x - eyeR * 1.06f, rEye.y - eyeR * 1.02f),
                         size = Size(eyeR * 2.12f, eyeR * 2.02f * blinkClose)
                     )
-                    if (blinkClose > 0.55f) {
+                    if (blinkClose > 0.50f) {
                         val arcTop = lEye.y - eyeR * 0.28f
                         drawArc(
                             color = lashColor,
@@ -355,10 +397,10 @@ internal fun RealPlush3DAnimatedMascot(
                     }
                 }
 
-                // Soft joyful rosy cheek glow pulse during upbeat jumps
-                if (airborneFactor > 0.35f || activeHappyJump > 0) {
-                    val blushAlpha = (0.18f * max(airborneFactor, if (activeHappyJump > 0) 0.80f else 0f)).coerceIn(0f, 0.22f)
-                    val blushR = dstW * 0.062f
+                // Joyful rosy cheek glow pulse during upbeat jumps & happy taps
+                if (airborneFactor > 0.25f || activeHappyJump > 0) {
+                    val blushAlpha = (0.24f * max(airborneFactor, if (activeHappyJump > 0) 0.90f else 0f)).coerceIn(0f, 0.28f)
+                    val blushR = dstW * 0.068f
                     drawCircle(
                         color = Color(0xFFFF6E9C).copy(alpha = blushAlpha),
                         radius = blushR,
@@ -371,19 +413,19 @@ internal fun RealPlush3DAnimatedMascot(
                     )
                 }
 
-                // Cute glossy pink tongue peek on tap, drag, upside-down flip, or joyful peak beat jump (zero Path alloc!)
-                val showCuteTongue = activeTonguePop > 0 || activeUpsideDownOrFalling || activeLifted || (activeHappyJump > 4)
+                // Cute glossy pink tongue peek on tap, drag, upside-down flip, or joyful peak beat jump!
+                val showCuteTongue = activeTonguePop > 0 || activeUpsideDownOrFalling || activeLifted || (activeHappyJump > 3) || (isDancingActive && airborneFactor > 0.78f)
                 if (showCuteTongue) {
                     val tongueStrength = when {
                         activeUpsideDownOrFalling -> 1.0f
-                        activeTonguePop > 0 -> (activeTonguePop / 22f).coerceIn(0.48f, 1.0f)
-                        activeHappyJump > 4 -> 0.80f
-                        else -> 0.72f
+                        activeTonguePop > 0 -> (activeTonguePop / 20f).coerceIn(0.55f, 1.0f)
+                        activeHappyJump > 3 -> 0.88f
+                        else -> 0.75f
                     }
                     val mouthPos = Offset(baseLeft + dstW * faceRig.mouthX, baseTop + dstH * faceRig.mouthY)
-                    val tongueW = dstW * 0.084f
-                    val tongueH = dstH * 0.062f * tongueStrength
-                    val wagX = sin(t * 14f) * dstW * 0.015f
+                    val tongueW = dstW * 0.092f
+                    val tongueH = dstH * 0.068f * tongueStrength
+                    val wagX = sin(t * 14f) * dstW * 0.018f
                     tonguePath.reset()
                     tonguePath.moveTo(mouthPos.x - tongueW * 0.48f, mouthPos.y)
                     tonguePath.cubicTo(
@@ -406,14 +448,34 @@ internal fun RealPlush3DAnimatedMascot(
                         )
                     )
                     drawLine(
-                        color = Color(0xFFAD1457).copy(alpha = 0.42f),
+                        color = Color(0xFFAD1457).copy(alpha = 0.45f),
                         start = Offset(mouthPos.x, mouthPos.y + tongueH * 0.14f),
                         end = Offset(mouthPos.x + wagX * 0.65f, mouthPos.y + tongueH * 0.72f),
-                        strokeWidth = (dstW * 0.008f).coerceAtLeast(1f),
+                        strokeWidth = (dstW * 0.009f).coerceAtLeast(1.1f),
                         cap = StrokeCap.Round
                     )
                 }
             }
+        }
+
+        // Joyful floating beat sparkles orbiting near headphones ONLY when dancing or happy-jumping!
+        if (isDancingActive || activeHappyJump > 0) {
+            val sparkleIntensity = max(rawDanceWeight, if (activeHappyJump > 0) 0.9f else 0f)
+            val notePhase1 = ((t * 0.55f) % 1f + 1f) % 1f
+            val notePhase2 = (((t * 0.55f) + 0.5f) % 1f + 1f) % 1f
+            val alpha1 = sin(notePhase1 * 3.1415927f) * 0.85f * sparkleIntensity
+            val alpha2 = sin(notePhase2 * 3.1415927f) * 0.85f * sparkleIntensity
+            val rDot = (dstW * 0.026f).coerceAtLeast(2.4f)
+            val p1 = Offset(
+                baseLeft + dstW * (0.14f + sin(t * 2.4f) * 0.04f),
+                baseTop + dstH * (0.28f - notePhase1 * 0.22f)
+            )
+            val p2 = Offset(
+                baseLeft + dstW * (0.86f + cos(t * 2.1f) * 0.04f),
+                baseTop + dstH * (0.26f - notePhase2 * 0.22f)
+            )
+            drawCircle(color = breed.headphoneAccent.copy(alpha = alpha1), radius = rDot, center = p1)
+            drawCircle(color = Color(0xFFFFD54F).copy(alpha = alpha2), radius = rDot * 0.9f, center = p2)
         }
     }
 }

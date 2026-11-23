@@ -655,11 +655,11 @@ fun MeToolkitScreen(
                                         fontSize = 11.sp
                                     )
                                     listOf(
-                                        64 to (if (isHindi) "छोटा (S)" else "S (64dp)"),
-                                        88 to (if (isHindi) "मध्यम (M)" else "M (88dp)"),
-                                        110 to (if (isHindi) "बड़ा (L)" else "L (110dp)"),
-                                        132 to (if (isHindi) "विशाल (XL)" else "XL (132dp)"),
-                                        148 to "XXL"
+                                        124 to (if (isHindi) "छोटा (S)" else "S (124dp)"),
+                                        152 to (if (isHindi) "मध्यम (M)" else "M (152dp)"),
+                                        176 to (if (isHindi) "बड़ा (L)" else "L (176dp)"),
+                                        196 to (if (isHindi) "विशाल (XL)" else "XL (196dp)"),
+                                        210 to "XXL"
                                     ).forEach { (size, label) ->
                                         val isSelectedSize = companionSizeDp == size
                                         Box(
@@ -1573,11 +1573,11 @@ fun MeToolkitScreen(
                             fontSize = 11.5.sp
                         )
                         listOf(
-                            64 to (if (isHindi) "छोटा (S)" else "S (64dp)"),
-                            88 to (if (isHindi) "मध्यम (M)" else "M (88dp)"),
-                            110 to (if (isHindi) "बड़ा (L)" else "L (110dp)"),
-                            132 to (if (isHindi) "विशाल (XL)" else "XL (132dp)"),
-                            148 to "XXL (148dp)"
+                            124 to (if (isHindi) "छोटा (S)" else "S (124dp)"),
+                            152 to (if (isHindi) "मध्यम (M)" else "M (152dp)"),
+                            176 to (if (isHindi) "बड़ा (L)" else "L (176dp)"),
+                            196 to (if (isHindi) "विशाल (XL)" else "XL (196dp)"),
+                            210 to "XXL (210dp)"
                         ).forEach { (size, label) ->
                             val isSelectedSize = companionSizeDp == size
                             Box(

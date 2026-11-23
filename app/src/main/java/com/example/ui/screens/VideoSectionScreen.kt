@@ -244,13 +244,13 @@ fun VideoSectionScreen(
         if (combined.isNotEmpty()) combined else videos.distinctBy { it.id }
     }
 
-    // Sort videos while ALWAYS keeping Pending / Half-Downloaded videos at #1 VERY TOP,
-    // followed by WhatsApp / WhatsApp Business Status videos right below Pending, then regular videos!
-    val sortedVideos = remember(videos, whatsAppStatuses, favoriteVideos, sortCriteria, sortNewToOld, openedFolderName, isViewingFavouriteFolder) {
+    // Sort videos while ALWAYS keeping Pending / Half-Downloaded videos at #1 VERY TOP!
+    // Keep .Statuses clips cleanly inside the Status tab & Folder tab so Video tab stays clean and uncluttered.
+    val sortedVideos = remember(videos, favoriteVideos, sortCriteria, sortNewToOld, openedFolderName, isViewingFavouriteFolder) {
         val base = when {
             isViewingFavouriteFolder -> favoriteVideos
             openedFolderName != null -> videos.filter { it.folderName == openedFolderName }
-            else -> (videos + whatsAppStatuses)
+            else -> videos.filterNot { !it.isPartialDownload && DeepMediaScanner.isWhatsAppStatusVideo(it) }
         }.distinctBy { it.path }.distinctBy { it.id }
 
         val comparator = when (sortCriteria) {
@@ -260,10 +260,8 @@ fun VideoSectionScreen(
             else -> compareBy<MediaItem> { it.dateAdded } // "Date"
         }
         val sortedNormal = if (sortNewToOld) base.sortedWith(comparator.reversed()) else base.sortedWith(comparator)
-        val pendingList = sortedNormal.filter { it.isPartialDownload }
-        val statusTopList = sortedNormal.filter { !it.isPartialDownload && DeepMediaScanner.isWhatsAppStatusVideo(it) }
-        val regularList = sortedNormal.filter { !it.isPartialDownload && !DeepMediaScanner.isWhatsAppStatusVideo(it) }
-        (pendingList + statusTopList + regularList).distinctBy { it.id }
+        val (pendingList, regularList) = sortedNormal.partition { it.isPartialDownload }
+        (pendingList + regularList).distinctBy { it.id }
     }
 
     val historyVideos = remember(history) {
@@ -733,32 +731,14 @@ fun VideoSectionScreen(
                 val pageTab = subTabKeys[page]
                 when (pageTab) {
                     "Video" -> {
-                        val showTopStatusAndPendingHub = !isMultiSelectMode && openedFolderName == null && !isViewingFavouriteFolder
-                        val pendingCount = remember(sortedVideos) { sortedVideos.count { it.isPartialDownload } }
                         if (sortedVideos.isEmpty()) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                                    .padding(32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
-                                if (showTopStatusAndPendingHub) {
-                                    TopWhatsAppStatusAndPendingHub(
-                                        whatsAppStatuses = whatsAppStatuses,
-                                        pendingCount = pendingCount,
-                                        hasWaSafAccess = hasWaSafAccess,
-                                        hasWaBizSafAccess = hasWaBizSafAccess,
-                                        hasDownloadsSafAccess = hasDownloadsSafAccess,
-                                        isHindi = isHindi,
-                                        onPlayStatus = onPlayVideo,
-                                        onOpenAllStatuses = { switchSubTab("Status") },
-                                        onConnectWa = { requestSafFolder(DeepMediaScanner.SafFolderTarget.WHATSAPP_STATUS) },
-                                        onConnectWaBiz = { requestSafFolder(DeepMediaScanner.SafFolderTarget.WHATSAPP_BUSINESS_STATUS) },
-                                        onConnectPendingDownloads = { requestSafFolder(DeepMediaScanner.SafFolderTarget.DOWNLOADS_PENDING) }
-                                    )
-                                    Spacer(modifier = Modifier.height(28.dp))
-                                }
                                 Icon(
                                     imageVector = Icons.Default.VideoLibrary,
                                     contentDescription = null,
@@ -813,26 +793,6 @@ fun VideoSectionScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                if (showTopStatusAndPendingHub) {
-                                    item(
-                                        key = "top_wa_status_pending_hub_grid",
-                                        span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }
-                                    ) {
-                                        TopWhatsAppStatusAndPendingHub(
-                                            whatsAppStatuses = whatsAppStatuses,
-                                            pendingCount = pendingCount,
-                                            hasWaSafAccess = hasWaSafAccess,
-                                            hasWaBizSafAccess = hasWaBizSafAccess,
-                                            hasDownloadsSafAccess = hasDownloadsSafAccess,
-                                            isHindi = isHindi,
-                                            onPlayStatus = onPlayVideo,
-                                            onOpenAllStatuses = { switchSubTab("Status") },
-                                            onConnectWa = { requestSafFolder(DeepMediaScanner.SafFolderTarget.WHATSAPP_STATUS) },
-                                            onConnectWaBiz = { requestSafFolder(DeepMediaScanner.SafFolderTarget.WHATSAPP_BUSINESS_STATUS) },
-                                            onConnectPendingDownloads = { requestSafFolder(DeepMediaScanner.SafFolderTarget.DOWNLOADS_PENDING) }
-                                        )
-                                    }
-                                }
                                 items(sortedVideos, key = { it.id }) { video ->
                                     val isSelected = video.id in selectedIds
                                     VideoGridCard(
@@ -864,23 +824,6 @@ fun VideoSectionScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                if (showTopStatusAndPendingHub) {
-                                    item(key = "top_wa_status_pending_hub_list") {
-                                        TopWhatsAppStatusAndPendingHub(
-                                            whatsAppStatuses = whatsAppStatuses,
-                                            pendingCount = pendingCount,
-                                            hasWaSafAccess = hasWaSafAccess,
-                                            hasWaBizSafAccess = hasWaBizSafAccess,
-                                            hasDownloadsSafAccess = hasDownloadsSafAccess,
-                                            isHindi = isHindi,
-                                            onPlayStatus = onPlayVideo,
-                                            onOpenAllStatuses = { switchSubTab("Status") },
-                                            onConnectWa = { requestSafFolder(DeepMediaScanner.SafFolderTarget.WHATSAPP_STATUS) },
-                                            onConnectWaBiz = { requestSafFolder(DeepMediaScanner.SafFolderTarget.WHATSAPP_BUSINESS_STATUS) },
-                                            onConnectPendingDownloads = { requestSafFolder(DeepMediaScanner.SafFolderTarget.DOWNLOADS_PENDING) }
-                                        )
-                                    }
-                                }
                                 items(sortedVideos, key = { it.id }) { video ->
                                     val isSelected = video.id in selectedIds
                                     VideoDetailedRowItem(
@@ -2053,13 +1996,19 @@ private fun StatusReelsVerticalPagerView(
             ) {
                 itemsIndexed(displayReels, key = { _, it -> "status_grid_${it.id}" }) { idx, video ->
                     val isLiked = favorites.any { it.id == video.id }
+                    val waSource = DeepMediaScanner.statusSourceLabel(video)
+                    val cardAccent = when (waSource) {
+                        "WhatsApp Business" -> Color(0xFF00BFA5)
+                        "WhatsApp" -> Color(0xFF25D366)
+                        else -> Color(0xFFFF2A6D)
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(210.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .height(216.dp)
+                            .clip(RoundedCornerShape(18.dp))
                             .background(HybridCardBg)
-                            .border(1.dp, Color(0xFFFF2A6D).copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            .border(1.dp, cardAccent.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
                             .clickable {
                                 isStatusGridWallMode = false
                                 coroutineScope.launch {
@@ -2073,7 +2022,7 @@ private fun StatusReelsVerticalPagerView(
                                 .fillMaxSize()
                                 .background(
                                     Brush.verticalGradient(
-                                        listOf(Color.Transparent, Color(0xCC000000))
+                                        listOf(Color(0x44000000), Color.Transparent, Color(0xDD000000))
                                     )
                                 )
                         )
@@ -2081,9 +2030,9 @@ private fun StatusReelsVerticalPagerView(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .padding(8.dp)
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(Color(0xCC000000))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
                         ) {
                             Text(
                                 text = "▶ ${video.formattedDuration}",
@@ -2096,31 +2045,47 @@ private fun StatusReelsVerticalPagerView(
                             onClick = { onToggleLike(video) },
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .size(34.dp)
+                                .size(36.dp)
                         ) {
                             Icon(
                                 imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                contentDescription = null,
+                                contentDescription = "Like Status",
                                 tint = if (isLiked) Color(0xFFFF1744) else Color.White,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
-                                .padding(10.dp)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            if (waSource != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(cardAccent.copy(alpha = 0.90f))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = waSource,
+                                        color = Color.Black,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
                             Text(
                                 text = video.cleanTitle,
                                 color = Color.White,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = video.formattedSize,
-                                color = Color.White.copy(alpha = 0.7f),
+                                color = Color.White.copy(alpha = 0.72f),
                                 fontSize = 10.sp
                             )
                         }
@@ -2934,6 +2899,9 @@ private fun StatusReelsVerticalPagerView(
                             .align(Alignment.BottomStart)
                             .padding(start = 16.dp, end = 84.dp, bottom = 22.dp)
                     ) {
+                        val reelWaSource = remember(video.id, video.folderName, video.path) {
+                            DeepMediaScanner.statusSourceLabel(video)
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2942,30 +2910,22 @@ private fun StatusReelsVerticalPagerView(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
                                     .background(
-                                        Brush.horizontalGradient(
-                                            listOf(Color(0xFFFF2A6D), Color(0xFFFF6D00))
-                                        )
+                                        when (reelWaSource) {
+                                            "WhatsApp Business" -> Brush.horizontalGradient(listOf(Color(0xFF00BFA5), Color(0xFF00897B)))
+                                            "WhatsApp" -> Brush.horizontalGradient(listOf(Color(0xFF25D366), Color(0xFF128C7E)))
+                                            else -> Brush.horizontalGradient(listOf(Color(0xFFFF2A6D), Color(0xFFFF6D00)))
+                                        }
                                     )
                                     .padding(horizontal = 10.dp, vertical = 3.dp)
                             ) {
                                 Text(
-                                    text = if (isHindi) "🔥 रील्स • ${video.formattedDuration}" else "🔥 REELS • ${video.formattedDuration}",
-                                    color = Color.White,
+                                    text = when (reelWaSource) {
+                                        "WhatsApp Business" -> "WhatsApp Business • ${video.formattedDuration}"
+                                        "WhatsApp" -> "WhatsApp • ${video.formattedDuration}"
+                                        else -> if (isHindi) "रील्स • ${video.formattedDuration}" else "REELS • ${video.formattedDuration}"
+                                    },
+                                    color = if (reelWaSource != null) Color.Black else Color.White,
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(HybridEmerald.copy(alpha = 0.24f))
-                                    .border(1.dp, HybridEmerald.copy(alpha = 0.75f), RoundedCornerShape(50))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                            ) {
-                                Text(
-                                    text = if (isSoftwareReelFallback) "⚡ Smart HD" else "✨ ${video.resolution} Glow",
-                                    color = HybridEmerald,
-                                    fontSize = 9.5.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             }
@@ -3940,272 +3900,6 @@ private fun VideoGridCard(
                     tint = HybridTextSecondary,
                     modifier = Modifier.size(18.dp)
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TopWhatsAppStatusAndPendingHub(
-    whatsAppStatuses: List<MediaItem>,
-    pendingCount: Int,
-    hasWaSafAccess: Boolean,
-    hasWaBizSafAccess: Boolean,
-    hasDownloadsSafAccess: Boolean,
-    isHindi: Boolean,
-    onPlayStatus: (MediaItem) -> Unit,
-    onOpenAllStatuses: () -> Unit,
-    onConnectWa: () -> Unit,
-    onConnectWaBiz: () -> Unit,
-    onConnectPendingDownloads: () -> Unit
-) {
-    val isAndroid11Plus = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
-    val needsWaConnect = isAndroid11Plus && !hasWaSafAccess && whatsAppStatuses.none { DeepMediaScanner.statusSourceLabel(it) == "WhatsApp" }
-    val needsWaBizConnect = isAndroid11Plus && !hasWaBizSafAccess && whatsAppStatuses.none { DeepMediaScanner.statusSourceLabel(it) == "WhatsApp Business" }
-    val needsPendingDownloadsConnect = isAndroid11Plus && !hasDownloadsSafAccess && pendingCount == 0
-
-    if (whatsAppStatuses.isEmpty() && pendingCount == 0 && !needsWaConnect && !needsWaBizConnect && !needsPendingDownloadsConnect) {
-        return
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // Active Pending Banner (when partial/half-downloaded videos are found at top)
-        if (pendingCount > 0) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0x28FF9100))
-                    .border(1.dp, Color(0x88FF9100), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Downloading,
-                    contentDescription = null,
-                    tint = Color(0xFFFFAB40),
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = if (isHindi) {
-                        "पेंडिंग वीडियो ($pendingCount) — आधी डाउनलोड वीडियो सबसे ऊपर"
-                    } else {
-                        "Pending Videos ($pendingCount) — Half-Downloaded Pinned First"
-                    },
-                    color = Color(0xFFFFD180),
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        // Top WhatsApp & WhatsApp Business Status Section
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(HybridCardBg)
-                .border(1.dp, HybridCardBorder, RoundedCornerShape(14.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SlowMotionVideo,
-                        contentDescription = null,
-                        tint = Color(0xFF25D366),
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Text(
-                        text = if (isHindi) {
-                            "WhatsApp & Business स्टेटस (${whatsAppStatuses.size})"
-                        } else {
-                            "WhatsApp & Business Status (${whatsAppStatuses.size})"
-                        },
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (whatsAppStatuses.isNotEmpty()) {
-                    Text(
-                        text = if (isHindi) "सभी देखें" else "View All",
-                        color = HybridEmerald,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onOpenAllStatuses() }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                            .testTag("top_status_view_all_btn")
-                    )
-                }
-            }
-
-            // Real WhatsApp & WhatsApp Business Status video strip with clear badge underneath each video
-            if (whatsAppStatuses.isNotEmpty()) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    items(whatsAppStatuses.take(20), key = { "top_wa_${it.id}" }) { statusVideo ->
-                        val sourceLabel = DeepMediaScanner.statusSourceLabel(statusVideo) ?: "WhatsApp"
-                        val isBiz = sourceLabel == "WhatsApp Business"
-                        val tagColor = if (isBiz) Color(0xFF00BFA5) else Color(0xFF25D366)
-                        Column(
-                            modifier = Modifier
-                                .width(112.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF0C1422))
-                                .border(1.dp, tagColor.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                                .clickable { onPlayStatus(statusVideo) }
-                                .padding(bottom = 6.dp)
-                                .testTag("top_wa_status_card_${statusVideo.id}")
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(74.dp)
-                                    .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                            ) {
-                                GuaranteedVideoThumbnail(video = statusVideo, modifier = Modifier.fillMaxSize())
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.Center)
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0x99000000)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.PlayArrow,
-                                        contentDescription = "Play Status",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(4.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(Color(0xB3000000))
-                                        .padding(horizontal = 4.dp, vertical = 1.dp)
-                                ) {
-                                    Text(
-                                        text = statusVideo.formattedDuration,
-                                        color = Color.White,
-                                        fontSize = 8.5.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(5.dp))
-                            Text(
-                                text = sourceLabel,
-                                color = tagColor,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 6.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Clean 1-tap connect chips (auto-hide as soon as each folder is connected on Android 11+)
-            if (needsWaConnect || needsWaBizConnect || needsPendingDownloadsConnect) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (needsWaConnect) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0xFF25D366).copy(alpha = 0.18f))
-                                .border(1.dp, Color(0xFF25D366).copy(alpha = 0.7f), RoundedCornerShape(50))
-                                .clickable { onConnectWa() }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .testTag("connect_wa_status_btn"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Default.AddCircleOutline, contentDescription = null, tint = Color(0xFF25D366), modifier = Modifier.size(14.dp))
-                            Text(
-                                text = "WhatsApp Status",
-                                color = Color(0xFF25D366),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                    }
-                    if (needsWaBizConnect) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0xFF00BFA5).copy(alpha = 0.18f))
-                                .border(1.dp, Color(0xFF00BFA5).copy(alpha = 0.7f), RoundedCornerShape(50))
-                                .clickable { onConnectWaBiz() }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .testTag("connect_wa_biz_status_btn"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Default.AddCircleOutline, contentDescription = null, tint = Color(0xFF00BFA5), modifier = Modifier.size(14.dp))
-                            Text(
-                                text = "WhatsApp Business",
-                                color = Color(0xFF00BFA5),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                    }
-                    if (needsPendingDownloadsConnect) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0xFFFF9100).copy(alpha = 0.16f))
-                                .border(1.dp, Color(0xFFFF9100).copy(alpha = 0.7f), RoundedCornerShape(50))
-                                .clickable { onConnectPendingDownloads() }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .testTag("connect_pending_downloads_btn"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Default.Downloading, contentDescription = null, tint = Color(0xFFFFAB40), modifier = Modifier.size(14.dp))
-                            Text(
-                                text = if (isHindi) "पेंडिंग डाउनलोड स्कैन" else "Pending Downloads",
-                                color = Color(0xFFFFAB40),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                    }
-                }
             }
         }
     }

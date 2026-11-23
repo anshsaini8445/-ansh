@@ -548,7 +548,7 @@ class PlayerViewModel(application: Application) :
     val companionBreed: StateFlow<String> = _companionBreed.asStateFlow()
 
     private val _companionSizeDp = MutableStateFlow(
-        prefs.getInt("saved_companion_size_dp_v3", 112)
+        prefs.getInt("saved_companion_size_dp_v4", 152)
     )
     val companionSizeDp: StateFlow<Int> = _companionSizeDp.asStateFlow()
 
@@ -2048,9 +2048,10 @@ class PlayerViewModel(application: Application) :
     }
 
     fun setCompanionSize(sizeDp: Int) {
-        val clamped = sizeDp.coerceIn(72, 176)
+        val clamped = sizeDp.coerceIn(112, 210)
         _companionSizeDp.value = clamped
         prefs.edit()
+            .putInt("saved_companion_size_dp_v4", clamped)
             .putInt("saved_companion_size_dp_v3", clamped)
             .putInt("saved_companion_size_dp_v2", clamped)
             .apply()

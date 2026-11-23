@@ -705,25 +705,29 @@ internal object MascotTransparentBitmapCache {
         articulatedPartsCache[breed.drawableResId]?.let { return@withContext it }
         try {
             val opts = BitmapFactory.Options().apply {
-                inSampleSize = 2
+                inSampleSize = 1
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             val raw = BitmapFactory.decodeResource(context.resources, breed.drawableResId, opts)
                 ?: return@withContext null
 
-            val targetW = 300
-            val targetH = ((raw.height.toFloat() / raw.width.coerceAtLeast(1)) * targetW).toInt().coerceAtLeast(300)
+            val targetW = 420
+            val targetH = ((raw.height.toFloat() / raw.width.coerceAtLeast(1)) * targetW).toInt().coerceAtLeast(420)
             val scaled = Bitmap.createScaledBitmap(raw, targetW, targetH, true)
             if (scaled !== raw) {
                 raw.recycle()
             }
 
-            val cutout = removeOuterWhiteStudioBackground(
+            val rawCutout = removeOuterWhiteStudioBackground(
                 source = scaled,
                 isWhiteFurSubject = breed.isWhiteFurSubject
             )
-            if (cutout !== scaled) {
+            if (rawCutout !== scaled) {
                 scaled.recycle()
+            }
+            val cutout = trimTransparentPaddingWithSafeMargin(rawCutout)
+            if (cutout !== rawCutout) {
+                rawCutout.recycle()
             }
             val w = cutout.width
             val h = cutout.height
@@ -755,6 +759,51 @@ internal object MascotTransparentBitmapCache {
             parts
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * Trims empty outer transparent studio borders so the 3D plush character fills its entire
+     * display bounds cleanly (appearing ~35% larger & sharper with zero wasted margin).
+     */
+    private fun trimTransparentPaddingWithSafeMargin(src: Bitmap): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w < 16 || h < 16) return src
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        var minX = w
+        var minY = h
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                val alpha = (pixels[row + x] ushr 24) and 0xFF
+                if (alpha > 20) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        if (maxX <= minX || maxY <= minY) return src
+        val contentW = maxX - minX + 1
+        val contentH = maxY - minY + 1
+        val padX = (contentW * 0.04f).roundToInt()
+        val padY = (contentH * 0.04f).roundToInt()
+        val cropL = (minX - padX).coerceAtLeast(0)
+        val cropT = (minY - padY).coerceAtLeast(0)
+        val cropR = (maxX + padX).coerceAtMost(w - 1)
+        val cropB = (maxY + padY).coerceAtMost(h - 1)
+        val cropW = (cropR - cropL + 1).coerceAtLeast(16)
+        val cropH = (cropB - cropT + 1).coerceAtLeast(16)
+        if (cropW >= (w * 0.96f).toInt() && cropH >= (h * 0.96f).toInt()) return src
+        return try {
+            Bitmap.createBitmap(src, cropL, cropT, cropW, cropH)
+        } catch (_: Exception) {
+            src
         }
     }
 
@@ -2688,7 +2737,7 @@ fun RealisticCompanionOverlay(
     val density = LocalDensity.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val effectiveMascotSizeDp = mascotSizeDp.coerceAtLeast(112.dp)
+    val effectiveMascotSizeDp = mascotSizeDp.coerceAtLeast(140.dp)
     val mascotBoxWidthPx = with(density) { (effectiveMascotSizeDp + 16.dp).toPx() }
     val mascotBoxHeightPx = with(density) { (effectiveMascotSizeDp + 20.dp).toPx() }
     val mascotSizePx = with(density) { effectiveMascotSizeDp.toPx() }
@@ -3098,6 +3147,8 @@ fun RealisticCompanionOverlay(
                     abs(motion.impactSquashY - 1f) > 0.01f
 
                 if (!isMusicPlaying && !hasActiveMotion && motion.danceTransition <= 0.005f) {
+                    // Keep the 3D plush companion gently ALIVE (breathing, subtle head tilt, natural eye blinks)
+                    // at a lightweight 28fps cadence while visible, and sleep when backgrounded (0% background CPU)
                     motion.danceTransition = 0f
                     motion.isActivelyWalking = false
                     motion.isLiftedInAir = false
@@ -3109,7 +3160,14 @@ fun RealisticCompanionOverlay(
                     motion.impactSquashX = 1f
                     motion.impactSquashY = 1f
                     motion.bounceCount = 0
-                    break
+                    lastFrameNs = 0L
+                    if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                        delay(250L)
+                        continue
+                    }
+                    delay(36L)
+                    motion.animTick += 0.075f
+                    continue
                 }
 
                 val dt = withFrameNanos { frameNs ->
@@ -3132,14 +3190,14 @@ fun RealisticCompanionOverlay(
 
                 // Fluid multi-step transition into/out of dancing when playback starts/stops
                 if (isMusicPlaying || motion.happyJumpTicks > 0) {
-                    motion.danceTransition = (motion.danceTransition + 0.055f * step).coerceAtMost(1f)
+                    motion.danceTransition = (motion.danceTransition + 0.065f * step).coerceAtMost(1f)
                 } else {
-                    motion.danceTransition = (motion.danceTransition - 0.16f * step).coerceAtLeast(0f)
+                    motion.danceTransition = (motion.danceTransition - 0.14f * step).coerceAtLeast(0f)
                 }
 
                 // Advance cartoon animation clock when playing, falling, tumbling, or performing stunts
                 if (isMusicPlaying || hasActiveMotion || motion.danceTransition > 0.005f) {
-                    val activeRate = if (isMusicPlaying || hasActiveMotion) 0.21f else 0.14f * motion.danceTransition
+                    val activeRate = if (isMusicPlaying || hasActiveMotion) 0.22f else 0.14f * motion.danceTransition
                     motion.animTick += activeRate * speedFactor * step
                 }
 
@@ -3325,10 +3383,13 @@ fun RealisticCompanionOverlay(
                             onTap = {
                                 motion.bounceCount = 0
                                 val gDirY = if (sensorGravYRef[0] >= 0f) -1f else 1f
-                                motion.velY = 20.5f * gDirY
-                                motion.velX = if (motion.posX < screenWidthPx * 0.5f) 4.5f else -4.5f
-                                motion.happyJumpTicks = 38
-                                motion.tonguePopTicks = 55
+                                motion.velY = 23.5f * gDirY
+                                motion.velX = if (motion.posX < screenWidthPx * 0.5f) 5.5f else -5.5f
+                                motion.happyJumpTicks = 46
+                                motion.tonguePopTicks = 60
+                                if (((motion.animTick * 10f).toInt() % 3) == 0) {
+                                    motion.flip360Ticks = 30
+                                }
                                 physicsWakeToken++
                             },
                             onDoubleTap = {
@@ -3840,8 +3901,8 @@ fun RealisticCompanionOverlay(
                             onChangeAnimSpeed(nextSpeed)
                         }
 
-                        // Size Presets (Larger & Clearer!)
-                        listOf(84 to "S", 112 to "M", 136 to "L", 156 to "XL", 176 to "XXL").forEach { (sz, lbl) ->
+                        // Size Presets (Grand & Expressive!)
+                        listOf(124 to "S", 152 to "M", 176 to "L", 196 to "XL", 210 to "XXL").forEach { (sz, lbl) ->
                             val activeSz = mascotSizeDp.value.roundToInt() == sz
                             GuddaActionChip(
                                 label = "📏 $lbl",
