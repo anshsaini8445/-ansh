@@ -615,13 +615,15 @@ object MediaNotificationHelper {
             Notification.Builder(context)
         }
 
+        val activeStyle = NotificationStyleStudio.getSavedStyle(context)
+
         builder
             .setSmallIcon(R.drawable.ic_notif_play)
             .setLargeIcon(artwork)
             .setContentTitle(title)
             .setContentText("$subtitle • $shuffleLabel • $repeatLabel")
-            .setSubText(if (isVideo) "🎬 Video Background Audio" else "🎵 Hybrid Audio • Hi-Fi Engine")
-            .setColor(0xFF00E676.toInt())
+            .setSubText(if (isVideo) "🎬 Video Background Audio" else "🎵 Hybrid Audio • ${activeStyle.titleEn}")
+            .setColor(activeStyle.primaryColorHex.toInt())
             .setColorized(true)
             .setOngoing(isPlaying)
             .setAutoCancel(false)
@@ -673,12 +675,28 @@ object MediaNotificationHelper {
                     repeatPending
                 ).build()
             )
-            .setStyle(
-                Notification.MediaStyle()
-                    .setMediaSession(session.sessionToken)
-                    // Compact view shows Previous (1), Play/Pause (2), Next (3); expanded & Android 11+ show Shuffle (0) on Left and Repeat (4) on Right
-                    .setShowActionsInCompactView(1, 2, 3)
-            )
+
+        NotificationStyleStudio.applySelectedStyleToBuilder(
+            context = context,
+            builder = builder,
+            session = session,
+            style = activeStyle,
+            title = title,
+            subtitle = subtitle,
+            artwork = artwork,
+            isVideo = isVideo,
+            isPlaying = isPlaying,
+            positionMs = safePosition,
+            durationMs = safeDuration,
+            isShuffle = isShuffle,
+            repeatMode = repeatMode,
+            shufflePending = shufflePending,
+            prevPending = prevPending,
+            playPausePending = playPausePending,
+            nextPending = nextPending,
+            repeatPending = repeatPending,
+            stopPending = stopPending
+        )
 
         if (openAppIntent != null) {
             builder.setContentIntent(openAppIntent)

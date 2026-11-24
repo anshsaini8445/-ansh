@@ -60,7 +60,9 @@ enum class ActiveScreen {
     StatusSaver,
     Playlists,
     History,
-    PdfReader
+    PdfReader,
+    SyncMusicParty,
+    NotificationStudio
 }
 
 enum class MainBottomTab(val label: String) {
@@ -461,6 +463,12 @@ class MainActivity : ComponentActivity() {
                                                         preselectedShareItem = null
                                                         navigationStack.add(ActiveScreen.TurboShare)
                                                     },
+                                                    onOpenSyncMusicParty = {
+                                                        navigationStack.add(ActiveScreen.SyncMusicParty)
+                                                    },
+                                                    onOpenNotificationStudio = {
+                                                        navigationStack.add(ActiveScreen.NotificationStudio)
+                                                    },
                                                     onOpenMp3Converter = {
                                                         navigationStack.add(ActiveScreen.Mp3Converter)
                                                     },
@@ -692,6 +700,20 @@ class MainActivity : ComponentActivity() {
 
                             ActiveScreen.PdfReader -> {
                                 PdfReaderScreen(
+                                    onBackClick = { navigationStack.removeAt(navigationStack.lastIndex) }
+                                )
+                            }
+
+                            ActiveScreen.SyncMusicParty -> {
+                                com.example.ui.screens.SyncMusicPartyScreen(
+                                    viewModel = viewModel,
+                                    onBackClick = { navigationStack.removeAt(navigationStack.lastIndex) }
+                                )
+                            }
+
+                            ActiveScreen.NotificationStudio -> {
+                                com.example.ui.screens.NotificationStyleStudioScreen(
+                                    viewModel = viewModel,
                                     onBackClick = { navigationStack.removeAt(navigationStack.lastIndex) }
                                 )
                             }

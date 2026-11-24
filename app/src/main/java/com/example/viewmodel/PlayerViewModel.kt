@@ -34,11 +34,15 @@ import com.example.data.repository.MediaRepository
 import com.example.data.scanner.DeepMediaScanner
 import com.example.helpers.AudioService
 import com.example.helpers.FakeVaultHelper
+import com.example.helpers.HybridSyncMusicEngine
 import com.example.helpers.IntruderLogEntry
 import com.example.helpers.MediaNotificationHelper
 import com.example.helpers.Music3DThemeEngine
+import com.example.helpers.NotificationStyleStudio
 import com.example.helpers.PermanentDeleteHelper
+import com.example.helpers.RemoteSyncTrackState
 import com.example.helpers.SecurityDefenseEngine
+import com.example.helpers.SyncPartyRole
 import com.example.helpers.SyncedLyricLine
 import com.example.helpers.SyncedLyricsEngine
 import com.example.ui.persona.DemographicMode
@@ -628,6 +632,86 @@ class PlayerViewModel(application: Application) :
     )
     val vaultLockoutSeconds: StateFlow<Int> = _vaultLockoutSeconds.asStateFlow()
 
+    // --- 11 Live Notification Widget Styles ---
+    private val _notificationStyleId = MutableStateFlow(
+        NotificationStyleStudio.getSavedStyle(application).id
+    )
+    val notificationStyleId: StateFlow<String> = _notificationStyleId.asStateFlow()
+
+    @Volatile
+    private var activeGuestSyncToken: String = ""
+
+    fun selectNotificationStyle(styleId: String, pushLivePreview: Boolean = true) {
+        val resolved = NotificationStyleStudio.saveStyle(getApplication(), styleId)
+        _notificationStyleId.value = resolved.id
+        if (!pushLivePreview) return
+        val current = _nowPlaying.value
+        if (current != null) {
+            syncMediaNotification()
+        } else {
+            val sampleTrack = _musicItems.value.firstOrNull()
+            MediaNotificationHelper.setPersistentAudioDelegate(this)
+            MediaNotificationHelper.setControlDelegate(this)
+            MediaNotificationHelper.showOrUpdateNotification(
+                context = getApplication(),
+                title = sampleTrack?.cleanTitle ?: "Hybrid Player • ${resolved.titleEn}",
+                subtitle = sampleTrack?.artist?.ifBlank { "Hybrid Audio Engine" } ?: "Tap Play to Start Music",
+                mediaPath = sampleTrack?.path.orEmpty(),
+                isVideo = false,
+                isPlaying = false,
+                positionMs = 45_000L,
+                durationMs = sampleTrack?.duration?.takeIf { it > 0L } ?: 215_000L,
+                playbackSpeed = 1.0f,
+                isShuffle = _isShuffleMode.value,
+                repeatMode = _repeatMode.value,
+                contentIntentActivity = com.example.MainActivity::class.java
+            )
+        }
+    }
+
+    private fun handleRemoteGuestSyncState(state: RemoteSyncTrackState) {
+        viewModelScope.launch(Dispatchers.Main) {
+            if (HybridSyncMusicEngine.role.value != SyncPartyRole.GUEST) return@launch
+            if (state.streamUrlOrLocalPath.isBlank()) return@launch
+            val sameTrack = activeGuestSyncToken == state.streamToken && _nowPlaying.value?.path == state.streamUrlOrLocalPath
+            if (!sameTrack) {
+                activeGuestSyncToken = state.streamToken
+                val syncedItem = MediaItem(
+                    id = "sync_${state.trackId}_${state.streamToken}",
+                    title = state.title,
+                    artist = "Sync Party • ${state.artist}",
+                    duration = state.durationMs,
+                    size = 0L,
+                    path = state.streamUrlOrLocalPath,
+                    isVideo = false,
+                    folderName = "Sync Music Party",
+                    format = "SYNC"
+                )
+                playMusic(
+                    item = syncedItem,
+                    recordHistory = false,
+                    initialSeekMs = state.positionMs,
+                    initialSpeed = state.speed
+                )
+                if (!state.isPlaying) {
+                    delay(350L)
+                    pauseMusicInternal(abandonFocus = false)
+                }
+            } else {
+                // Mirror Play/Pause state and correct drift > 380ms cleanly
+                if (state.isPlaying && !_isPlaying.value) {
+                    resumeMusicInternal()
+                } else if (!state.isPlaying && _isPlaying.value) {
+                    pauseMusicInternal(abandonFocus = false)
+                }
+                val drift = abs(_playbackPosition.value - state.positionMs)
+                if (drift > 380L && isMediaPlayerPrepared) {
+                    seekTo(state.positionMs)
+                }
+            }
+        }
+    }
+
     // Visualizer spectrum
     private val _visualizerFrequencies = MutableStateFlow(List(16) { 0.1f })
     val visualizerFrequencies: StateFlow<List<Float>> = _visualizerFrequencies.asStateFlow()
@@ -646,6 +730,15 @@ class PlayerViewModel(application: Application) :
     init {
         MediaNotificationHelper.setPersistentAudioDelegate(this)
         MediaNotificationHelper.setControlDelegate(this)
+        HybridSyncMusicEngine.setGuestPlaybackListener(object : HybridSyncMusicEngine.GuestPlaybackListener {
+            override fun onRemoteSyncState(state: RemoteSyncTrackState) {
+                handleRemoteGuestSyncState(state)
+            }
+
+            override fun onDisconnectedFromHost(reason: String) {
+                activeGuestSyncToken = ""
+            }
+        })
         loadMedia()
         checkVaultPinStatus()
         updateShakeSensorRegistration()
@@ -1163,6 +1256,12 @@ class PlayerViewModel(application: Application) :
                     applyHardwareEqualizerAndBass()
                     syncMediaNotification()
                     startProgressTracker()
+                    HybridSyncMusicEngine.publishHostPlaybackState(
+                        track = item,
+                        isPlaying = true,
+                        positionMs = _playbackPosition.value,
+                        speed = _playbackSpeed.value
+                    )
 
                     if (initialSeekMs < 0L) {
                         viewModelScope.launch {
@@ -1290,6 +1389,12 @@ class PlayerViewModel(application: Application) :
                     }
                 }
                 syncMediaNotification()
+                HybridSyncMusicEngine.publishHostPlaybackState(
+                    track = _nowPlaying.value,
+                    isPlaying = false,
+                    positionMs = pausedPos,
+                    speed = _playbackSpeed.value
+                )
             }
         } catch (_: Exception) {
             _isPlaying.value = false
@@ -1311,6 +1416,12 @@ class PlayerViewModel(application: Application) :
                     applySpeedAndPitch(forceApply = true)
                     startProgressTracker()
                     syncMediaNotification()
+                    HybridSyncMusicEngine.publishHostPlaybackState(
+                        track = _nowPlaying.value,
+                        isPlaying = true,
+                        positionMs = _playbackPosition.value,
+                        speed = _playbackSpeed.value
+                    )
                 }
             } catch (_: Exception) {
             }
@@ -1359,6 +1470,12 @@ class PlayerViewModel(application: Application) :
             }
         }
         syncMediaNotification()
+        HybridSyncMusicEngine.publishHostPlaybackState(
+            track = _nowPlaying.value,
+            isPlaying = _isPlaying.value,
+            positionMs = clamped,
+            speed = _playbackSpeed.value
+        )
         viewModelScope.launch {
             _nowPlaying.value?.let {
                 repository.saveProgress(it.id, clamped)
@@ -1369,6 +1486,12 @@ class PlayerViewModel(application: Application) :
     fun setPlaybackSpeed(speed: Float) {
         _playbackSpeed.value = speed.coerceIn(0.25f, 4.0f)
         applySpeedAndPitch(forceApply = true)
+        HybridSyncMusicEngine.publishHostPlaybackState(
+            track = _nowPlaying.value,
+            isPlaying = _isPlaying.value,
+            positionMs = _playbackPosition.value,
+            speed = _playbackSpeed.value
+        )
     }
 
     fun applyPitchPreset(name: String, speed: Float, pitch: Float) {

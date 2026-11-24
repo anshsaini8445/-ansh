@@ -149,6 +149,8 @@ fun MeToolkitScreen(
     viewModel: PlayerViewModel,
     onOpenPrivacyVault: () -> Unit = {},
     onOpenTurboShare: () -> Unit = {},
+    onOpenSyncMusicParty: () -> Unit = {},
+    onOpenNotificationStudio: () -> Unit = {},
     onOpenMp3Converter: () -> Unit = {},
     onOpenStatusSaver: () -> Unit = {},
     onOpenCleanerHub: () -> Unit = {},
@@ -182,6 +184,12 @@ fun MeToolkitScreen(
     val companionAutoWalk by viewModel.companionAutoWalk.collectAsState()
     val companionAnimSpeed by viewModel.companionAnimSpeed.collectAsState()
     val isMusicPlaying by viewModel.isPlaying.collectAsState()
+    val activeNotifStyleId by viewModel.notificationStyleId.collectAsState()
+    val activeNotifStyle = remember(activeNotifStyleId) {
+        com.example.helpers.HybridNotificationStyle.fromId(activeNotifStyleId)
+    }
+    val syncPartyRole by com.example.helpers.HybridSyncMusicEngine.role.collectAsState()
+    val syncPartyGuests by com.example.helpers.HybridSyncMusicEngine.connectedGuests.collectAsState()
 
     val meGalleryWallpaperLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -878,6 +886,37 @@ fun MeToolkitScreen(
                             }
                         }
                     }
+                    }
+
+                    // ROW 0 (NEW): Sync Music Party (Up to 5 Phones) | Notification Widgets (11 Live Styles)
+                    item(key = "me_row_sync_party_and_notif_widgets") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CompactGridBoxItem(
+                                modifier = Modifier.weight(1f),
+                                icon = Icons.Default.SpeakerGroup,
+                                title = if (isHindi) "सिंक म्यूज़िक पार्टी" else "Sync Music Party",
+                                subtitle = when (syncPartyRole) {
+                                    com.example.helpers.SyncPartyRole.HOST -> "LIVE HOST • ${syncPartyGuests.size}/5 Phones"
+                                    com.example.helpers.SyncPartyRole.GUEST -> "LIVE SYNCED ✓"
+                                    else -> if (isHindi) "5 फ़ोन तक • QR/BT/Hotspot" else "Up to 5 Phones • QR/BT"
+                                },
+                                accentColor = HybridCyan,
+                                testTag = "me_box_sync_music_party",
+                                onClick = onOpenSyncMusicParty
+                            )
+                            CompactGridBoxItem(
+                                modifier = Modifier.weight(1f),
+                                icon = Icons.Default.NotificationsActive,
+                                title = if (isHindi) "नोटिफिकेशन विजेट (11)" else "Notification Styles (11)",
+                                subtitle = if (isHindi) activeNotifStyle.titleHi else activeNotifStyle.titleEn,
+                                accentColor = Color(0xFFFF4081),
+                                testTag = "me_box_notification_styles",
+                                onClick = onOpenNotificationStudio
+                            )
+                        }
                     }
 
                     // ROW 1: Hybrid Share | Private Vault
