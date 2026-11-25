@@ -38,6 +38,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -90,6 +91,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -98,6 +100,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -119,7 +122,10 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.egl.EGLContext
+import javax.microedition.khronos.egl.EGLDisplay
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
 import kotlin.math.abs
@@ -228,21 +234,105 @@ class ChromaKeyVideoView @JvmOverloads constructor(
             mainHandler = mainHandler
         )
         try {
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
             setEGLContextClientVersion(2)
-            setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+            setEGLContextFactory(SafeEs2ContextFactory())
+            setEGLConfigChooser(SafeTranslucentEglConfigChooser())
             holder.setFormat(PixelFormat.TRANSLUCENT)
             if (useZOrderOnTop) {
                 setZOrderOnTop(true)
             } else {
                 setZOrderMediaOverlay(true)
             }
-            preserveEGLContextOnPause = true
+            preserveEGLContextOnPause = false
             setRenderer(renderer)
             renderMode = RENDERMODE_WHEN_DIRTY
             glInitialized = true
         } catch (t: Throwable) {
             Log.w(TAG_MASCOT_GL, "GLSurfaceView init fallback (headless/unsupported EGL): ${t.message}")
             glInitialized = false
+        }
+    }
+
+    private class SafeEs2ContextFactory : EGLContextFactory {
+        override fun createContext(
+            egl: EGL10,
+            display: EGLDisplay,
+            eglConfig: EGLConfig
+        ): EGLContext {
+            val attribs = intArrayOf(EGL_CONTEXT_CLIENT_VERSION, 2, EGL10.EGL_NONE)
+            return egl.eglCreateContext(display, eglConfig, EGL10.EGL_NO_CONTEXT, attribs)
+        }
+
+        override fun destroyContext(
+            egl: EGL10,
+            display: EGLDisplay,
+            context: EGLContext
+        ) {
+            try {
+                egl.eglDestroyContext(display, context)
+            } catch (_: Throwable) {
+            }
+        }
+
+        companion object {
+            private const val EGL_CONTEXT_CLIENT_VERSION = 0x3098
+        }
+    }
+
+    private class SafeTranslucentEglConfigChooser : EGLConfigChooser {
+        override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
+            val preferred = intArrayOf(
+                EGL10.EGL_RED_SIZE, 8,
+                EGL10.EGL_GREEN_SIZE, 8,
+                EGL10.EGL_BLUE_SIZE, 8,
+                EGL10.EGL_ALPHA_SIZE, 8,
+                EGL10.EGL_DEPTH_SIZE, 0,
+                EGL10.EGL_STENCIL_SIZE, 0,
+                EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
+                EGL10.EGL_NONE
+            )
+            chooseFirstMatching(egl, display, preferred)?.let { return it }
+
+            val fallbackWithDepth = intArrayOf(
+                EGL10.EGL_RED_SIZE, 8,
+                EGL10.EGL_GREEN_SIZE, 8,
+                EGL10.EGL_BLUE_SIZE, 8,
+                EGL10.EGL_ALPHA_SIZE, 8,
+                EGL10.EGL_DEPTH_SIZE, 16,
+                EGL10.EGL_STENCIL_SIZE, 0,
+                EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                EGL10.EGL_NONE
+            )
+            chooseFirstMatching(egl, display, fallbackWithDepth)?.let { return it }
+
+            val minimal = intArrayOf(
+                EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                EGL10.EGL_NONE
+            )
+            return chooseFirstMatching(egl, display, minimal)
+                ?: throw IllegalStateException("No compatible OpenGL ES 2.0 EGLConfig found")
+        }
+
+        private fun chooseFirstMatching(
+            egl: EGL10,
+            display: EGLDisplay,
+            spec: IntArray
+        ): EGLConfig? {
+            val numConfig = IntArray(1)
+            if (!egl.eglChooseConfig(display, spec, null, 0, numConfig) || numConfig[0] <= 0) {
+                return null
+            }
+            val configs = arrayOfNulls<EGLConfig>(numConfig[0])
+            if (!egl.eglChooseConfig(display, spec, configs, configs.size, numConfig)) {
+                return null
+            }
+            return configs.firstOrNull { it != null }
+        }
+
+        companion object {
+            private const val EGL_OPENGL_ES2_BIT = 4
         }
     }
 
@@ -2013,8 +2103,17 @@ fun ChromaKeyMascotVideoBox(
     onVideoViewReady: (ChromaKeyVideoView) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val hasValidMp4 = remember(context, assetPath) {
+        MascotAssetScanner.isAssetValidMp4(context, assetPath)
+    }
     var videoViewRef by remember { mutableStateOf<ChromaKeyVideoView?>(null) }
+
+    if (!hasValidMp4) {
+        Box(modifier = modifier)
+        return
+    }
 
     DisposableEffect(lifecycleOwner, videoViewRef) {
         val view = videoViewRef
@@ -2094,12 +2193,12 @@ fun FluffyMascot3DStudioPortrait(
     customFurColor: Color? = null
 ) {
     val context = LocalContext.current
-    val discoveredVideos = remember(context) { MascotAssetScanner.scanValidMascotVideos(context) }
-    val selectedAsset = remember(discoveredVideos, breed) {
-        if (discoveredVideos.isEmpty()) {
-            MascotAssetScanner.DEFAULT_MASCOT_ASSET
-        } else {
-            discoveredVideos[breed.ordinal % discoveredVideos.size]
+    var previewBitmap by remember(breed.drawableResId) {
+        mutableStateOf(MascotTransparentBitmapCache.getCachedStudioCardSync(breed.drawableResId))
+    }
+    LaunchedEffect(breed.drawableResId) {
+        if (previewBitmap == null) {
+            previewBitmap = MascotTransparentBitmapCache.getOrLoadStudioCardBitmap(context, breed)
         }
     }
 
@@ -2119,13 +2218,15 @@ fun FluffyMascot3DStudioPortrait(
         ),
         contentAlignment = Alignment.Center
     ) {
-        ChromaKeyMascotVideoBox(
-            assetPath = selectedAsset,
-            shouldPlayVideo = isMusicPlaying && animateReels,
-            playbackSpeed = 1.0f,
-            useZOrderOnTop = false,
-            modifier = Modifier.fillMaxSize()
-        )
+        val bmp = previewBitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = breed.displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 
@@ -2559,6 +2660,10 @@ fun RealisticCompanionOverlay(
                     .testTag("mascot_chroma_video_container"),
                 contentAlignment = Alignment.Center
             ) {
+                val hasValidActiveMp4 = remember(context, activeAssetPath) {
+                    MascotAssetScanner.isAssetValidMp4(context, activeAssetPath)
+                }
+
                 AndroidView(
                     factory = { ctx ->
                         val container = FrameLayout(ctx).apply {
@@ -2570,16 +2675,20 @@ fun RealisticCompanionOverlay(
                             isFocusable = true
                         }
 
-                        val glView = ChromaKeyVideoView(ctx, useZOrderOnTop = true).apply {
-                            layoutParams = FrameLayout.LayoutParams(
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                FrameLayout.LayoutParams.MATCH_PARENT
-                            )
-                            setVideoAssetPath(activeAssetPath)
-                            setDancingState(shouldPlay = shouldPlayMascotVideo, playbackSpeed = targetVideoSpeed)
+                        if (MascotAssetScanner.isAssetValidMp4(ctx, activeAssetPath)) {
+                            val glView = ChromaKeyVideoView(ctx, useZOrderOnTop = true).apply {
+                                layoutParams = FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT
+                                )
+                                setVideoAssetPath(activeAssetPath)
+                                setDancingState(shouldPlay = shouldPlayMascotVideo, playbackSpeed = targetVideoSpeed)
+                            }
+                            container.addView(glView)
+                            chromaVideoViewRef = glView
+                        } else {
+                            chromaVideoViewRef = null
                         }
-                        container.addView(glView)
-                        chromaVideoViewRef = glView
 
                         val gestureDetector = GestureDetector(
                             ctx,
@@ -2688,6 +2797,26 @@ fun RealisticCompanionOverlay(
                     },
                     modifier = Modifier.fillMaxSize()
                 )
+
+                if (!hasValidActiveMp4) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xCC0D1526))
+                            .border(1.dp, Color(0xFF00E676).copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Add Rabbit_dance.mp4\n(>10 KB) to assets",
+                            color = Color.White,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            lineHeight = 12.sp
+                        )
+                    }
+                }
             }
 
             // =========================================================================
