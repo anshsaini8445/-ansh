@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -25,6 +26,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.MediaItem
+import com.example.helpers.MascotSongDropTargetRegistry
+import com.example.helpers.mascotSongDropTarget
 import com.example.viewmodel.PlayerViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -38,6 +41,16 @@ fun HistoryScreen(
 ) {
     val historyItems by viewModel.historyItems.collectAsState()
     BackHandler(onBack = onBackClick)
+
+    DisposableEffect(Unit) {
+        val handler: (MediaItem) -> Unit = { dropped ->
+            if (dropped.isVideo) onPlayVideo(dropped) else onPlayMusic(dropped)
+        }
+        MascotSongDropTargetRegistry.registerPlaySongHandler(handler)
+        onDispose {
+            MascotSongDropTargetRegistry.clearPlaySongHandler(handler)
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -95,6 +108,7 @@ fun HistoryScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .mascotSongDropTarget(item)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(MaterialTheme.colorScheme.surface)
                                 .clickable {

@@ -33,7 +33,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.MediaItem
+import com.example.helpers.MascotSongDropTargetRegistry
 import com.example.helpers.WifiDirectTransferEngine
+import com.example.helpers.mascotSongDropTarget
 import com.example.ui.components.GuaranteedAlbumArt
 import com.example.ui.components.LiquidGlassBox
 import com.example.ui.menus.MediaSevenActionDialog
@@ -79,6 +81,21 @@ fun SmartSearchScreen(
     var query by remember { mutableStateOf("") }
     var categoryFilter by remember { mutableStateOf(SearchCategoryFilter.ALL) }
     var sevenMenuTargetItem by remember { mutableStateOf<MediaItem?>(null) }
+
+    DisposableEffect(Unit) {
+        val handler: (MediaItem) -> Unit = { dropped ->
+            if (dropped.isVideo) {
+                onPlayVideo(dropped)
+            } else {
+                onPlayMusic(dropped)
+                onOpenMusicPlayer()
+            }
+        }
+        MascotSongDropTargetRegistry.registerPlaySongHandler(handler)
+        onDispose {
+            MascotSongDropTargetRegistry.clearPlaySongHandler(handler)
+        }
+    }
 
     val basePool = remember(categoryFilter, allItems, videoItems, musicItems) {
         when (categoryFilter) {
@@ -217,6 +234,7 @@ fun SmartSearchScreen(
                 LiquidGlassBox(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .mascotSongDropTarget(item)
                         .testTag("search_result_${item.id}"),
                     cornerRadius = 16.dp,
                     tintColor = accent,

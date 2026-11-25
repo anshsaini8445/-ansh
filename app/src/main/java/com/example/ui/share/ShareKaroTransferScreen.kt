@@ -62,6 +62,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.example.data.model.MediaItem
 import com.example.helpers.DiscoveredPeerDevice
+import com.example.helpers.QrBarcodeDecoderHelper
 import com.example.helpers.VoiceAndTtsSearchBarActions
 import com.example.helpers.WifiDirectTransferEngine
 import com.example.ui.components.GuaranteedAlbumArt
@@ -1729,6 +1730,19 @@ fun ShareKaroTransferScreen(
                                             accentColor = accent,
                                             isHindi = isHindi,
                                             discoveredPeers = discoveredPeers,
+                                            onQrPayloadDecoded = { decodedPayload ->
+                                                val parsedPeer = WifiDirectTransferEngine.parsePairingInput(decodedPayload, localIpAddress)
+                                                if (parsedPeer != null && !isConnectingHandshake) {
+                                                    connectAndSendToRealPeer(parsedPeer)
+                                                } else {
+                                                    val readyPeer = discoveredPeers.firstOrNull()
+                                                    if (readyPeer != null && !isConnectingHandshake) {
+                                                        connectAndSendToRealPeer(readyPeer)
+                                                    } else {
+                                                        triggerActiveSubnetRadarSweep()
+                                                    }
+                                                }
+                                            },
                                             onOpticalBarcodeDetected = {
                                                 opticalPatternDetectedCount++
                                                 val readyPeer = discoveredPeers.firstOrNull()
@@ -2311,6 +2325,7 @@ private fun LiveCameraQrBarcodeScannerView(
     accentColor: Color,
     isHindi: Boolean,
     discoveredPeers: List<DiscoveredPeerDevice>,
+    onQrPayloadDecoded: (String) -> Unit = {},
     onOpticalBarcodeDetected: () -> Unit
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -2318,6 +2333,7 @@ private fun LiveCameraQrBarcodeScannerView(
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val currentOnQrDecoded by rememberUpdatedState(onQrPayloadDecoded)
     val currentOnDetected by rememberUpdatedState(onOpticalBarcodeDetected)
 
     DisposableEffect(lifecycleOwner) {
@@ -2374,56 +2390,65 @@ private fun LiveCameraQrBarcodeScannerView(
                                 .also { analysis ->
                                     analysis.setAnalyzer(analysisExecutor) { imageProxy ->
                                         try {
-                                            val plane = imageProxy.planes.firstOrNull()
-                                            val buf = plane?.buffer
-                                            val w = imageProxy.width
-                                            val h = imageProxy.height
-                                            if (buf != null && w > 64 && h > 64) {
-                                                val rowStride = plane.rowStride
-                                                val midY = h / 2
-                                                val midX = w / 2
-                                                val startX = w / 4
-                                                val endX = (w * 3) / 4
-                                                val startY = h / 4
-                                                val endY = (h * 3) / 4
-                                                var horizTransitions = 0
-                                                var lastBrightH = false
-                                                for (x in startX until endX step 2) {
-                                                    val idx = midY * rowStride + x
-                                                    if (idx in 0 until buf.limit()) {
-                                                        val lum = buf.get(idx).toInt() and 0xFF
-                                                        val isBright = lum > 128
-                                                        if (isBright != lastBrightH) {
-                                                            horizTransitions++
-                                                            lastBrightH = isBright
+                                            val now = System.currentTimeMillis()
+                                            val decodedText = QrBarcodeDecoderHelper.decodeImageProxy(imageProxy)
+                                            if (!decodedText.isNullOrBlank() && now - lastTriggerMs > 2400L) {
+                                                consecutiveQrHits = 0
+                                                lastTriggerMs = now
+                                                previewView.post {
+                                                    currentOnQrDecoded(decodedText)
+                                                }
+                                            } else {
+                                                val plane = imageProxy.planes.firstOrNull()
+                                                val buf = plane?.buffer
+                                                val w = imageProxy.width
+                                                val h = imageProxy.height
+                                                if (buf != null && w > 64 && h > 64) {
+                                                    val rowStride = plane.rowStride
+                                                    val midY = h / 2
+                                                    val midX = w / 2
+                                                    val startX = w / 4
+                                                    val endX = (w * 3) / 4
+                                                    val startY = h / 4
+                                                    val endY = (h * 3) / 4
+                                                    var horizTransitions = 0
+                                                    var lastBrightH = false
+                                                    for (x in startX until endX step 2) {
+                                                        val idx = midY * rowStride + x
+                                                        if (idx in 0 until buf.limit()) {
+                                                            val lum = buf.get(idx).toInt() and 0xFF
+                                                            val isBright = lum > 128
+                                                            if (isBright != lastBrightH) {
+                                                                horizTransitions++
+                                                                lastBrightH = isBright
+                                                            }
                                                         }
                                                     }
-                                                }
-                                                var vertTransitions = 0
-                                                var lastBrightV = false
-                                                for (y in startY until endY step 2) {
-                                                    val idx = y * rowStride + midX
-                                                    if (idx in 0 until buf.limit()) {
-                                                        val lum = buf.get(idx).toInt() and 0xFF
-                                                        val isBright = lum > 128
-                                                        if (isBright != lastBrightV) {
-                                                            vertTransitions++
-                                                            lastBrightV = isBright
+                                                    var vertTransitions = 0
+                                                    var lastBrightV = false
+                                                    for (y in startY until endY step 2) {
+                                                        val idx = y * rowStride + midX
+                                                        if (idx in 0 until buf.limit()) {
+                                                            val lum = buf.get(idx).toInt() and 0xFF
+                                                            val isBright = lum > 128
+                                                            if (isBright != lastBrightV) {
+                                                                vertTransitions++
+                                                                lastBrightV = isBright
+                                                            }
                                                         }
                                                     }
-                                                }
-                                                val now = System.currentTimeMillis()
-                                                if (horizTransitions >= 20 && vertTransitions >= 16) {
-                                                    consecutiveQrHits++
-                                                    if (consecutiveQrHits >= 2 && now - lastTriggerMs > 2400L) {
+                                                    if (horizTransitions >= 20 && vertTransitions >= 16) {
+                                                        consecutiveQrHits++
+                                                        if (consecutiveQrHits >= 2 && now - lastTriggerMs > 2400L) {
+                                                            consecutiveQrHits = 0
+                                                            lastTriggerMs = now
+                                                            previewView.post {
+                                                                currentOnDetected()
+                                                            }
+                                                        }
+                                                    } else {
                                                         consecutiveQrHits = 0
-                                                        lastTriggerMs = now
-                                                        previewView.post {
-                                                            currentOnDetected()
-                                                        }
                                                     }
-                                                } else {
-                                                    consecutiveQrHits = 0
                                                 }
                                             }
                                         } catch (_: Exception) {

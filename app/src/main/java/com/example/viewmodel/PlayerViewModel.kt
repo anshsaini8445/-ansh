@@ -12,9 +12,12 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.PlaybackParams
+import android.Manifest
+import android.content.pm.PackageManager
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.Visualizer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -25,6 +28,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.database.AppDatabase
@@ -36,6 +40,9 @@ import com.example.helpers.AudioService
 import com.example.helpers.FakeVaultHelper
 import com.example.helpers.HybridSyncMusicEngine
 import com.example.helpers.IntruderLogEntry
+import com.example.helpers.MascotCompanionStateMachine
+import com.example.helpers.MascotPlaybackEvent
+import com.example.helpers.MascotStateSnapshot
 import com.example.helpers.MediaNotificationHelper
 import com.example.helpers.Music3DThemeEngine
 import com.example.helpers.NotificationStyleStudio
@@ -194,6 +201,7 @@ class PlayerViewModel(application: Application) :
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var hardwareEqualizer: Equalizer? = null
     private var hardwareBassBoost: BassBoost? = null
+    private var audioVisualizer: Visualizer? = null
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var lockoutTimerJob: Job? = null
@@ -274,9 +282,12 @@ class PlayerViewModel(application: Application) :
     }
 
     private fun releaseAudioEffects() {
+        try { audioVisualizer?.enabled = false } catch (_: Exception) {}
+        try { audioVisualizer?.release() } catch (_: Exception) {}
         try { loudnessEnhancer?.release() } catch (_: Exception) {}
         try { hardwareEqualizer?.release() } catch (_: Exception) {}
         try { hardwareBassBoost?.release() } catch (_: Exception) {}
+        audioVisualizer = null
         loudnessEnhancer = null
         hardwareEqualizer = null
         hardwareBassBoost = null
@@ -704,17 +715,53 @@ class PlayerViewModel(application: Application) :
                 } else if (!state.isPlaying && _isPlaying.value) {
                     pauseMusicInternal(abandonFocus = false)
                 }
-                val drift = abs(_playbackPosition.value - state.positionMs)
-                if (drift > 380L && isMediaPlayerPrepared) {
-                    seekTo(state.positionMs)
+                val driftSigned = state.positionMs - _playbackPosition.value
+                val absDrift = abs(driftSigned)
+                if (isMediaPlayerPrepared) {
+                    when {
+                        absDrift > 450L -> {
+                            seekTo(state.positionMs)
+                            applySpeedAndPitch(tempSpeedMultiplier = 1.0f)
+                        }
+                        absDrift in 90L..450L && state.isPlaying -> {
+                            val nudge = if (driftSigned > 0L) 1.04f else 0.96f
+                            applySpeedAndPitch(tempSpeedMultiplier = nudge)
+                        }
+                        absDrift < 60L -> {
+                            applySpeedAndPitch(tempSpeedMultiplier = 1.0f)
+                        }
+                    }
                 }
             }
         }
     }
 
-    // Visualizer spectrum
+    // Visualizer spectrum & live beat energy (0..1)
     private val _visualizerFrequencies = MutableStateFlow(List(16) { 0.1f })
     val visualizerFrequencies: StateFlow<List<Float>> = _visualizerFrequencies.asStateFlow()
+
+    private val _beatEnergy = MutableStateFlow(0.45f)
+    val beatEnergy: StateFlow<Float> = _beatEnergy.asStateFlow()
+
+    // Explicit 3D companion mascot playback-reactive state machine
+    private val mascotStateMachine = MascotCompanionStateMachine()
+    val mascotState: StateFlow<MascotStateSnapshot> = mascotStateMachine.state
+
+    fun dispatchMascotPlaybackEvent(event: MascotPlaybackEvent) {
+        mascotStateMachine.dispatch(event)
+    }
+
+    fun reportPlaybackBuffering(isBuffering: Boolean, isPlayingAfter: Boolean = _isPlaying.value) {
+        if (isBuffering) {
+            mascotStateMachine.dispatch(MascotPlaybackEvent.BufferingStarted)
+        } else {
+            mascotStateMachine.dispatch(MascotPlaybackEvent.BufferingEnded(isPlaying = isPlayingAfter))
+        }
+    }
+
+    fun reportPlaybackError(reason: String = "") {
+        mascotStateMachine.dispatch(MascotPlaybackEvent.PlaybackError(reason))
+    }
 
     private val mediaStoreObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) {
@@ -1150,8 +1197,12 @@ class PlayerViewModel(application: Application) :
         item: MediaItem,
         recordHistory: Boolean = true,
         initialSeekMs: Long = -1L,
-        initialSpeed: Float? = null
+        initialSpeed: Float? = null,
+        emitMascotPlayEvent: Boolean = true
     ) {
+        if (emitMascotPlayEvent) {
+            mascotStateMachine.dispatch(MascotPlaybackEvent.PlayStarted(item.cleanTitle))
+        }
         progressJob?.cancel()
         val previousItem = _nowPlaying.value
         if (recordHistory && previousItem != null && previousItem.id != item.id) {
@@ -1220,13 +1271,29 @@ class PlayerViewModel(application: Application) :
                         setDataSource(getApplication(), Uri.parse(item.path))
                     }
                 }
-                setOnErrorListener { _, _, _ ->
+                val isRemoteStream = item.path.startsWith("http://") || item.path.startsWith("https://")
+                if (isRemoteStream) {
+                    mascotStateMachine.dispatch(MascotPlaybackEvent.BufferingStarted)
+                }
+                setOnInfoListener { _, what, _ ->
+                    when (what) {
+                        MediaPlayer.MEDIA_INFO_BUFFERING_START -> {
+                            mascotStateMachine.dispatch(MascotPlaybackEvent.BufferingStarted)
+                        }
+                        MediaPlayer.MEDIA_INFO_BUFFERING_END -> {
+                            mascotStateMachine.dispatch(MascotPlaybackEvent.BufferingEnded(isPlaying = _isPlaying.value))
+                        }
+                    }
+                    false
+                }
+                setOnErrorListener { _, what, extra ->
                     isMediaPlayerPrepared = false
                     _isPlaying.value = false
                     _isDjCrossfadingNow.value = false
                     progressJob?.cancel()
                     abandonSystemAudioFocus()
                     syncMediaNotification()
+                    mascotStateMachine.dispatch(MascotPlaybackEvent.PlaybackError("MediaPlayer error $what/$extra"))
                     true
                 }
                 setOnPreparedListener { mp ->
@@ -1248,12 +1315,16 @@ class PlayerViewModel(application: Application) :
                     mp.start()
                     _nowPlaying.value = item
                     _isPlaying.value = true
+                    if (mascotStateMachine.state.value.state == com.example.helpers.MascotCompanionState.BUFFERING) {
+                        mascotStateMachine.dispatch(MascotPlaybackEvent.BufferingEnded(isPlaying = true))
+                    }
                     _isDjCrossfadingNow.value = false
                     MediaNotificationHelper.setControlDelegate(this@PlayerViewModel)
                     AudioService.startServiceSafely(getApplication())
                     applySpeedAndPitch(forceApply = true)
                     applyLoudnessBoost()
                     applyHardwareEqualizerAndBass()
+                    attachAudioVisualizer(mp.audioSessionId)
                     syncMediaNotification()
                     startProgressTracker()
                     HybridSyncMusicEngine.publishHostPlaybackState(
@@ -1292,6 +1363,7 @@ class PlayerViewModel(application: Application) :
                 _nowPlaying.value = item
                 MediaNotificationHelper.setControlDelegate(this@PlayerViewModel)
                 syncMediaNotification()
+                mascotStateMachine.dispatch(MascotPlaybackEvent.PlaybackError(e.message ?: "Prepare failed"))
             }
         }
     }
@@ -1343,7 +1415,8 @@ class PlayerViewModel(application: Application) :
             refillShuffleDeck(list, _nowPlaying.value?.id)
             val nextId = unplayedShuffleIds.removeFirstOrNull()
             val target = list.firstOrNull { it.id == nextId } ?: list.random()
-            playMusic(target)
+            mascotStateMachine.dispatch(MascotPlaybackEvent.ShuffleToggled(true))
+            playMusic(target, emitMascotPlayEvent = false)
         }
     }
 
@@ -1356,6 +1429,7 @@ class PlayerViewModel(application: Application) :
         } else {
             unplayedShuffleIds.clear()
         }
+        mascotStateMachine.dispatch(MascotPlaybackEvent.ShuffleToggled(next))
         syncMediaNotification()
     }
 
@@ -1363,6 +1437,7 @@ class PlayerViewModel(application: Application) :
         val next = (_repeatMode.value + 1) % 3
         _repeatMode.value = next
         prefs.edit().putInt("music_repeat_mode", next).apply()
+        mascotStateMachine.dispatch(MascotPlaybackEvent.RepeatCycled(next))
         syncMediaNotification()
     }
 
@@ -1375,6 +1450,7 @@ class PlayerViewModel(application: Application) :
                 if (mp.isPlaying) mp.pause()
                 _isPlaying.value = false
                 _playbackPosition.value = pausedPos
+                mascotStateMachine.dispatch(MascotPlaybackEvent.Paused)
                 progressJob?.cancel()
                 if (abandonFocus) {
                     abandonSystemAudioFocus()
@@ -1411,6 +1487,7 @@ class PlayerViewModel(application: Application) :
                     applyChannelVolumeMultiplier(1.0f)
                     mp.start()
                     _isPlaying.value = true
+                    mascotStateMachine.dispatch(MascotPlaybackEvent.Resumed)
                     MediaNotificationHelper.setControlDelegate(this)
                     AudioService.startServiceSafely(getApplication())
                     applySpeedAndPitch(forceApply = true)
@@ -1459,8 +1536,10 @@ class PlayerViewModel(application: Application) :
         val dur = _nowPlaying.value?.duration?.takeIf { it > 0L }
             ?: (if (isMediaPlayerPrepared) mediaPlayer?.duration?.toLong()?.coerceAtLeast(1L) else null)
             ?: 180_000L
+        val prevPos = _playbackPosition.value
         val clamped = positionMs.coerceIn(0L, dur)
         _playbackPosition.value = clamped
+        mascotStateMachine.dispatch(MascotPlaybackEvent.SeekScrub(forward = clamped >= prevPos))
         if (isMediaPlayerPrepared) {
             mediaPlayer?.let { mp ->
                 try {
@@ -1484,7 +1563,9 @@ class PlayerViewModel(application: Application) :
     }
 
     fun setPlaybackSpeed(speed: Float) {
-        _playbackSpeed.value = speed.coerceIn(0.25f, 4.0f)
+        val clampedSpeed = speed.coerceIn(0.25f, 4.0f)
+        _playbackSpeed.value = clampedSpeed
+        mascotStateMachine.dispatch(MascotPlaybackEvent.SpeedChanged(clampedSpeed))
         applySpeedAndPitch(forceApply = true)
         HybridSyncMusicEngine.publishHostPlaybackState(
             track = _nowPlaying.value,
@@ -1498,6 +1579,7 @@ class PlayerViewModel(application: Application) :
         _activePitchPreset.value = name
         _playbackSpeed.value = speed
         _playbackPitch.value = pitch
+        mascotStateMachine.dispatch(MascotPlaybackEvent.SpeedChanged(speed))
         applySpeedAndPitch(forceApply = true)
     }
 
@@ -1602,7 +1684,8 @@ class PlayerViewModel(application: Application) :
 
         // Repeat One mode: replay current song when track finishes naturally
         if (fromAutoCompletion && _repeatMode.value == 2 && current != null) {
-            playMusic(current, recordHistory = false)
+            mascotStateMachine.dispatch(MascotPlaybackEvent.RepeatCycled(2))
+            playMusic(current, recordHistory = false, emitMascotPlayEvent = false)
             return
         }
 
@@ -1615,6 +1698,7 @@ class PlayerViewModel(application: Application) :
             if (unplayedShuffleIds.isEmpty()) {
                 if (fromAutoCompletion && _repeatMode.value == 0) {
                     // Order mode finished all tracks in deck
+                    mascotStateMachine.dispatch(MascotPlaybackEvent.Stopped)
                     syncMediaNotification()
                     return
                 }
@@ -1625,19 +1709,23 @@ class PlayerViewModel(application: Application) :
             val nextTrack = currentList.firstOrNull { it.id == nextId }
                 ?: currentList.firstOrNull { it.id != current?.id }
                 ?: currentList.first()
-            playMusic(nextTrack, recordHistory = true)
+            mascotStateMachine.dispatch(MascotPlaybackEvent.SkipNext)
+            playMusic(nextTrack, recordHistory = true, emitMascotPlayEvent = false)
             return
         }
 
         val currentIndex = currentList.indexOfFirst { it.id == current?.id }
         if (currentIndex != -1 && currentIndex < currentList.size - 1) {
-            playMusic(currentList[currentIndex + 1], recordHistory = true)
+            mascotStateMachine.dispatch(MascotPlaybackEvent.SkipNext)
+            playMusic(currentList[currentIndex + 1], recordHistory = true, emitMascotPlayEvent = false)
         } else {
             if (fromAutoCompletion && _repeatMode.value == 0) {
                 // Stop at end of list when Repeat is Off (Order Mode)
+                mascotStateMachine.dispatch(MascotPlaybackEvent.Stopped)
                 syncMediaNotification()
             } else {
-                playMusic(currentList.first(), recordHistory = true)
+                mascotStateMachine.dispatch(MascotPlaybackEvent.SkipNext)
+                playMusic(currentList.first(), recordHistory = true, emitMascotPlayEvent = false)
             }
         }
     }
@@ -1650,16 +1738,18 @@ class PlayerViewModel(application: Application) :
             val prevId = playedHistoryIds.removeLast()
             val prevItem = currentList.firstOrNull { it.id == prevId }
             if (prevItem != null && prevItem.id != _nowPlaying.value?.id) {
-                playMusic(prevItem, recordHistory = false)
+                mascotStateMachine.dispatch(MascotPlaybackEvent.SkipPrevious)
+                playMusic(prevItem, recordHistory = false, emitMascotPlayEvent = false)
                 return
             }
         }
 
         val currentIndex = currentList.indexOfFirst { it.id == _nowPlaying.value?.id }
+        mascotStateMachine.dispatch(MascotPlaybackEvent.SkipPrevious)
         if (currentIndex > 0) {
-            playMusic(currentList[currentIndex - 1], recordHistory = false)
+            playMusic(currentList[currentIndex - 1], recordHistory = false, emitMascotPlayEvent = false)
         } else {
-            playMusic(currentList.last(), recordHistory = false)
+            playMusic(currentList.last(), recordHistory = false, emitMascotPlayEvent = false)
         }
     }
 
@@ -1723,23 +1813,104 @@ class PlayerViewModel(application: Application) :
                     }
                 }
 
-                if (_visualizer3DEnabled.value) {
-                    _visualizerFrequencies.value = List(16) { index ->
-                        val multiplier = when (_equalizerPreset.value) {
-                            "Bass Booster" -> if (index < 6) 1.6f else 0.8f
-                            "Treble Booster" -> if (index > 10) 1.7f else 0.7f
-                            "Vocal Booster" -> if (index in 5..11) 1.5f else 0.8f
-                            "3D Surround" -> if (index % 2 == 0) 1.4f else 1.0f
-                            else -> 1.0f
+                if (audioVisualizer == null) {
+                    val bassBandBoost = (_equalizerBands.value.firstOrNull() ?: 50) / 100f
+                    val bassBoostAdd = if (_bassBoostEnabled.value) 0.18f else 0f
+                    val beatPhase = ((currentPos % 520L) / 520f) * Math.PI.toFloat()
+                    val smoothEnvelope = (0.30f + kotlin.math.sin(beatPhase) * 0.34f + bassBandBoost * 0.22f + bassBoostAdd).coerceIn(0.18f, 1.0f)
+                    _beatEnergy.value = smoothEnvelope
+                    if (_visualizer3DEnabled.value) {
+                        _visualizerFrequencies.value = List(16) { index ->
+                            val multiplier = when (_equalizerPreset.value) {
+                                "Bass Booster" -> if (index < 6) 1.6f else 0.8f
+                                "Treble Booster" -> if (index > 10) 1.7f else 0.7f
+                                "Vocal Booster" -> if (index in 5..11) 1.5f else 0.8f
+                                "3D Surround" -> if (index % 2 == 0) 1.4f else 1.0f
+                                else -> 1.0f
+                            }
+                            val bandEnvelope = (smoothEnvelope * 0.72f + (0.12f..0.48f).random() * 0.55f)
+                            (bandEnvelope * multiplier).coerceIn(0.1f, 1.0f)
                         }
-                        val randomWave = (0.15f..0.65f).random()
-                        (randomWave * multiplier).coerceIn(0.1f, 1.0f)
                     }
                 }
 
                 delay(250)
             }
+            _beatEnergy.value = 0.25f
             _visualizerFrequencies.value = List(16) { 0.1f }
+        }
+    }
+
+    private fun attachAudioVisualizer(sessionId: Int) {
+        try {
+            if (sessionId == 0) return
+            val hasRecordAudio = ContextCompat.checkSelfPermission(
+                getApplication(),
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasRecordAudio) {
+                audioVisualizer = null
+                return
+            }
+            audioVisualizer?.enabled = false
+            audioVisualizer?.release()
+            val minCapture = Visualizer.getCaptureSizeRange().firstOrNull()?.coerceAtLeast(128) ?: 128
+            val vis = Visualizer(sessionId).apply {
+                captureSize = minCapture
+                setDataCaptureListener(
+                    object : Visualizer.OnDataCaptureListener {
+                        override fun onWaveFormDataCapture(
+                            visualizer: Visualizer?,
+                            waveform: ByteArray?,
+                            samplingRate: Int
+                        ) = Unit
+
+                        override fun onFftDataCapture(
+                            visualizer: Visualizer?,
+                            fft: ByteArray?,
+                            samplingRate: Int
+                        ) {
+                            if (fft == null || fft.size < 8) return
+                            val bins = fft.size / 2
+                            val bands = 16
+                            val outBands = MutableList(bands) { 0.1f }
+                            var bassSum = 0f
+                            var bassCount = 0
+                            for (b in 0 until bands) {
+                                val startIdx = ((b.toFloat() / bands) * (bins - 1)).toInt().coerceIn(1, bins - 1)
+                                val endIdx = (((b + 1).toFloat() / bands) * (bins - 1)).toInt().coerceIn(startIdx + 1, bins)
+                                var magSum = 0f
+                                var count = 0
+                                for (k in startIdx until endIdx) {
+                                    val re = fft[k * 2].toFloat()
+                                    val im = fft[k * 2 + 1].toFloat()
+                                    magSum += kotlin.math.hypot(re, im)
+                                    count++
+                                }
+                                val avgMag = if (count > 0) magSum / count else 0f
+                                val normalized = (avgMag / 64f).coerceIn(0.08f, 1.0f)
+                                outBands[b] = normalized
+                                if (b < 4) {
+                                    bassSum += normalized
+                                    bassCount++
+                                }
+                            }
+                            val liveBass = if (bassCount > 0) (bassSum / bassCount).coerceIn(0.15f, 1.0f) else 0.45f
+                            _beatEnergy.value = liveBass
+                            if (_visualizer3DEnabled.value) {
+                                _visualizerFrequencies.value = outBands
+                            }
+                        }
+                    },
+                    Visualizer.getMaxCaptureRate() / 2,
+                    false,
+                    true
+                )
+                enabled = true
+            }
+            audioVisualizer = vis
+        } catch (_: Throwable) {
+            audioVisualizer = null
         }
     }
 

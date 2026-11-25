@@ -26,6 +26,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.MediaItem
 import com.example.data.model.PlaylistEntity
+import com.example.helpers.MascotSongDropTargetRegistry
+import com.example.helpers.mascotSongDropTarget
 import com.example.viewmodel.PlayerViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -51,6 +53,16 @@ fun PlaylistsScreen(
     }
 
     var showAddSongsDialog by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        val handler: (MediaItem) -> Unit = { dropped ->
+            onPlayMusic(dropped)
+        }
+        MascotSongDropTargetRegistry.registerPlaySongHandler(handler)
+        onDispose {
+            MascotSongDropTargetRegistry.clearPlaySongHandler(handler)
+        }
+    }
 
     BackHandler {
         if (selectedPlaylist != null) {
@@ -188,6 +200,7 @@ fun PlaylistsScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .mascotSongDropTarget(song)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(MaterialTheme.colorScheme.surface)
                                     .clickable { onPlayMusic(song) }

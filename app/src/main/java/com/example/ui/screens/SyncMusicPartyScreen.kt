@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.model.MediaItem
 import com.example.helpers.DiscoveredSyncParty
 import com.example.helpers.HybridSyncMusicEngine
+import com.example.helpers.QrBarcodeDecoderHelper
 import com.example.helpers.SyncPartyRole
 import com.example.helpers.WifiDirectTransferEngine
 import com.example.ui.components.LiquidGlassBox
@@ -867,6 +868,18 @@ fun SyncMusicPartyScreen(
                                                     .fillMaxWidth()
                                                     .height(210.dp)
                                                     .clip(RoundedCornerShape(18.dp)),
+                                                onQrPayloadDecoded = { decodedPayload ->
+                                                    val parsed = HybridSyncMusicEngine.parseQrOrManualInput(decodedPayload)
+                                                    if (parsed != null && role == SyncPartyRole.IDLE) {
+                                                        HybridSyncMusicEngine.joinPartyOverLan(
+                                                            context = context,
+                                                            hostIp = parsed.hostIp,
+                                                            ctrlPort = parsed.ctrlPort,
+                                                            streamPort = parsed.streamPort,
+                                                            expectedHostName = parsed.hostName
+                                                        )
+                                                    }
+                                                },
                                                 onOpticalBarcodeLocked = {
                                                     val discovered = discoveredParties.firstOrNull()
                                                     if (discovered != null && role == SyncPartyRole.IDLE) {
@@ -1591,8 +1604,10 @@ private fun SyncParty1DBarcodeCanvas(
 private fun SyncCameraQrScannerBox(
     lifecycleOwner: androidx.lifecycle.LifecycleOwner,
     modifier: Modifier = Modifier,
+    onQrPayloadDecoded: (String) -> Unit = {},
     onOpticalBarcodeLocked: () -> Unit
 ) {
+    val currentOnQrDecoded by rememberUpdatedState(onQrPayloadDecoded)
     val currentOnLocked by rememberUpdatedState(onOpticalBarcodeLocked)
     var hasTriggered by remember { mutableStateOf(false) }
     val scanAnim = rememberInfiniteTransition(label = "qr_laser")
@@ -1626,34 +1641,40 @@ private fun SyncCameraQrScannerBox(
                         analysis.setAnalyzer(executor) { imageProxy ->
                             try {
                                 if (!hasTriggered) {
-                                    val plane = imageProxy.planes.firstOrNull()
-                                    if (plane != null) {
-                                        val buf = plane.buffer
-                                        val w = imageProxy.width
-                                        val h = imageProxy.height
-                                        val rowStride = plane.rowStride
-                                        val midRow = h / 2
-                                        var transitions = 0
-                                        var prevDark = false
-                                        val startX = w / 4
-                                        val endX = (w * 3) / 4
-                                        for (x in startX until endX step 3) {
-                                            val idx = midRow * rowStride + x
-                                            if (idx < buf.limit()) {
-                                                val luma = buf.get(idx).toInt() and 0xFF
-                                                val isDark = luma < 110
-                                                if (x > startX && isDark != prevDark) transitions++
-                                                prevDark = isDark
+                                    val decodedText = QrBarcodeDecoderHelper.decodeImageProxy(imageProxy)
+                                    if (!decodedText.isNullOrBlank()) {
+                                        hasTriggered = true
+                                        previewView.post { currentOnQrDecoded(decodedText) }
+                                    } else {
+                                        val plane = imageProxy.planes.firstOrNull()
+                                        if (plane != null) {
+                                            val buf = plane.buffer
+                                            val w = imageProxy.width
+                                            val h = imageProxy.height
+                                            val rowStride = plane.rowStride
+                                            val midRow = h / 2
+                                            var transitions = 0
+                                            var prevDark = false
+                                            val startX = w / 4
+                                            val endX = (w * 3) / 4
+                                            for (x in startX until endX step 3) {
+                                                val idx = midRow * rowStride + x
+                                                if (idx < buf.limit()) {
+                                                    val luma = buf.get(idx).toInt() and 0xFF
+                                                    val isDark = luma < 110
+                                                    if (x > startX && isDark != prevDark) transitions++
+                                                    prevDark = isDark
+                                                }
                                             }
-                                        }
-                                        if (transitions >= 18) {
-                                            consecutiveHighContrast++
-                                            if (consecutiveHighContrast >= 5) {
-                                                hasTriggered = true
-                                                previewView.post { currentOnLocked() }
+                                            if (transitions >= 18) {
+                                                consecutiveHighContrast++
+                                                if (consecutiveHighContrast >= 5) {
+                                                    hasTriggered = true
+                                                    previewView.post { currentOnLocked() }
+                                                }
+                                            } else {
+                                                consecutiveHighContrast = (consecutiveHighContrast - 1).coerceAtLeast(0)
                                             }
-                                        } else {
-                                            consecutiveHighContrast = (consecutiveHighContrast - 1).coerceAtLeast(0)
                                         }
                                     }
                                 }

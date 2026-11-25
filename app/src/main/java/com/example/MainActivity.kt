@@ -565,6 +565,12 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onPlayingStateChanged = { isPlayingNow ->
                                             isFullVideoActivelyPlaying = isPlayingNow
+                                        },
+                                        onBufferingStateChanged = { bufferingNow ->
+                                            viewModel.reportPlaybackBuffering(bufferingNow, isFullVideoActivelyPlaying)
+                                        },
+                                        onPlaybackError = { errorMsg ->
+                                            viewModel.reportPlaybackError(errorMsg)
                                         }
                                     )
                                 }
@@ -1624,6 +1630,13 @@ class MainActivity : ComponentActivity() {
                         isFloatingMiniVideoActive && activeVideoItem != null -> activeVideoItem?.cleanTitle ?: ""
                         else -> nowPlaying?.cleanTitle ?: ""
                     }
+                    val liveBeatEnergy by viewModel.beatEnergy.collectAsState()
+                    val mascotStateSnapshot by viewModel.mascotState.collectAsState()
+                    LaunchedEffect(isAnyAudioOrVideoPlaying) {
+                        viewModel.dispatchMascotPlaybackEvent(
+                            com.example.helpers.MascotPlaybackEvent.SyncPlaybackFlag(isAnyAudioOrVideoPlaying)
+                        )
+                    }
                     if ((currentScreen == ActiveScreen.MainTabs || currentScreen == ActiveScreen.MusicPlayer || currentScreen == ActiveScreen.VideoPlayer) && !isPipMicroWindow && !hideMascotInSimple) {
                         RealisticCompanionOverlay(
                             enabled = companionEnabled && !hideMascotInSimple,
@@ -1637,7 +1650,9 @@ class MainActivity : ComponentActivity() {
                             auraEffectId = companionAuraEffect,
                             autoWalkEnabled = companionAutoWalk,
                             animSpeedMultiplier = companionAnimSpeed,
-                            beatEnergy = 0.45f,
+                            beatEnergy = liveBeatEnergy,
+                            mascotStateSnapshot = mascotStateSnapshot,
+                            onMascotStateEvent = { viewModel.dispatchMascotPlaybackEvent(it) },
                             onQuickPlayTrigger = {
                                 if (currentScreen == ActiveScreen.VideoPlayer) {
                                     MediaNotificationHelper.getControlDelegate()?.onNotificationPlayPause()

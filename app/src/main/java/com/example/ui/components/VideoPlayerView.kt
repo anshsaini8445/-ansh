@@ -13,6 +13,7 @@ import android.os.Vibrator
 import android.util.Rational
 import android.widget.Toast
 import android.widget.VideoView
+import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -53,6 +54,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem as Media3MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.example.data.model.MediaItem
 import com.example.helpers.*
 import com.example.ui.theme.*
@@ -172,6 +184,7 @@ private fun saveSnapshotBitmapToGallery(
     }
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 fun VideoPlayerView(
     videoPath: String,
@@ -187,7 +200,9 @@ fun VideoPlayerView(
     onBackgroundAudioPlayWithPosition: ((Long, Float) -> Unit)? = null,
     onMinimizeToFloatingMiniPlayer: ((Long) -> Unit)? = null,
     onLockInVault: (() -> Unit)? = null,
-    onPlayingStateChanged: (Boolean) -> Unit = {}
+    onPlayingStateChanged: (Boolean) -> Unit = {},
+    onBufferingStateChanged: (Boolean) -> Unit = {},
+    onPlaybackError: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val hostView = LocalView.current
@@ -196,6 +211,7 @@ fun VideoPlayerView(
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val prefs = remember { context.getSharedPreferences("HYBRID_PLAYER_PREFS", Context.MODE_PRIVATE) }
 
+    var exoPlayerRef by remember { mutableStateOf<ExoPlayer?>(null) }
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
     var mediaPlayerRef by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
     var rawFallbackMediaPlayerRef by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
@@ -311,6 +327,18 @@ fun VideoPlayerView(
     var isStreamBuffering by remember(videoPath) { mutableStateOf(isNetworkStream) }
     var streamBufferPercent by remember(videoPath) { mutableStateOf(0) }
     var streamErrorMessage by remember(videoPath) { mutableStateOf<String?>(null) }
+    LaunchedEffect(isStreamBuffering) {
+        onBufferingStateChanged(isStreamBuffering)
+    }
+    LaunchedEffect(streamErrorMessage) {
+        val err = streamErrorMessage
+        if (!err.isNullOrBlank()) {
+            onPlaybackError(err)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { onBufferingStateChanged(false) }
+    }
     var streamRetryNonce by remember(videoPath) { mutableIntStateOf(0) }
     val streamNetworkHeaders = remember {
         mapOf(
@@ -338,6 +366,16 @@ fun VideoPlayerView(
 
     fun handleVideoCompletion() {
         if (isLoopSingleActive) {
+            exoPlayerRef?.let { exo ->
+                try {
+                    exo.seekTo(0L)
+                    exo.play()
+                    currentPosMs = 0L
+                    isPlaying = true
+                    return
+                } catch (_: Exception) {
+                }
+            }
             videoViewRef?.seekTo(0)
             mediaPlayerRef?.seekTo(0)
             currentPosMs = 0L
@@ -439,10 +477,16 @@ fun VideoPlayerView(
     }
 
     fun applyHardwarePlaybackSpeed(targetMp: android.media.MediaPlayer? = mediaPlayerRef) {
+        val safeSpeed = playbackSpeed.coerceIn(0.25f, 8.0f)
+        exoPlayerRef?.let { exo ->
+            try {
+                exo.setPlaybackSpeed(safeSpeed)
+            } catch (_: Exception) {
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             targetMp?.let { mp ->
                 try {
-                    val safeSpeed = playbackSpeed.coerceIn(0.25f, 8.0f)
                     val params = try {
                         mp.playbackParams
                     } catch (_: Exception) {
@@ -456,7 +500,7 @@ fun VideoPlayerView(
     }
 
     // Apply hardware PlaybackParams speed whenever playbackSpeed or active state changes
-    LaunchedEffect(playbackSpeed, mediaPlayerRef, isPlaying) {
+    LaunchedEffect(playbackSpeed, exoPlayerRef, mediaPlayerRef, isPlaying) {
         if (isPlaying) {
             applyHardwarePlaybackSpeed(mediaPlayerRef)
         }
@@ -617,10 +661,14 @@ fun VideoPlayerView(
             }
 
             override fun onNotificationPlay() {
+                val exo = exoPlayerRef
                 val vv = videoViewRef
                 val raw = rawFallbackMediaPlayerRef
                 try {
                     if (isSoftwareFallbackActive) {
+                        isPlaying = true
+                    } else if (exo != null) {
+                        exo.play()
                         isPlaying = true
                     } else if (raw != null) {
                         if (!raw.isPlaying) raw.start()
@@ -635,10 +683,14 @@ fun VideoPlayerView(
             }
 
             override fun onNotificationPause() {
+                val exo = exoPlayerRef
                 val vv = videoViewRef
                 val raw = rawFallbackMediaPlayerRef
                 try {
                     if (isSoftwareFallbackActive) {
+                        isPlaying = false
+                    } else if (exo != null) {
+                        exo.pause()
                         isPlaying = false
                     } else if (raw != null) {
                         if (raw.isPlaying) raw.pause()
@@ -653,21 +705,38 @@ fun VideoPlayerView(
             }
 
             override fun onNotificationRewind10s() {
-                videoViewRef?.let { vv ->
-                    val target = (vv.currentPosition - 10_000).coerceAtLeast(0)
-                    vv.seekTo(target)
-                    currentPosMs = target.toLong()
+                val exo = exoPlayerRef
+                if (exo != null) {
+                    val target = (exo.currentPosition - 10_000L).coerceAtLeast(0L)
+                    exo.seekTo(target)
+                    currentPosMs = target
                     postComposeVideoNotification(isPlaying, currentPosMs)
+                } else {
+                    videoViewRef?.let { vv ->
+                        val target = (vv.currentPosition - 10_000).coerceAtLeast(0)
+                        vv.seekTo(target)
+                        currentPosMs = target.toLong()
+                        postComposeVideoNotification(isPlaying, currentPosMs)
+                    }
                 }
             }
 
             override fun onNotificationFastForward10s() {
-                videoViewRef?.let { vv ->
-                    val dur = vv.duration.coerceAtLeast(1000)
-                    val target = (vv.currentPosition + 10_000).coerceAtMost(dur)
-                    vv.seekTo(target)
-                    currentPosMs = target.toLong()
+                val exo = exoPlayerRef
+                if (exo != null) {
+                    val dur = exo.duration.coerceAtLeast(1000L)
+                    val target = (exo.currentPosition + 10_000L).coerceAtMost(dur)
+                    exo.seekTo(target)
+                    currentPosMs = target
                     postComposeVideoNotification(isPlaying, currentPosMs)
+                } else {
+                    videoViewRef?.let { vv ->
+                        val dur = vv.duration.coerceAtLeast(1000)
+                        val target = (vv.currentPosition + 10_000).coerceAtMost(dur)
+                        vv.seekTo(target)
+                        currentPosMs = target.toLong()
+                        postComposeVideoNotification(isPlaying, currentPosMs)
+                    }
                 }
             }
 
@@ -688,15 +757,23 @@ fun VideoPlayerView(
             }
 
             override fun onNotificationSeekTo(positionMs: Long) {
-                videoViewRef?.let { vv ->
-                    vv.seekTo(positionMs.toInt())
-                    currentPosMs = positionMs
+                val exo = exoPlayerRef
+                if (exo != null) {
+                    exo.seekTo(positionMs.coerceAtLeast(0L))
+                    currentPosMs = positionMs.coerceAtLeast(0L)
                     postComposeVideoNotification(isPlaying, currentPosMs)
+                } else {
+                    videoViewRef?.let { vv ->
+                        vv.seekTo(positionMs.toInt())
+                        currentPosMs = positionMs
+                        postComposeVideoNotification(isPlaying, currentPosMs)
+                    }
                 }
             }
 
             override fun onNotificationStop() {
-                videoViewRef?.pause()
+                try { exoPlayerRef?.pause() } catch (_: Exception) {}
+                try { videoViewRef?.pause() } catch (_: Exception) {}
                 isPlaying = false
                 MediaNotificationHelper.cancelNotification(context)
             }
@@ -717,6 +794,18 @@ fun VideoPlayerView(
             } catch (_: Exception) {
             }
             loudnessEnhancer = null
+            try {
+                exoPlayerRef?.let { exo ->
+                    try {
+                        videoViewRef?.holder?.let { exo.clearVideoSurfaceHolder(it) }
+                    } catch (_: Exception) {
+                    }
+                    exo.stop()
+                    exo.release()
+                }
+            } catch (_: Exception) {
+            }
+            exoPlayerRef = null
             try {
                 rawFallbackMediaPlayerRef?.let { raw ->
                     if (raw.isPlaying) raw.stop()
@@ -746,11 +835,11 @@ fun VideoPlayerView(
         }
     }
 
-    // Unified helper functions that work seamlessly whether VideoView or direct FileDescriptor MediaPlayer is active
+    // Unified helper functions that work seamlessly across ExoPlayer, VideoView, and FileDescriptor MediaPlayer
     fun isVideoCurrentlyPlaying(): Boolean {
         if (isSoftwareFallbackActive) return isPlaying
         return try {
-            videoViewRef?.isPlaying == true || mediaPlayerRef?.isPlaying == true
+            exoPlayerRef?.isPlaying == true || videoViewRef?.isPlaying == true || mediaPlayerRef?.isPlaying == true
         } catch (_: Exception) {
             false
         }
@@ -759,6 +848,9 @@ fun VideoPlayerView(
     fun getCurrentVideoPositionMs(): Long {
         if (isSoftwareFallbackActive) return currentPosMs
         return try {
+            exoPlayerRef?.let { exo ->
+                return exo.currentPosition.coerceAtLeast(0L)
+            }
             val vvPos = videoViewRef?.currentPosition?.toLong() ?: 0L
             if (vvPos > 0L) vvPos else (mediaPlayerRef?.currentPosition?.toLong() ?: currentPosMs)
         } catch (_: Exception) {
@@ -772,6 +864,10 @@ fun VideoPlayerView(
         }
         if (isSoftwareFallbackActive) return totalDurationMs.coerceAtLeast(1000L)
         return try {
+            exoPlayerRef?.let { exo ->
+                val exoDur = exo.duration
+                if (exoDur > 0L) return exoDur.coerceAtLeast(1000L)
+            }
             val vvDur = videoViewRef?.duration?.toLong() ?: 0L
             val mpDur = if (vvDur > 0L) vvDur else (mediaPlayerRef?.duration?.toLong() ?: totalDurationMs)
             mpDur.coerceAtLeast(1000L)
@@ -790,6 +886,10 @@ fun VideoPlayerView(
         }
         if (isSoftwareFallbackActive) return
         try {
+            exoPlayerRef?.seekTo(clamped)
+        } catch (_: Exception) {
+        }
+        try {
             videoViewRef?.seekTo(clamped.toInt())
         } catch (_: Exception) {
         }
@@ -807,6 +907,10 @@ fun VideoPlayerView(
         }
         if (!isSoftwareFallbackActive) {
             try {
+                exoPlayerRef?.pause()
+            } catch (_: Exception) {
+            }
+            try {
                 videoViewRef?.pause()
             } catch (_: Exception) {
             }
@@ -820,6 +924,10 @@ fun VideoPlayerView(
 
     fun startVideoPlayback() {
         if (!isSoftwareFallbackActive) {
+            try {
+                exoPlayerRef?.play()
+            } catch (_: Exception) {
+            }
             try {
                 videoViewRef?.start()
             } catch (_: Exception) {
@@ -1070,7 +1178,7 @@ fun VideoPlayerView(
 
     // Progress & A-B Repeat Loop Tracker (with Seamless Partial Download Boundary Handling)
     var lastNotifSec by remember { mutableStateOf(-1L) }
-    LaunchedEffect(videoViewRef, mediaPlayerRef, isPlaying, partialPlayableDurationMs) {
+    LaunchedEffect(exoPlayerRef, videoViewRef, mediaPlayerRef, isPlaying, partialPlayableDurationMs) {
         while (true) {
             try {
                 if (isVideoCurrentlyPlaying()) {
@@ -1431,35 +1539,158 @@ fun VideoPlayerView(
                                     isPlaying = true
                                 }
                             } else {
+                                // Primary hardware/Adaptive Media3 ExoPlayer engine (handles HLS .m3u8, HTTP/HTTPS, MKV/AVI/TS/MP4 & multi-audio tracks)
                                 try {
                                     if (isNetworkStream) {
                                         isStreamBuffering = true
-                                        setVideoURI(Uri.parse(videoPath), streamNetworkHeaders)
-                                    } else if (
-                                        videoPath.startsWith("content://") ||
-                                        videoPath.startsWith("android.resource://")
-                                    ) {
-                                        setVideoURI(Uri.parse(videoPath))
+                                    }
+                                    val httpFactory = DefaultHttpDataSource.Factory()
+                                        .setUserAgent(streamNetworkHeaders["User-Agent"] ?: "HybridPlayer/1.0")
+                                        .setDefaultRequestProperties(streamNetworkHeaders)
+                                        .setAllowCrossProtocolRedirects(true)
+                                        .setConnectTimeoutMs(12_000)
+                                        .setReadTimeoutMs(15_000)
+                                    val dataSourceFactory = DefaultDataSource.Factory(ctx, httpFactory)
+                                    val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+                                    val exo = ExoPlayer.Builder(ctx)
+                                        .setMediaSourceFactory(mediaSourceFactory)
+                                        .build()
+                                    try { exoPlayerRef?.release() } catch (_: Exception) {}
+                                    exoPlayerRef = exo
+
+                                    val sourceUri = when {
+                                        isNetworkStream ||
+                                            videoPath.startsWith("content://") ||
+                                            videoPath.startsWith("android.resource://") -> Uri.parse(videoPath)
+                                        else -> {
+                                            val file = File(videoPath)
+                                            if (file.exists()) Uri.fromFile(file) else Uri.parse(videoPath)
+                                        }
+                                    }
+
+                                    var didApplyInitialResume = false
+                                    exo.addListener(object : Player.Listener {
+                                        override fun onVideoSizeChanged(videoSize: VideoSize) {
+                                            if (videoSize.width > 0 && videoSize.height > 0) {
+                                                nativeVideoWidth = videoSize.width
+                                                nativeVideoHeight = videoSize.height
+                                                applySafeSurfaceBufferCap(videoSize.width, videoSize.height)
+                                                updateVideoGeometry(videoSize.width, videoSize.height, aspectRatioMode, zoomScale)
+                                            }
+                                        }
+
+                                        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                                            if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId != 0) {
+                                                try {
+                                                    loudnessEnhancer?.release()
+                                                    loudnessEnhancer = LoudnessEnhancer(audioSessionId).apply {
+                                                        if (volumePercent > 100) {
+                                                            setTargetGain((volumePercent - 100) * 18)
+                                                            enabled = true
+                                                        }
+                                                    }
+                                                } catch (_: Exception) {
+                                                }
+                                            }
+                                        }
+
+                                        override fun onPlaybackStateChanged(playbackState: Int) {
+                                            when (playbackState) {
+                                                Player.STATE_BUFFERING -> {
+                                                    if (isNetworkStream) {
+                                                        isStreamBuffering = true
+                                                        streamBufferPercent = exo.bufferedPercentage.coerceIn(0, 100)
+                                                    }
+                                                }
+                                                Player.STATE_READY -> {
+                                                    isSoftwareFallbackActive = false
+                                                    isStreamBuffering = false
+                                                    streamErrorMessage = null
+                                                    val dur = exo.duration
+                                                    if (dur > 0L) {
+                                                        totalDurationMs = dur.coerceAtLeast(1000L)
+                                                    }
+                                                    if (!didApplyInitialResume) {
+                                                        didApplyInitialResume = true
+                                                        val resumeTarget = maxOf(initialPositionMs, latestKnownPositionMs)
+                                                        if (resumeTarget > 0L && (dur <= 0L || resumeTarget < dur - 1500L)) {
+                                                            exo.seekTo(resumeTarget)
+                                                            currentPosMs = resumeTarget
+                                                        }
+                                                    }
+                                                    exo.setPlaybackSpeed(playbackSpeed.coerceIn(0.25f, 8.0f))
+                                                    if (loudnessEnhancer == null && exo.audioSessionId != C.AUDIO_SESSION_ID_UNSET && exo.audioSessionId != 0) {
+                                                        try {
+                                                            loudnessEnhancer = LoudnessEnhancer(exo.audioSessionId).apply {
+                                                                if (volumePercent > 100) {
+                                                                    setTargetGain((volumePercent - 100) * 18)
+                                                                    enabled = true
+                                                                }
+                                                            }
+                                                        } catch (_: Exception) {
+                                                        }
+                                                    }
+                                                }
+                                                Player.STATE_ENDED -> {
+                                                    handleVideoCompletion()
+                                                }
+                                            }
+                                        }
+
+                                        override fun onIsPlayingChanged(playingNow: Boolean) {
+                                            if (!isSoftwareFallbackActive) {
+                                                isPlaying = playingNow
+                                            }
+                                        }
+
+                                        override fun onPlayerError(error: PlaybackException) {
+                                            isStreamBuffering = false
+                                            try {
+                                                exo.clearVideoSurfaceHolder(holder)
+                                                exo.release()
+                                            } catch (_: Exception) {
+                                            }
+                                            if (exoPlayerRef === exo) {
+                                                exoPlayerRef = null
+                                            }
+                                            if (!startDirectFileDescriptorFallback()) {
+                                                if (isNetworkStream) {
+                                                    isPlaying = false
+                                                    streamErrorMessage = error.localizedMessage ?: "Unable to connect to stream. Tap Retry to reconnect."
+                                                } else {
+                                                    isSoftwareFallbackActive = true
+                                                    isPlaying = true
+                                                }
+                                            }
+                                        }
+                                    })
+
+                                    val bindSurfaceAndPrepare = {
+                                        try {
+                                            applySafeSurfaceBufferCap(nativeVideoWidth, nativeVideoHeight)
+                                            exo.setVideoSurfaceHolder(holder)
+                                            exo.setMediaItem(Media3MediaItem.fromUri(sourceUri))
+                                            exo.prepare()
+                                            exo.playWhenReady = true
+                                        } catch (_: Exception) {
+                                            if (!startDirectFileDescriptorFallback() && !isNetworkStream) {
+                                                isSoftwareFallbackActive = true
+                                                isPlaying = true
+                                            }
+                                        }
+                                    }
+
+                                    if (holder.surface != null && holder.surface.isValid) {
+                                        bindSurfaceAndPrepare()
                                     } else {
-                                        val file = File(videoPath)
-                                        if (file.exists()) {
-                                            setVideoPath(file.absolutePath)
-                                        } else {
-                                            setVideoURI(Uri.parse(videoPath))
-                                        }
-                                    }
-                                    setOnPreparedListener { mp ->
-                                        configurePreparedPlayer(mp)
-                                    }
-                                    setOnCompletionListener {
-                                        handleVideoCompletion()
-                                    }
-                                    setOnErrorListener { _, _, _ ->
-                                        if (!startDirectFileDescriptorFallback() && !isNetworkStream) {
-                                            isSoftwareFallbackActive = true
-                                            isPlaying = true
-                                        }
-                                        true
+                                        holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                                            override fun surfaceCreated(sh: android.view.SurfaceHolder) {
+                                                holder.removeCallback(this)
+                                                bindSurfaceAndPrepare()
+                                            }
+                                            override fun surfaceChanged(sh: android.view.SurfaceHolder, format: Int, w: Int, h: Int) {}
+                                            override fun surfaceDestroyed(sh: android.view.SurfaceHolder) {}
+                                        })
                                     }
                                 } catch (_: Exception) {
                                     if (!startDirectFileDescriptorFallback() && !isNetworkStream) {
@@ -2348,8 +2579,32 @@ fun VideoPlayerView(
         )
     }
 
-    // --- MULTI-TRACK AUDIO SELECTOR (Inspects Real MediaPlayer TrackInfo) ---
+    // --- MULTI-TRACK AUDIO SELECTOR (Inspects ExoPlayer CurrentTracks or MediaPlayer TrackInfo) ---
     if (showAudioTrackDialog) {
+        val exoAudioTracks = remember(exoPlayerRef, showAudioTrackDialog) {
+            val out = mutableListOf<Triple<Int, androidx.media3.common.Tracks.Group, Pair<Int, String>>>()
+            try {
+                val groups = exoPlayerRef?.currentTracks?.groups.orEmpty()
+                var counter = 0
+                for (group in groups) {
+                    if (group.type == C.TRACK_TYPE_AUDIO) {
+                        for (tIdx in 0 until group.length) {
+                            val fmt = group.getTrackFormat(tIdx)
+                            val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase(Locale.US) ?: "Default"
+                            val ch = if (fmt.channelCount > 0) "${fmt.channelCount}ch" else ""
+                            val lbl = listOfNotNull(
+                                fmt.label?.takeIf { it.isNotBlank() } ?: "Audio Track ${counter + 1}",
+                                "($lang${if (ch.isNotEmpty()) ", $ch" else ""})"
+                            ).joinToString(" ")
+                            out.add(Triple(counter, group, tIdx to lbl))
+                            counter++
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            out
+        }
         val realAudioTracks = remember(mediaPlayerRef, showAudioTrackDialog) {
             try {
                 mediaPlayerRef?.trackInfo?.mapIndexedNotNull { index, info ->
@@ -2368,7 +2623,52 @@ fun VideoPlayerView(
             title = { Text("Audio Track Switcher", color = Color.White, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (realAudioTracks.size <= 1) {
+                    if (exoPlayerRef != null) {
+                        if (exoAudioTracks.size <= 1) {
+                            val label = exoAudioTracks.firstOrNull()?.third?.second ?: "Track 1: Default Audio"
+                            Text(
+                                text = "$label — This video contains a single embedded audio stream.",
+                                color = HybridTextSecondary,
+                                fontSize = 13.sp
+                            )
+                        } else {
+                            exoAudioTracks.forEach { (displayIdx, group, trackAndLabel) ->
+                                val (trackInGroupIdx, label) = trackAndLabel
+                                val isSelectedTrack = group.isTrackSelected(trackInGroupIdx)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isSelectedTrack) HybridEmerald.copy(alpha = 0.2f) else HybridCardAlt)
+                                        .clickable {
+                                            try {
+                                                exoPlayerRef?.let { exo ->
+                                                    val updatedParams = exo.trackSelectionParameters
+                                                        .buildUpon()
+                                                        .setOverrideForType(
+                                                            TrackSelectionOverride(group.mediaTrackGroup, trackInGroupIdx)
+                                                        )
+                                                        .build()
+                                                    exo.trackSelectionParameters = updatedParams
+                                                    selectedAudioTrackIndex = displayIdx
+                                                    Toast.makeText(context, "Switched to $label", Toast.LENGTH_SHORT).show()
+                                                }
+                                            } catch (_: Exception) {
+                                                Toast.makeText(context, "Audio track could not be switched on this stream", Toast.LENGTH_SHORT).show()
+                                            }
+                                            showAudioTrackDialog = false
+                                        }
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(label, color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                    if (isSelectedTrack) {
+                                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = HybridEmerald)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (realAudioTracks.size <= 1) {
                         val label = realAudioTracks.firstOrNull()?.second ?: "Track 1: Default Audio"
                         Text(
                             text = "$label — This video contains a single embedded audio stream.",
@@ -2883,6 +3183,7 @@ fun VideoPlayerView(
                             isHardwareDecoderActive = !isHardwareDecoderActive
                             isSoftwareFallbackActive = !isHardwareDecoderActive
                             if (isSoftwareFallbackActive) {
+                                try { exoPlayerRef?.pause() } catch (_: Exception) {}
                                 try { videoViewRef?.pause() } catch (_: Exception) {}
                                 try { mediaPlayerRef?.pause() } catch (_: Exception) {}
                             } else {

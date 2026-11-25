@@ -210,6 +210,7 @@ object NotificationStyleStudio {
 
     private val bgBitmapCache = LruCache<String, Bitmap>(24)
     private val progressBitmapCache = LruCache<String, Bitmap>(24)
+    private val framedArtworkCache = LruCache<String, Bitmap>(24)
 
     fun getSavedStyle(context: Context): HybridNotificationStyle {
         val prefs = context.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
@@ -584,6 +585,10 @@ object NotificationStyleStudio {
         isVinylSpotlight: Boolean
     ): Bitmap {
         val size = if (isVinylSpotlight) 216 else 144
+        val cacheKey = buildArtworkCacheKey(source, style, isVinylSpotlight, size)
+        if (cacheKey != null) {
+            framedArtworkCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
+        }
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         val scaled = try {
@@ -660,7 +665,36 @@ object NotificationStyleStudio {
         if (scaled !== source && !scaled.isRecycled) {
             scaled.recycle()
         }
+        if (cacheKey != null && !out.isRecycled) {
+            framedArtworkCache.put(cacheKey, out)
+        }
         return out
+    }
+
+    private fun buildArtworkCacheKey(
+        source: Bitmap,
+        style: HybridNotificationStyle,
+        isVinylSpotlight: Boolean,
+        size: Int
+    ): String? {
+        return try {
+            if (source.isRecycled || source.width <= 0 || source.height <= 0) return null
+            val maxX = (source.width - 1).coerceAtLeast(0)
+            val maxY = (source.height - 1).coerceAtLeast(0)
+            val midX = maxX / 2
+            val midY = maxY / 2
+            var sig = 17
+            sig = 31 * sig + source.width
+            sig = 31 * sig + source.height
+            sig = 31 * sig + source.getPixel(0, 0)
+            sig = 31 * sig + source.getPixel(maxX, 0)
+            sig = 31 * sig + source.getPixel(0, maxY)
+            sig = 31 * sig + source.getPixel(maxX, maxY)
+            sig = 31 * sig + source.getPixel(midX, midY)
+            "${style.id}_${if (isVinylSpotlight) "v" else "s"}_${size}_$sig"
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun getOrCreateProgressStrip(style: HybridNotificationStyle, bucket: Int): Bitmap {
