@@ -28,9 +28,23 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem as Media3MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.example.data.database.AppDatabase
 import com.example.data.model.MediaItem
 import com.example.data.model.PlaylistEntity
@@ -110,29 +124,36 @@ class PlayerViewModel(application: Application) :
         database.mediaFileDao()
     )
 
-    // --- Media lists (Initialized immediately <150ms from DeepMediaScanner RAM/Snapshot cache) ---
-    private val _videoItems = MutableStateFlow(repository.getInstantMedia(isVideo = true))
+    // --- Media lists (Initialized non-blocking on Main Thread; populated off Main Thread on Dispatchers.IO for <400ms cold start) ---
+    private val _videoItems = MutableStateFlow<List<MediaItem>>(emptyList())
     val videoItems: StateFlow<List<MediaItem>> = _videoItems.asStateFlow()
 
-    private val _musicItems = MutableStateFlow(repository.getInstantMedia(isVideo = false))
+    private val _musicItems = MutableStateFlow<List<MediaItem>>(emptyList())
     val musicItems: StateFlow<List<MediaItem>> = _musicItems.asStateFlow()
 
-    private val _allMediaItems = MutableStateFlow(_videoItems.value + _musicItems.value)
+    private val _allMediaItems = MutableStateFlow<List<MediaItem>>(emptyList())
     val allMediaItems: StateFlow<List<MediaItem>> = _allMediaItems.asStateFlow()
 
     // --- Real WhatsApp & WhatsApp Business Status Videos + SAF Access State ---
     private val _whatsAppStatusVideos = MutableStateFlow<List<MediaItem>>(emptyList())
     val whatsAppStatusVideos: StateFlow<List<MediaItem>> = _whatsAppStatusVideos.asStateFlow()
 
-    private val _hasWaSafAccess = MutableStateFlow(
-        DeepMediaScanner.hasSafFolderPermission(application, DeepMediaScanner.SafFolderTarget.WHATSAPP_STATUS)
-    )
+    private val _hasWaSafAccess = MutableStateFlow(false)
     val hasWaSafAccess: StateFlow<Boolean> = _hasWaSafAccess.asStateFlow()
 
-    private val _hasWaBizSafAccess = MutableStateFlow(
-        DeepMediaScanner.hasSafFolderPermission(application, DeepMediaScanner.SafFolderTarget.WHATSAPP_BUSINESS_STATUS)
-    )
+    private val _hasWaBizSafAccess = MutableStateFlow(false)
     val hasWaBizSafAccess: StateFlow<Boolean> = _hasWaBizSafAccess.asStateFlow()
+
+    // --- Full-Screen Video Player Mascot Overlay Toggle (OFF by default) & Shake-to-Shuffle Spin Nonce ---
+    private val _mascotInVideoPlayerEnabled = MutableStateFlow(false)
+    val mascotInVideoPlayerEnabled: StateFlow<Boolean> = _mascotInVideoPlayerEnabled.asStateFlow()
+
+    fun setMascotInVideoPlayerEnabled(enabled: Boolean) {
+        _mascotInVideoPlayerEnabled.value = enabled
+    }
+
+    private val _mascotShakeSpinNonce = MutableStateFlow(0L)
+    val mascotShakeSpinNonce: StateFlow<Long> = _mascotShakeSpinNonce.asStateFlow()
 
     private val _hasDownloadsSafAccess = MutableStateFlow(
         DeepMediaScanner.hasSafFolderPermission(application, DeepMediaScanner.SafFolderTarget.DOWNLOADS_PENDING)
@@ -194,8 +215,9 @@ class PlayerViewModel(application: Application) :
         repository.getPrivateMediaFlow(allList)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // --- Audio Player Engine & Zero-Blink Background Audio ---
+    // --- Audio Player Engine & Zero-Blink Background Audio (MediaPlayer + Media3 ExoPlayer for 4K/WEBM/MKV) ---
     private var mediaPlayer: MediaPlayer? = null
+    private var bgExoPlayer: ExoPlayer? = null
     @Volatile
     private var isMediaPlayerPrepared: Boolean = false
     private var loudnessEnhancer: LoudnessEnhancer? = null
@@ -211,6 +233,14 @@ class PlayerViewModel(application: Application) :
     private var lastSavedVideoProgressId: String = ""
     private var lastSavedVideoProgressWallMs: Long = 0L
 
+    private fun activeAudioSessionId(): Int? {
+        val exoSession = bgExoPlayer?.audioSessionId
+        if (exoSession != null && exoSession != C.AUDIO_SESSION_ID_UNSET && exoSession != 0) {
+            return exoSession
+        }
+        return mediaPlayer?.audioSessionId
+    }
+
     // --- System Audio Focus Management (Pauses on Calls / WhatsApp Voice Notes, Ducks on Prompts) ---
     @Volatile
     private var resumeOnAudioFocusGain: Boolean = false
@@ -223,7 +253,7 @@ class PlayerViewModel(application: Application) :
                 pauseMusicInternal(abandonFocus = false)
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                if (_isPlaying.value || mediaPlayer?.isPlaying == true) {
+                if (_isPlaying.value || mediaPlayer?.isPlaying == true || bgExoPlayer?.isPlaying == true) {
                     resumeOnAudioFocusGain = true
                     pauseMusicInternal(abandonFocus = false)
                 }
@@ -786,15 +816,30 @@ class PlayerViewModel(application: Application) :
                 activeGuestSyncToken = ""
             }
         })
-        loadMedia()
         checkVaultPinStatus()
         updateShakeSensorRegistration()
         registerMediaStoreObserver()
         if (_vaultLockoutSeconds.value > 0) {
             startVaultLockoutCountdown()
         }
-        // Validate saved local wallpaper path & initial track lyrics off the Main Thread
+        // Cold-start optimization: hydrate instant snapshot cache, SAF flags, wallpaper, and lyrics off Main Thread
         viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val instantVideos = repository.getInstantMedia(isVideo = true)
+                val instantMusic = repository.getInstantMedia(isVideo = false)
+                if (instantVideos.isNotEmpty() && _videoItems.value.isEmpty()) {
+                    _videoItems.value = instantVideos
+                }
+                if (instantMusic.isNotEmpty() && _musicItems.value.isEmpty()) {
+                    _musicItems.value = instantMusic
+                }
+                if (_allMediaItems.value.isEmpty() && (instantVideos.isNotEmpty() || instantMusic.isNotEmpty())) {
+                    val combined = (instantVideos + instantMusic).distinctBy { it.id }
+                    _allMediaItems.value = combined
+                    restoreLastPlayedMusicSessionIfIdle(combined)
+                }
+            } catch (_: Throwable) {
+            }
             val savedWall = _customWallpaperUri.value
             if (savedWall != null && savedWall.startsWith("/") && !File(savedWall).exists()) {
                 _customWallpaperUri.value = null
@@ -803,6 +848,9 @@ class PlayerViewModel(application: Application) :
             if (firstTrack != null) {
                 val loaded = SyncedLyricsEngine.loadLyricsForTrack(getApplication(), firstTrack)
                 _syncedLyrics.value = loaded
+            }
+            withContext(Dispatchers.Main) {
+                loadMedia()
             }
         }
     }
@@ -965,11 +1013,17 @@ class PlayerViewModel(application: Application) :
 
     fun executeDoubleShakeNextSong() {
         triggerDoubleShakeVibration(isSingleTick = false)
-        playNext(fromAutoCompletion = false)
-        val trackTitle = _nowPlaying.value?.cleanTitle ?: "Next Track"
+        _mascotShakeSpinNonce.value = _mascotShakeSpinNonce.value + 1L
+        val pool = getActiveAudioPool()
+        if (pool.size > 1) {
+            shufflePlayMusic()
+        } else {
+            playNext(fromAutoCompletion = false)
+        }
+        val trackTitle = _nowPlaying.value?.cleanTitle ?: "Random Track"
         Toast.makeText(
             getApplication(),
-            "📳 2x Shake -> $trackTitle",
+            "Shake Shuffle -> $trackTitle",
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -1220,11 +1274,7 @@ class PlayerViewModel(application: Application) :
         lastAppliedEffectiveSpeed = -1f
         lastAppliedEffectivePitch = -1f
         resumeOnAudioFocusGain = false
-        try {
-            mediaPlayer?.release()
-        } catch (_: Exception) {
-        }
-        mediaPlayer = null
+        releaseActiveAudioEngines()
         _abPointAMs.value = null
         _abPointBMs.value = null
         if (initialSpeed != null) {
@@ -1246,6 +1296,13 @@ class PlayerViewModel(application: Application) :
         MediaNotificationHelper.setPersistentAudioDelegate(this@PlayerViewModel)
         MediaNotificationHelper.setControlDelegate(this@PlayerViewModel)
         AudioService.startServiceSafely(getApplication())
+
+        // Use rock-solid Media3 ExoPlayer (audio-only track selection) for Background Video-to-Audio,
+        // WEBM/MKV/Opus containers, and network streams so 4K/WEBM background audio never glitches.
+        if (shouldUseMedia3BackgroundEngine(item)) {
+            playWithBackgroundExoPlayer(item, initialSeekMs)
+            return
+        }
 
         mediaPlayer = MediaPlayer().apply {
             try {
@@ -1368,6 +1425,167 @@ class PlayerViewModel(application: Application) :
         }
     }
 
+    private fun shouldUseMedia3BackgroundEngine(item: MediaItem): Boolean {
+        val lowerPath = item.path.lowercase()
+        return item.isVideo ||
+            lowerPath.endsWith(".webm") ||
+            lowerPath.endsWith(".mkv") ||
+            lowerPath.endsWith(".opus") ||
+            lowerPath.endsWith(".m3u8") ||
+            lowerPath.startsWith("http://") ||
+            lowerPath.startsWith("https://")
+    }
+
+    private fun releaseActiveAudioEngines() {
+        try {
+            if (mediaPlayer?.isPlaying == true) {
+                mediaPlayer?.pause()
+            }
+            mediaPlayer?.release()
+        } catch (_: Exception) {
+        }
+        mediaPlayer = null
+        try {
+            bgExoPlayer?.stop()
+            bgExoPlayer?.release()
+        } catch (_: Exception) {
+        }
+        bgExoPlayer = null
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun playWithBackgroundExoPlayer(item: MediaItem, initialSeekMs: Long) {
+        try {
+            val app = getApplication<Application>()
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setUserAgent("HybridPlayer/1.0")
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(12_000)
+                .setReadTimeoutMs(15_000)
+            val dataSourceFactory = DefaultDataSource.Factory(app, httpFactory)
+            val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+            val renderersFactory = DefaultRenderersFactory(app)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+                .setEnableDecoderFallback(true)
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15_000, 60_000, 1_000, 2_000)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+            val musicAudioAttributes = Media3AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build()
+
+            val exo = ExoPlayer.Builder(app, renderersFactory)
+                .setMediaSourceFactory(mediaSourceFactory)
+                .setLoadControl(loadControl)
+                .setAudioAttributes(musicAudioAttributes, /* handleAudioFocus = */ true)
+                .setHandleAudioBecomingNoisy(true)
+                .setWakeMode(C.WAKE_MODE_LOCAL)
+                .build()
+
+            // Disable video decoding track so 4K/WEBM background audio consumes minimal CPU/battery with zero glitches
+            exo.trackSelectionParameters = exo.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                .build()
+
+            val sourceUri = when {
+                item.path.startsWith("content://") ||
+                    item.path.startsWith("http://") ||
+                    item.path.startsWith("https://") ||
+                    item.path.startsWith("android.resource://") -> Uri.parse(item.path)
+                else -> {
+                    val f = File(item.path)
+                    if (f.exists()) Uri.fromFile(f) else Uri.parse(item.path)
+                }
+            }
+
+            bgExoPlayer = exo
+            var appliedInitialResume = false
+            exo.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (bgExoPlayer !== exo) return
+                    when (playbackState) {
+                        Player.STATE_BUFFERING -> {
+                            mascotStateMachine.dispatch(MascotPlaybackEvent.BufferingStarted)
+                        }
+                        Player.STATE_READY -> {
+                            isMediaPlayerPrepared = true
+                            if (!appliedInitialResume) {
+                                appliedInitialResume = true
+                                if (initialSeekMs > 0L) {
+                                    exo.seekTo(initialSeekMs)
+                                    _playbackPosition.value = initialSeekMs
+                                }
+                                applySpeedAndPitch(forceApply = true)
+                                applyLoudnessBoost()
+                                applyHardwareEqualizerAndBass()
+                                activeAudioSessionId()?.let { attachAudioVisualizer(it) }
+                                syncMediaNotification()
+                                startProgressTracker()
+                            }
+                            if (mascotStateMachine.state.value.state == com.example.helpers.MascotCompanionState.BUFFERING) {
+                                mascotStateMachine.dispatch(MascotPlaybackEvent.BufferingEnded(isPlaying = exo.isPlaying))
+                            }
+                        }
+                        Player.STATE_ENDED -> {
+                            _isPlaying.value = false
+                            _isDjCrossfadingNow.value = false
+                            _playbackPosition.value = 0L
+                            progressJob?.cancel()
+                            playNext(fromAutoCompletion = true)
+                        }
+                    }
+                }
+
+                override fun onIsPlayingChanged(isPlayingNow: Boolean) {
+                    if (bgExoPlayer !== exo) return
+                    _isPlaying.value = isPlayingNow
+                    if (isPlayingNow) {
+                        AudioService.startServiceSafely(getApplication())
+                        startProgressTracker()
+                    }
+                    syncMediaNotification()
+                    HybridSyncMusicEngine.publishHostPlaybackState(
+                        track = item,
+                        isPlaying = isPlayingNow,
+                        positionMs = exo.currentPosition.coerceAtLeast(0L),
+                        speed = _playbackSpeed.value
+                    )
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    if (bgExoPlayer !== exo) return
+                    isMediaPlayerPrepared = false
+                    _isPlaying.value = false
+                    _isDjCrossfadingNow.value = false
+                    progressJob?.cancel()
+                    syncMediaNotification()
+                    mascotStateMachine.dispatch(
+                        MascotPlaybackEvent.PlaybackError(error.message ?: "Background audio playback error")
+                    )
+                }
+            })
+
+            exo.setMediaItem(Media3MediaItem.fromUri(sourceUri))
+            exo.playbackParameters = PlaybackParameters(
+                _playbackSpeed.value.coerceIn(0.25f, 4.0f),
+                _playbackPitch.value.coerceIn(0.5f, 2.0f)
+            )
+            exo.prepare()
+            exo.playWhenReady = true
+            _nowPlaying.value = item
+            _isPlaying.value = true
+            _isDjCrossfadingNow.value = false
+            syncMediaNotification()
+        } catch (e: Throwable) {
+            isMediaPlayerPrepared = false
+            _isPlaying.value = false
+            mascotStateMachine.dispatch(MascotPlaybackEvent.PlaybackError(e.message ?: "Background ExoPlayer failed"))
+        }
+    }
+
     private fun applyChannelVolumeMultiplier(fadeMultiplier: Float) {
         val clamped = fadeMultiplier.coerceIn(0.08f, 1.0f)
         val (leftBase, rightBase) = when (_audioBalanceMode.value) {
@@ -1378,6 +1596,7 @@ class PlayerViewModel(application: Application) :
         }
         try {
             mediaPlayer?.setVolume(leftBase * clamped, rightBase * clamped)
+            bgExoPlayer?.volume = ((leftBase + rightBase) * 0.5f * clamped).coerceIn(0.05f, 1.0f)
         } catch (_: Exception) {
         }
     }
@@ -1442,6 +1661,38 @@ class PlayerViewModel(application: Application) :
     }
 
     private fun pauseMusicInternal(abandonFocus: Boolean = true) {
+        val exo = bgExoPlayer
+        if (exo != null) {
+            try {
+                if (exo.isPlaying || _isPlaying.value) {
+                    val pausedPos = exo.currentPosition.coerceAtLeast(0L)
+                    exo.pause()
+                    _isPlaying.value = false
+                    _playbackPosition.value = pausedPos
+                    mascotStateMachine.dispatch(MascotPlaybackEvent.Paused)
+                    progressJob?.cancel()
+                    _nowPlaying.value?.let { currentItem ->
+                        prefs.edit()
+                            .putString("last_played_music_id", currentItem.id)
+                            .putLong("last_played_music_pos_ms", pausedPos)
+                            .apply()
+                        viewModelScope.launch {
+                            repository.saveProgress(currentItem.id, pausedPos)
+                        }
+                    }
+                    syncMediaNotification()
+                    HybridSyncMusicEngine.publishHostPlaybackState(
+                        track = _nowPlaying.value,
+                        isPlaying = false,
+                        positionMs = pausedPos,
+                        speed = _playbackSpeed.value
+                    )
+                }
+            } catch (_: Exception) {
+                _isPlaying.value = false
+            }
+            return
+        }
         val mp = mediaPlayer ?: return
         if (!isMediaPlayerPrepared) return
         try {
@@ -1478,6 +1729,28 @@ class PlayerViewModel(application: Application) :
     }
 
     private fun resumeMusicInternal() {
+        val exo = bgExoPlayer
+        if (exo != null) {
+            try {
+                applyChannelVolumeMultiplier(1.0f)
+                exo.play()
+                _isPlaying.value = true
+                mascotStateMachine.dispatch(MascotPlaybackEvent.Resumed)
+                MediaNotificationHelper.setControlDelegate(this)
+                AudioService.startServiceSafely(getApplication())
+                applySpeedAndPitch(forceApply = true)
+                startProgressTracker()
+                syncMediaNotification()
+                HybridSyncMusicEngine.publishHostPlaybackState(
+                    track = _nowPlaying.value,
+                    isPlaying = true,
+                    positionMs = exo.currentPosition.coerceAtLeast(0L),
+                    speed = _playbackSpeed.value
+                )
+            } catch (_: Exception) {
+            }
+            return
+        }
         val mp = mediaPlayer
         if (mp != null) {
             if (!isMediaPlayerPrepared) return
@@ -1511,6 +1784,20 @@ class PlayerViewModel(application: Application) :
     }
 
     fun togglePlayPause() {
+        val exo = bgExoPlayer
+        if (exo != null) {
+            try {
+                if (exo.isPlaying) {
+                    resumeOnAudioFocusGain = false
+                    pauseMusicInternal(abandonFocus = true)
+                } else {
+                    resumeOnAudioFocusGain = false
+                    resumeMusicInternal()
+                }
+            } catch (_: Exception) {
+            }
+            return
+        }
         val mp = mediaPlayer
         if (mp != null) {
             if (!isMediaPlayerPrepared) return
@@ -1533,14 +1820,22 @@ class PlayerViewModel(application: Application) :
     }
 
     fun seekTo(positionMs: Long) {
+        val exoDur = bgExoPlayer?.duration?.takeIf { it > 0L }
         val dur = _nowPlaying.value?.duration?.takeIf { it > 0L }
+            ?: exoDur
             ?: (if (isMediaPlayerPrepared) mediaPlayer?.duration?.toLong()?.coerceAtLeast(1L) else null)
             ?: 180_000L
         val prevPos = _playbackPosition.value
         val clamped = positionMs.coerceIn(0L, dur)
         _playbackPosition.value = clamped
         mascotStateMachine.dispatch(MascotPlaybackEvent.SeekScrub(forward = clamped >= prevPos))
-        if (isMediaPlayerPrepared) {
+        val exo = bgExoPlayer
+        if (exo != null) {
+            try {
+                exo.seekTo(clamped)
+            } catch (_: Exception) {
+            }
+        } else if (isMediaPlayerPrepared) {
             mediaPlayer?.let { mp ->
                 try {
                     mp.seekTo(clamped.toInt())
@@ -1584,12 +1879,29 @@ class PlayerViewModel(application: Application) :
     }
 
     private fun applySpeedAndPitch(tempSpeedMultiplier: Float = 1.0f, forceApply: Boolean = false) {
+        val effectiveSpeed = (_playbackSpeed.value * tempSpeedMultiplier).coerceIn(0.25f, 4.0f)
+        val effectivePitch = _playbackPitch.value.coerceIn(0.5f, 2.0f)
+        val exo = bgExoPlayer
+        if (exo != null) {
+            try {
+                if (
+                    !forceApply &&
+                    abs(effectiveSpeed - lastAppliedEffectiveSpeed) < 0.015f &&
+                    abs(effectivePitch - lastAppliedEffectivePitch) < 0.015f
+                ) {
+                    return
+                }
+                exo.playbackParameters = PlaybackParameters(effectiveSpeed, effectivePitch)
+                lastAppliedEffectiveSpeed = effectiveSpeed
+                lastAppliedEffectivePitch = effectivePitch
+            } catch (_: Exception) {
+            }
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && isMediaPlayerPrepared) {
             mediaPlayer?.let { mp ->
                 if (mp.isPlaying) {
                     try {
-                        val effectiveSpeed = (_playbackSpeed.value * tempSpeedMultiplier).coerceIn(0.25f, 4.0f)
-                        val effectivePitch = _playbackPitch.value
                         if (
                             !forceApply &&
                             abs(effectiveSpeed - lastAppliedEffectiveSpeed) < 0.015f &&
@@ -1628,7 +1940,7 @@ class PlayerViewModel(application: Application) :
     }
 
     private fun applyLoudnessBoostCustomGain(gainMb: Int) {
-        val sessionId = mediaPlayer?.audioSessionId ?: return
+        val sessionId = activeAudioSessionId() ?: return
         try {
             if (loudnessEnhancer == null) {
                 loudnessEnhancer = LoudnessEnhancer(sessionId)
@@ -1757,9 +2069,15 @@ class PlayerViewModel(application: Application) :
         progressJob?.cancel()
         progressJob = viewModelScope.launch {
             var lastSavedDbMs = 0L
-            while (mediaPlayer?.isPlaying == true) {
-                val currentPos = mediaPlayer?.currentPosition?.toLong() ?: 0L
+            while (mediaPlayer?.isPlaying == true || bgExoPlayer?.isPlaying == true) {
+                val exo = bgExoPlayer
+                val currentPos = if (exo != null) {
+                    exo.currentPosition.coerceAtLeast(0L)
+                } else {
+                    mediaPlayer?.currentPosition?.toLong() ?: 0L
+                }
                 val totalDur = _nowPlaying.value?.duration?.takeIf { it > 0L }
+                    ?: (exo?.duration?.takeIf { it > 0L })
                     ?: (mediaPlayer?.duration?.toLong()?.coerceAtLeast(0L) ?: 0L)
                 _playbackPosition.value = currentPos
 
@@ -1797,7 +2115,11 @@ class PlayerViewModel(application: Application) :
                 val pointA = _abPointAMs.value
                 val pointB = _abPointBMs.value
                 if (pointA != null && pointB != null && currentPos >= pointB) {
-                    mediaPlayer?.seekTo(pointA.toInt())
+                    if (exo != null) {
+                        exo.seekTo(pointA)
+                    } else {
+                        mediaPlayer?.seekTo(pointA.toInt())
+                    }
                 }
 
                 // Throttle disk SharedPreferences & Room DB writes to every 5,000ms (prevents 5x/sec UI Flow recomposition & lag on Samsung M3x)
@@ -1981,14 +2303,7 @@ class PlayerViewModel(application: Application) :
         isMediaPlayerPrepared = false
         releaseAudioEffects()
         abandonSystemAudioFocus()
-        try {
-            if (mediaPlayer?.isPlaying == true) {
-                mediaPlayer?.pause()
-            }
-            mediaPlayer?.release()
-        } catch (_: Exception) {
-        }
-        mediaPlayer = null
+        releaseActiveAudioEngines()
         _isPlaying.value = false
         _nowPlaying.value = null
         _playbackPosition.value = 0L
@@ -2003,7 +2318,7 @@ class PlayerViewModel(application: Application) :
 
     fun isActivelyPlayingAudio(): Boolean {
         return _isPlaying.value || (isMediaPlayerPrepared && try {
-            mediaPlayer?.isPlaying == true
+            mediaPlayer?.isPlaying == true || bgExoPlayer?.isPlaying == true
         } catch (_: Exception) {
             false
         })
@@ -2048,7 +2363,7 @@ class PlayerViewModel(application: Application) :
     }
 
     private fun applyHardwareEqualizerAndBass() {
-        val sessionId = mediaPlayer?.audioSessionId ?: return
+        val sessionId = activeAudioSessionId() ?: return
         try {
             if (hardwareEqualizer == null) {
                 hardwareEqualizer = Equalizer(0, sessionId).apply { enabled = true }
@@ -2312,8 +2627,9 @@ class PlayerViewModel(application: Application) :
      */
     fun pauseMusicForVideoPlayback() {
         try {
-            if (_isPlaying.value || mediaPlayer?.isPlaying == true) {
+            if (_isPlaying.value || mediaPlayer?.isPlaying == true || bgExoPlayer?.isPlaying == true) {
                 mediaPlayer?.pause()
+                bgExoPlayer?.pause()
                 _isPlaying.value = false
                 progressJob?.cancel()
                 syncMediaNotification()
@@ -2482,9 +2798,6 @@ class PlayerViewModel(application: Application) :
         }
         releaseAudioEffects()
         isMediaPlayerPrepared = false
-        try {
-            mediaPlayer?.release()
-        } catch (_: Exception) {
-        }
+        releaseActiveAudioEngines()
     }
 }

@@ -54,15 +54,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem as Media3MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.example.data.model.MediaItem
@@ -202,7 +206,9 @@ fun VideoPlayerView(
     onLockInVault: (() -> Unit)? = null,
     onPlayingStateChanged: (Boolean) -> Unit = {},
     onBufferingStateChanged: (Boolean) -> Unit = {},
-    onPlaybackError: (String) -> Unit = {}
+    onPlaybackError: (String) -> Unit = {},
+    showMascotOverlay: Boolean = false,
+    onToggleMascotOverlay: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val hostView = LocalView.current
@@ -1552,9 +1558,44 @@ fun VideoPlayerView(
                                         .setReadTimeoutMs(15_000)
                                     val dataSourceFactory = DefaultDataSource.Factory(ctx, httpFactory)
                                     val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
-                                    val exo = ExoPlayer.Builder(ctx)
-                                        .setMediaSourceFactory(mediaSourceFactory)
+                                    val renderersFactory = DefaultRenderersFactory(ctx)
+                                        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+                                        .setEnableDecoderFallback(true)
+                                    val loadControl = DefaultLoadControl.Builder()
+                                        .setBufferDurationsMs(
+                                            /* minBufferMs = */ 15_000,
+                                            /* maxBufferMs = */ 60_000,
+                                            /* bufferForPlaybackMs = */ 1_200,
+                                            /* bufferForPlaybackAfterRebufferMs = */ 2_500
+                                        )
+                                        .setPrioritizeTimeOverSizeThresholds(true)
                                         .build()
+                                    val movieAudioAttributes = Media3AudioAttributes.Builder()
+                                        .setUsage(C.USAGE_MEDIA)
+                                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                                        .build()
+                                    val exo = ExoPlayer.Builder(ctx, renderersFactory)
+                                        .setMediaSourceFactory(mediaSourceFactory)
+                                        .setLoadControl(loadControl)
+                                        .setAudioAttributes(movieAudioAttributes, /* handleAudioFocus = */ true)
+                                        .setHandleAudioBecomingNoisy(true)
+                                        .setWakeMode(C.WAKE_MODE_LOCAL)
+                                        .build()
+                                    try {
+                                        exo.videoChangeFrameRateStrategy =
+                                            C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+                                        val offloadPrefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                                            .setAudioOffloadMode(
+                                                TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                                            )
+                                            .setIsGaplessSupportRequired(false)
+                                            .build()
+                                        exo.trackSelectionParameters = exo.trackSelectionParameters
+                                            .buildUpon()
+                                            .setAudioOffloadPreferences(offloadPrefs)
+                                            .build()
+                                    } catch (_: Throwable) {
+                                    }
                                     try { exoPlayerRef?.release() } catch (_: Exception) {}
                                     exoPlayerRef = exo
 
@@ -3110,6 +3151,15 @@ fun VideoPlayerView(
                         Triple(Icons.Default.LockOpen, "Touch Lock", "Lock Touches") to {
                             showThreeDotSheet = false
                             isScreenLocked = true
+                        },
+                        Triple(
+                            Icons.Default.Pets,
+                            "Mascot Overlay",
+                            if (showMascotOverlay) "Visible (ON)" else "Hidden (OFF)"
+                        ) to {
+                            val nextVal = !showMascotOverlay
+                            onToggleMascotOverlay(nextVal)
+                            gestureOverlayText = if (nextVal) "Mascot Overlay ON" else "Mascot Overlay OFF"
                         },
                         Triple(Icons.AutoMirrored.Filled.VolumeMute, "Mute / Unmute", if (isMuted) "Muted" else "Sound ON") to {
                             toggleMute()

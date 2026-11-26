@@ -383,41 +383,49 @@ class HybridCoreEngineTests {
     }
 
     @Test
-    fun `mascotGravityPhysics produces 5 to 7 realistic bounces, landing squash, lifted reaction, and calm idle`() {
+    fun `mascotGravityPhysics produces 5 to 7 realistic bounces, landing squash, shockwaves, lifted top pivot, and calm idle`() {
         assertEquals("mascots/Rabbit_dance.mp4", com.example.helpers.MascotAssetScanner.DEFAULT_MASCOT_ASSET)
         assertEquals(10_240L, com.example.helpers.MascotAssetScanner.MIN_VALID_MP4_BYTES)
         assertEquals(3_000L, com.example.helpers.MascotSongDropTargetRegistry.HOLD_TO_PLAY_DURATION_MS)
 
         val motion = com.example.helpers.MascotLiveMotionState()
-        val engine = com.example.helpers.MascotGravityPhysicsEngine(motion) { _, _, _, _ -> }
+        val engine = com.example.helpers.MascotGravityPhysicsEngine(
+            state = motion,
+            onTransformUpdated = { _, _, _, _, _, _, _ -> }
+        )
         engine.minBoundX = 0f
         engine.maxBoundX = 800f
         engine.topBoundY = 20f
         engine.floorY = 900f
         engine.isMusicPlaying = false
 
-        // 1. Lift mascot to mid-air with horizontal drag velocity -> verify stretch & pendulum sway
+        // 1. Lift mascot to mid-air with horizontal drag velocity -> verify top-pivot stretch (1.12/0.90) & pendulum sway
         motion.posX = 350f
         motion.posY = 900f
         engine.onDragStarted()
         engine.onDragMoved(newX = 380f, newY = 460f, dragVelX = 1100f, dragVelY = -120f)
         repeat(24) { engine.stepPhysics(1f / 60f) }
-        assertTrue(motion.scaleY > 1.04f)
-        assertTrue(motion.scaleX < 0.98f)
+        assertTrue(motion.scaleY > 1.08f)
+        assertTrue(motion.scaleX < 0.94f)
+        assertTrue(motion.pivotNormY > 0.35f)
         assertTrue(kotlin.math.abs(motion.rotationDeg) > 1.0f)
 
-        // 2. Release mascot -> verify 5 to 7 floor bounces with squash-and-stretch impact and clean settle
+        // 2. Release mascot -> verify 5 to 7 floor bounces with 1.22/0.80 landing squash, shockwave rings, and clean settle
         engine.onDragReleased()
         var maxBounceCount = 0
         var sawLandingSquash = false
+        var sawShockwaveRing = false
         var settled = false
-        for (frame in 0 until 420) {
+        for (frame in 0 until 480) {
             val keepRunning = engine.stepPhysics(1f / 60f)
             if (motion.bounceCount > maxBounceCount) {
                 maxBounceCount = motion.bounceCount
             }
-            if (motion.scaleX >= 1.15f && motion.scaleY <= 0.87f) {
+            if (motion.scaleX >= 1.20f && motion.scaleY <= 0.82f) {
                 sawLandingSquash = true
+            }
+            if (motion.shockwaves.isNotEmpty()) {
+                sawShockwaveRing = true
             }
             if (!keepRunning) {
                 settled = true
@@ -425,11 +433,102 @@ class HybridCoreEngineTests {
             }
         }
         assertTrue("Expected 5 to 7 bounces, got $maxBounceCount", maxBounceCount in 5..7)
-        assertTrue("Expected squash-and-stretch landing impact", sawLandingSquash)
-        assertTrue("Expected mascot to settle calmly when paused", settled)
+        assertTrue("Expected 1.22/0.80 squash-and-stretch landing impact", sawLandingSquash)
+        assertTrue("Expected floor shockwave dust ring spawn", sawShockwaveRing)
+        assertTrue("Expected mascot to settle cleanly when paused", settled)
         assertEquals(900f, motion.posY, 0.5f)
         assertEquals(0f, motion.bounceOffsetNormY, 0.001f)
         assertEquals(1f, motion.scaleX, 0.01f)
         assertEquals(1f, motion.scaleY, 0.01f)
+    }
+
+    @Test
+    fun `mascotPureCodeMagic supports organic breathing, 10s sleepy mode, startled wake-up, edge peek, petting love, and shake spin`() {
+        val motion = com.example.helpers.MascotLiveMotionState()
+        val engine = com.example.helpers.MascotGravityPhysicsEngine(
+            state = motion,
+            onTransformUpdated = { _, _, _, _, _, _, _ -> }
+        )
+        engine.minBoundX = 0f
+        engine.maxBoundX = 800f
+        engine.topBoundY = 20f
+        engine.floorY = 900f
+        engine.isMusicPlaying = false
+        motion.posX = 400f
+        motion.posY = 900f
+
+        // 1. Organic feet-anchored breathing during first seconds of idle
+        repeat(20) { engine.stepCalmIdleProcedural(0.05f) }
+        assertTrue(!motion.isSleeping)
+        assertEquals(com.example.helpers.MascotGravityPhysicsEngine.GROUND_PIVOT_NORM_Y, motion.pivotNormY, 0.01f)
+        assertTrue(motion.scaleY in 1.00f..1.04f)
+        assertTrue(motion.scaleX in 0.98f..1.001f)
+
+        // 2. Advance past 10 seconds idle -> Sleepy Mode (moonlight tint + Zzz particles)
+        // Step physics if a spontaneous tiny idle hop fires around 5-8s so the mascot lands naturally
+        repeat(260) {
+            if (motion.isAirborne) {
+                engine.stepPhysics(0.05f)
+            } else {
+                engine.stepCalmIdleProcedural(0.05f)
+            }
+        }
+        assertTrue("Expected Sleepy Mode after 10s of silent idle", motion.isSleeping)
+        assertTrue("Expected cool-blue moonlight tint during sleep", motion.moonlightTint > 0.2f)
+        assertTrue("Expected rising Zzz particles during sleep", motion.floatingGlyphs.any { it.glyph.equals("z", ignoreCase = true) })
+
+        // 3. Startled Wake-Up on tap -> wakes up, jumps, scaleY = 1.15f, "!" badge
+        val woke = engine.resetIdleTimerAndWake(startled = true)
+        assertTrue(woke)
+        assertTrue(!motion.isSleeping)
+        assertEquals("!", motion.reactionBadgeText)
+        assertTrue(motion.scaleY >= 1.14f)
+        assertTrue(motion.isAirborne)
+
+        // 4. Edge Peek Mode when released near right screen border, and jump-out back into view
+        engine.onDragStarted()
+        engine.onDragMoved(newX = 810f, newY = 820f, dragVelX = 0f, dragVelY = 0f)
+        engine.onDragReleased()
+        assertTrue(motion.isEdgePeeking)
+        assertEquals(1, motion.edgePeekSide)
+        engine.jumpOutFromEdgePeek()
+        assertTrue(!motion.isEdgePeeking)
+        assertTrue(motion.isAirborne)
+
+        // 5. Petting Love Mode and Shake-to-Shuffle 360 spin
+        engine.triggerPettingLoveMode()
+        assertTrue(motion.isPettingLoveMode)
+        assertEquals("💖", motion.reactionBadgeText)
+
+        engine.triggerShakeShuffleSpin()
+        assertEquals(360f, motion.shakeSpinRemainingDeg, 0.1f)
+        repeat(15) { engine.stepPhysics(1f / 60f) }
+        assertTrue(motion.shakeSpinRemainingDeg < 360f)
+    }
+
+    @Test
+    fun `softwareChromaKey clips black border edges, removes green screen, and preserves white fur`() {
+        val w = 100
+        val h = 100
+        val pixels = IntArray(w * h) { Color.rgb(0, 255, 0) }
+        // Left & right border black codec artifact lines
+        for (y in 0 until h) {
+            pixels[y * w + 1] = Color.BLACK
+            pixels[y * w + (w - 2)] = Color.BLACK
+        }
+        // Center white rabbit fur patch
+        pixels[50 * w + 50] = Color.rgb(245, 246, 250)
+
+        com.example.helpers.SoftwareChromaKeyVideoView.chromaKeyRgbBufferInPlace(pixels, w, h)
+
+        // Border black lines clipped to alpha 0
+        assertEquals(0, Color.alpha(pixels[50 * w + 1]))
+        assertEquals(0, Color.alpha(pixels[50 * w + (w - 2)]))
+        // Bright green background removed to alpha 0
+        assertEquals(0, Color.alpha(pixels[50 * w + 25]))
+        // Center white fur preserved at full opacity
+        assertTrue(Color.alpha(pixels[50 * w + 50]) >= 245)
+        // Robolectric runs under emulator-safe software path
+        assertTrue(com.example.helpers.MascotEglCompatibility.isEmulatorOrSoftwareEgl())
     }
 }

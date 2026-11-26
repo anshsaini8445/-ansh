@@ -133,6 +133,8 @@ class MainActivity : ComponentActivity() {
             val companionAuraEffect by viewModel.companionAuraEffect.collectAsState()
             val companionAutoWalk by viewModel.companionAutoWalk.collectAsState()
             val companionAnimSpeed by viewModel.companionAnimSpeed.collectAsState()
+            val mascotInVideoPlayerEnabled by viewModel.mascotInVideoPlayerEnabled.collectAsState()
+            val mascotShakeSpinNonce by viewModel.mascotShakeSpinNonce.collectAsState()
             val isMusicPlaying by viewModel.isPlaying.collectAsState()
             val nowPlaying by viewModel.nowPlaying.collectAsState()
             val videos by viewModel.videoItems.collectAsState()
@@ -571,6 +573,10 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onPlaybackError = { errorMsg ->
                                             viewModel.reportPlaybackError(errorMsg)
+                                        },
+                                        showMascotOverlay = mascotInVideoPlayerEnabled,
+                                        onToggleMascotOverlay = { enabledNow ->
+                                            viewModel.setMascotInVideoPlayerEnabled(enabledNow)
                                         }
                                     )
                                 }
@@ -1637,7 +1643,10 @@ class MainActivity : ComponentActivity() {
                             com.example.helpers.MascotPlaybackEvent.SyncPlaybackFlag(isAnyAudioOrVideoPlaying)
                         )
                     }
-                    if ((currentScreen == ActiveScreen.MainTabs || currentScreen == ActiveScreen.MusicPlayer || currentScreen == ActiveScreen.VideoPlayer) && !isPipMicroWindow && !hideMascotInSimple) {
+                    val allowMascotOnScreen = currentScreen == ActiveScreen.MainTabs ||
+                        currentScreen == ActiveScreen.MusicPlayer ||
+                        (currentScreen == ActiveScreen.VideoPlayer && mascotInVideoPlayerEnabled)
+                    if (allowMascotOnScreen && !isPipMicroWindow && !hideMascotInSimple) {
                         RealisticCompanionOverlay(
                             enabled = companionEnabled && !hideMascotInSimple,
                             breedName = companionBreed,
@@ -1651,6 +1660,8 @@ class MainActivity : ComponentActivity() {
                             autoWalkEnabled = companionAutoWalk,
                             animSpeedMultiplier = companionAnimSpeed,
                             beatEnergy = liveBeatEnergy,
+                            tiltGravityEnabled = (currentScreen != ActiveScreen.VideoPlayer),
+                            shakeSpinTriggerNonce = mascotShakeSpinNonce,
                             mascotStateSnapshot = mascotStateSnapshot,
                             onMascotStateEvent = { viewModel.dispatchMascotPlaybackEvent(it) },
                             onQuickPlayTrigger = {

@@ -4,9 +4,24 @@ import android.content.Context
 import android.content.res.AssetFileDescriptor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.media.Image
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.opengl.GLES11Ext
@@ -15,6 +30,7 @@ import android.opengl.GLSurfaceView
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -28,6 +44,7 @@ import android.view.Surface
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -69,6 +86,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -135,6 +153,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
 
 private const val TAG_MASCOT_GL = "MascotChromaGL"
 
@@ -213,6 +233,79 @@ object MascotAssetScanner {
 }
 
 /**
+ * Detects Android Emulator EGL drivers (`goldfish` / `ranchu` / `cuttlefish` / `EGL_emulation`)
+ * where `SurfaceTexture.updateTexImage()` inside a `GLSurfaceView` triggers
+ * `E/EGL_emulation: eglQueryContext 32c0 EGL_BAD_ATTRIBUTE`.
+ * On real physical devices, full hardware OpenGL ES 2.0 [ChromaKeyVideoView] is always used.
+ */
+internal object MascotEglCompatibility {
+    fun isEmulatorOrSoftwareEgl(): Boolean {
+        val fp = Build.FINGERPRINT.lowercase(Locale.US)
+        val model = Build.MODEL.lowercase(Locale.US)
+        val hardware = Build.HARDWARE.lowercase(Locale.US)
+        val product = Build.PRODUCT.lowercase(Locale.US)
+        val brand = Build.BRAND.lowercase(Locale.US)
+        val device = Build.DEVICE.lowercase(Locale.US)
+        val manufacturer = Build.MANUFACTURER.lowercase(Locale.US)
+        return fp == "robolectric" ||
+            fp.startsWith("generic") ||
+            fp.startsWith("unknown") ||
+            fp.contains("emulator") ||
+            fp.contains("sdk_gphone") ||
+            hardware.contains("goldfish") ||
+            hardware.contains("ranchu") ||
+            hardware.contains("vsoc") ||
+            hardware.contains("cutf") ||
+            model.contains("google_sdk") ||
+            model.contains("emulator") ||
+            model.contains("android sdk built for") ||
+            model.contains("cuttlefish") ||
+            product.contains("sdk_gphone") ||
+            product.contains("google_sdk") ||
+            product.contains("emulator") ||
+            product.contains("simulator") ||
+            product.contains("vsoc") ||
+            product.contains("cf_") ||
+            manufacturer.contains("genymotion") ||
+            (brand.startsWith("generic") && device.startsWith("generic"))
+    }
+}
+
+/**
+ * Unified contract implemented by both hardware OpenGL ES 2.0 [ChromaKeyVideoView] (physical devices)
+ * and zero-EGL [SoftwareChromaKeyVideoView] (Android Emulator compatibility path).
+ */
+interface MascotChromaVideoSurface {
+    fun setVideoAssetPath(assetPath: String)
+    fun setDancingState(shouldPlay: Boolean, playbackSpeed: Float = 1.0f)
+    fun setVisualTransform(
+        scaleX: Float,
+        scaleY: Float,
+        rotationDeg: Float,
+        bounceOffsetNormY: Float,
+        pivotNormY: Float = -0.86f,
+        flipScaleX: Float = 1.0f,
+        moonlightTint: Float = 0.0f
+    )
+    fun onHostResume()
+    fun onHostPause()
+    fun releaseResources()
+}
+
+internal fun createCompatibleMascotVideoView(
+    context: Context,
+    useZOrderOnTop: Boolean
+): Pair<View, MascotChromaVideoSurface> {
+    return if (MascotEglCompatibility.isEmulatorOrSoftwareEgl()) {
+        val swView = SoftwareChromaKeyVideoView(context)
+        swView to swView
+    } else {
+        val glView = ChromaKeyVideoView(context, useZOrderOnTop = useZOrderOnTop)
+        glView to glView
+    }
+}
+
+/**
  * Transparent OpenGL ES 2.0 video view that decodes real 3D green-screen MP4 mascot videos
  * (`assets/mascots/Rabbit_dance.mp4`) through `MediaPlayer` + `SurfaceTexture` (`GL_TEXTURE_EXTERNAL_OES`)
  * and removes the `#00FF00` chroma key in real time with smooth edge anti-aliasing and green-spill suppression.
@@ -221,7 +314,7 @@ class ChromaKeyVideoView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     private val useZOrderOnTop: Boolean = true
-) : GLSurfaceView(context, attrs) {
+) : GLSurfaceView(context, attrs), MascotChromaVideoSurface {
 
     private val renderer: ChromaKeyRenderer
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -336,32 +429,38 @@ class ChromaKeyVideoView @JvmOverloads constructor(
         }
     }
 
-    fun setVideoAssetPath(assetPath: String) {
+    override fun setVideoAssetPath(assetPath: String) {
         renderer.setVideoAssetPath(assetPath)
         safeRequestRender()
     }
 
-    fun setDancingState(shouldPlay: Boolean, playbackSpeed: Float = 1.0f) {
+    override fun setDancingState(shouldPlay: Boolean, playbackSpeed: Float) {
         renderer.setPlaybackControl(shouldPlay = shouldPlay, speed = playbackSpeed)
         safeRequestRender()
     }
 
-    fun setVisualTransform(
+    override fun setVisualTransform(
         scaleX: Float,
         scaleY: Float,
         rotationDeg: Float,
-        bounceOffsetNormY: Float
+        bounceOffsetNormY: Float,
+        pivotNormY: Float,
+        flipScaleX: Float,
+        moonlightTint: Float
     ) {
         renderer.setVisualTransform(
             scaleX = scaleX,
             scaleY = scaleY,
             rotationDeg = rotationDeg,
-            bounceOffsetNormY = bounceOffsetNormY
+            bounceOffsetNormY = bounceOffsetNormY,
+            pivotNormY = pivotNormY,
+            flipScaleX = flipScaleX,
+            moonlightTint = moonlightTint
         )
         safeRequestRender()
     }
 
-    fun onHostResume() {
+    override fun onHostResume() {
         try {
             if (glInitialized) {
                 super.onResume()
@@ -373,7 +472,7 @@ class ChromaKeyVideoView @JvmOverloads constructor(
         }
     }
 
-    fun onHostPause() {
+    override fun onHostPause() {
         try {
             renderer.onHostPause()
             if (glInitialized) {
@@ -384,7 +483,7 @@ class ChromaKeyVideoView @JvmOverloads constructor(
         }
     }
 
-    fun releaseResources() {
+    override fun releaseResources() {
         try {
             if (glInitialized) {
                 queueEvent {
@@ -441,6 +540,8 @@ class ChromaKeyVideoView @JvmOverloads constructor(
         private var uCropScaleLoc: Int = -1
         private var uTransformLoc: Int = -1
         private var uRotationLoc: Int = -1
+        private var uPivotAndFlipLoc: Int = -1
+        private var uMoonlightLoc: Int = -1
         private var uKeyColorLoc: Int = -1
         private var uSimilarityLoc: Int = -1
         private var uSmoothnessLoc: Int = -1
@@ -463,6 +564,12 @@ class ChromaKeyVideoView @JvmOverloads constructor(
         private var visualRotationRad: Float = 0f
         @Volatile
         private var visualBounceOffsetY: Float = 0f
+        @Volatile
+        private var visualPivotNormY: Float = -0.86f
+        @Volatile
+        private var visualFlipScaleX: Float = 1.0f
+        @Volatile
+        private var visualMoonlightTint: Float = 0.0f
 
         private val stMatrix = FloatArray(16)
 
@@ -514,12 +621,20 @@ class ChromaKeyVideoView @JvmOverloads constructor(
             scaleX: Float,
             scaleY: Float,
             rotationDeg: Float,
-            bounceOffsetNormY: Float
+            bounceOffsetNormY: Float,
+            pivotNormY: Float = -0.86f,
+            flipScaleX: Float = 1.0f,
+            moonlightTint: Float = 0.0f
         ) {
             visualScaleX = scaleX.coerceIn(0.65f, 1.45f)
             visualScaleY = scaleY.coerceIn(0.65f, 1.45f)
             visualRotationRad = (rotationDeg * (PI / 180.0)).toFloat()
             visualBounceOffsetY = bounceOffsetNormY.coerceIn(-0.25f, 0.25f)
+            visualPivotNormY = pivotNormY.coerceIn(-0.90f, 0.72f)
+            visualFlipScaleX = flipScaleX.coerceIn(-1.0f, 1.0f).let {
+                if (abs(it) < 0.08f) if (it >= 0f) 0.08f else -0.08f else it
+            }
+            visualMoonlightTint = moonlightTint.coerceIn(0.0f, 1.0f)
         }
 
         fun onHostResume() {
@@ -566,6 +681,8 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                 uCropScaleLoc = GLES20.glGetUniformLocation(programId, "uCropScale")
                 uTransformLoc = GLES20.glGetUniformLocation(programId, "uTransform")
                 uRotationLoc = GLES20.glGetUniformLocation(programId, "uRotation")
+                uPivotAndFlipLoc = GLES20.glGetUniformLocation(programId, "uPivotAndFlip")
+                uMoonlightLoc = GLES20.glGetUniformLocation(programId, "uMoonlightTint")
                 uKeyColorLoc = GLES20.glGetUniformLocation(programId, "uKeyColor")
                 uSimilarityLoc = GLES20.glGetUniformLocation(programId, "uSimilarity")
                 uSmoothnessLoc = GLES20.glGetUniformLocation(programId, "uSmoothness")
@@ -675,11 +792,13 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                 GLES20.glUniform2f(uCropScaleLoc, cropScaleX, cropScaleY)
                 GLES20.glUniform3f(uTransformLoc, visualScaleX, visualScaleY, visualBounceOffsetY)
                 GLES20.glUniform2f(uRotationLoc, cos(visualRotationRad), sin(visualRotationRad))
+                GLES20.glUniform2f(uPivotAndFlipLoc, visualPivotNormY, visualFlipScaleX)
+                GLES20.glUniform1f(uMoonlightLoc, visualMoonlightTint)
                 // Bright green screen (#00FF00) chroma key tuning with soft anti-aliased edge + spill suppression
                 GLES20.glUniform3f(uKeyColorLoc, 0.0f, 1.0f, 0.0f)
                 GLES20.glUniform1f(uSimilarityLoc, 0.34f)
                 GLES20.glUniform1f(uSmoothnessLoc, 0.14f)
-                GLES20.glUniform1f(uSpillLoc, 0.92f)
+                GLES20.glUniform1f(uSpillLoc, 0.94f)
 
                 quadVertices.position(0)
                 GLES20.glEnableVertexAttribArray(aPositionLoc)
@@ -993,22 +1112,29 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                 uniform vec2 uCropScale;
                 uniform vec3 uTransform;
                 uniform vec2 uRotation;
+                uniform vec2 uPivotAndFlip;
                 varying vec2 vTexCoord;
+                varying vec2 vRawUv;
 
                 void main() {
-                    // Apply GPU squash-and-stretch and pendulum dangle around bottom-center character pivot
-                    vec2 scaled = vec2(aPosition.x * uTransform.x, aPosition.y * uTransform.y);
+                    // Apply GPU squash-and-stretch, horizontal peek flip, and pendulum rotation around dynamic pivot
+                    // (feet pivot = -0.86 when grounded; top-head pivot = +0.58 when lifted off the floor)
+                    float pivotY = uPivotAndFlip.x;
+                    float flipX = uPivotAndFlip.y;
+                    vec2 localPos = vec2(aPosition.x * flipX, aPosition.y - pivotY);
+                    vec2 scaled = vec2(localPos.x * uTransform.x, localPos.y * uTransform.y);
                     float c = uRotation.x;
                     float s = uRotation.y;
                     vec2 rotated = vec2(
                         scaled.x * c - scaled.y * s,
                         scaled.x * s + scaled.y * c
                     );
-                    rotated.y += uTransform.z;
+                    rotated.y += pivotY + uTransform.z;
                     gl_Position = vec4(rotated, 0.0, 1.0);
 
                     // Center-crop UV mapping so 9:16 video fills the mascot container cleanly
                     vec2 centeredUv = (aTexCoord - vec2(0.5, 0.5)) * uCropScale + vec2(0.5, 0.5);
+                    vRawUv = centeredUv;
                     vTexCoord = (uSTMatrix * vec4(centeredUv, 0.0, 1.0)).xy;
                 }
             """
@@ -1018,11 +1144,13 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                 precision mediump float;
 
                 varying vec2 vTexCoord;
+                varying vec2 vRawUv;
                 uniform samplerExternalOES sTexture;
                 uniform vec3 uKeyColor;
                 uniform float uSimilarity;
                 uniform float uSmoothness;
                 uniform float uSpill;
+                uniform float uMoonlightTint;
 
                 vec2 rgbToCbCr(vec3 c) {
                     float cb = -0.168736 * c.r - 0.331264 * c.g + 0.500000 * c.b;
@@ -1031,6 +1159,14 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                 }
 
                 void main() {
+                    // Eliminate vertical black codec border lines along UV edges
+                    if (vTexCoord.x < 0.035 || vTexCoord.x > 0.965 ||
+                        vTexCoord.y < 0.02 || vTexCoord.y > 0.98 ||
+                        vRawUv.x < 0.035 || vRawUv.x > 0.965 ||
+                        vRawUv.y < 0.02 || vRawUv.y > 0.98) {
+                        discard;
+                    }
+
                     vec4 tex = texture2D(sTexture, vTexCoord);
                     vec3 rgb = tex.rgb;
 
@@ -1044,29 +1180,775 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                     float greenExcess = rgb.g - maxRB;
 
                     float maskChroma = smoothstep(uSimilarity, uSimilarity + uSmoothness, chromaDist);
-                    float maskGreen = 1.0 - smoothstep(0.06, 0.24, greenExcess);
-                    float alpha = clamp(max(maskChroma, maskGreen * 0.85), 0.0, 1.0);
+                    float maskGreen = 1.0 - smoothstep(0.055, 0.23, greenExcess);
+                    float alpha = clamp(max(maskChroma, maskGreen * 0.86), 0.0, 1.0);
 
-                    if (greenExcess > 0.22 && chromaDist < uSimilarity + uSmoothness * 0.65) {
+                    if (greenExcess > 0.20 && chromaDist < uSimilarity + uSmoothness * 0.70) {
                         alpha = min(alpha, smoothstep(uSimilarity * 0.85, uSimilarity + uSmoothness, chromaDist));
                     }
+
+                    // Soft feather on the inner 0.015 margin next to clipped border so edges stay razor-clean
+                    float borderFadeX = smoothstep(0.035, 0.050, vTexCoord.x) * smoothstep(0.035, 0.050, 1.0 - vTexCoord.x);
+                    float borderFadeY = smoothstep(0.020, 0.035, vTexCoord.y) * smoothstep(0.020, 0.035, 1.0 - vTexCoord.y);
+                    alpha *= borderFadeX * borderFadeY;
+
                     if (alpha < 0.02) {
                         discard;
                     }
 
-                    // Suppress green reflection spill along white fur edges and glossy headphones
-                    float spillAmount = smoothstep(0.0, 0.28, greenExcess) * uSpill;
-                    float neutralGreen = min(rgb.g, maxRB * 1.02 + 0.015);
+                    // Automatic green-spill desaturation on fur edges for zero green halo
+                    float spillAmount = smoothstep(0.0, 0.26, greenExcess) * uSpill;
+                    float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
+                    float neutralGreen = min(rgb.g, maxRB * 1.01 + 0.012);
                     vec3 cleanRgb = vec3(
-                        rgb.r + spillAmount * 0.025,
+                        rgb.r + spillAmount * 0.028,
                         mix(rgb.g, neutralGreen, spillAmount),
-                        rgb.b + spillAmount * 0.025
+                        rgb.b + spillAmount * 0.028
                     );
+                    // Subtle edge desaturation when alpha is partial to keep white fur pristine
+                    float edgeFactor = (1.0 - alpha) * 0.45;
+                    cleanRgb = mix(cleanRgb, vec3(luma), edgeFactor * spillAmount);
 
-                    // Premultiplied alpha for clean translucent compositing over the song list
+                    // Optional cool-blue moonlight wash during Sleepy Mode
+                    if (uMoonlightTint > 0.01) {
+                        vec3 moonWash = vec3(cleanRgb.r * 0.78, cleanRgb.g * 0.86, min(1.0, cleanRgb.b * 1.12 + 0.06));
+                        cleanRgb = mix(cleanRgb, moonWash, clamp(uMoonlightTint, 0.0, 0.65));
+                    }
+
+                    // Premultiplied alpha for crisp translucent compositing over the UI
                     gl_FragColor = vec4(clamp(cleanRgb, 0.0, 1.0) * alpha, alpha);
                 }
             """
+        }
+    }
+}
+
+/**
+ * Zero-EGL real-time MP4 Chroma-Key Video View used automatically on Android Emulators
+ * (`goldfish` / `ranchu` / `cuttlefish` / `EGL_emulation`) so `SurfaceTexture.updateTexImage()`
+ * never triggers `EGL_BAD_ATTRIBUTE (0x32c0)`.
+ *
+ * Decodes ONLY the real `assets/mascots/Rabbit_dance.mp4` frames via `MediaExtractor` +
+ * `MediaCodec` (`surface = null`, pure YUV420 Image buffers) + `MediaMetadataRetriever` frame-0 latch,
+ * applying the exact same UV edge border clipping, `#00FF00` YCbCr chroma-key removal, fur-edge
+ * green-spill desaturation, moonlight sleep wash, and 60fps procedural transforms.
+ */
+internal class SoftwareChromaKeyVideoView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : View(context, attrs), MascotChromaVideoSurface {
+
+    private val appContext = context.applicationContext
+    private val stateLock = Object()
+    private val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val dstRect = RectF()
+    private val srcRect = Rect()
+
+    private var activeAssetPath: String = MascotAssetScanner.resolveMascotAsset(
+        appContext,
+        MascotAssetScanner.DEFAULT_MASCOT_ASSET
+    )
+    @Volatile
+    private var desiredPlaying: Boolean = false
+    @Volatile
+    private var desiredSpeed: Float = 1.0f
+    @Volatile
+    private var isHostPaused: Boolean = false
+    @Volatile
+    private var isReleased: Boolean = false
+    @Volatile
+    private var assetVersion: Int = 1
+
+    @Volatile
+    private var visualScaleX: Float = 1.0f
+    @Volatile
+    private var visualScaleY: Float = 1.0f
+    @Volatile
+    private var visualRotationDeg: Float = 0f
+    @Volatile
+    private var visualBounceOffsetY: Float = 0f
+    @Volatile
+    private var visualPivotNormY: Float = -0.86f
+    @Volatile
+    private var visualFlipScaleX: Float = 1.0f
+    @Volatile
+    private var visualMoonlightTint: Float = 0.0f
+    private var appliedMoonlightTint: Float = -1f
+
+    @Volatile
+    private var currentFrameBitmap: Bitmap? = null
+    @Volatile
+    private var standingFrameBitmap: Bitmap? = null
+
+    private var workerThread: Thread? = null
+
+    init {
+        setWillNotDraw(false)
+        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            startWorkerIfNeeded()
+        }
+    }
+
+    override fun setVideoAssetPath(assetPath: String) {
+        val resolved = MascotAssetScanner.resolveMascotAsset(appContext, assetPath)
+        synchronized(stateLock) {
+            if (resolved != activeAssetPath) {
+                activeAssetPath = resolved
+                assetVersion++
+                standingFrameBitmap = null
+                stateLock.notifyAll()
+            }
+        }
+    }
+
+    override fun setDancingState(shouldPlay: Boolean, playbackSpeed: Float) {
+        val clampedSpeed = playbackSpeed.coerceIn(0.5f, 2.0f)
+        synchronized(stateLock) {
+            val changed = (desiredPlaying != shouldPlay) || (abs(desiredSpeed - clampedSpeed) > 0.02f)
+            desiredPlaying = shouldPlay
+            desiredSpeed = clampedSpeed
+            if (!shouldPlay) {
+                standingFrameBitmap?.let { currentFrameBitmap = it }
+                postInvalidate()
+            }
+            if (changed) {
+                stateLock.notifyAll()
+            }
+        }
+    }
+
+    override fun setVisualTransform(
+        scaleX: Float,
+        scaleY: Float,
+        rotationDeg: Float,
+        bounceOffsetNormY: Float,
+        pivotNormY: Float,
+        flipScaleX: Float,
+        moonlightTint: Float
+    ) {
+        visualScaleX = scaleX.coerceIn(0.65f, 1.45f)
+        visualScaleY = scaleY.coerceIn(0.65f, 1.45f)
+        visualRotationDeg = rotationDeg
+        visualBounceOffsetY = bounceOffsetNormY.coerceIn(-0.25f, 0.25f)
+        visualPivotNormY = pivotNormY.coerceIn(-0.90f, 0.72f)
+        visualFlipScaleX = flipScaleX.coerceIn(-1.0f, 1.0f).let {
+            if (abs(it) < 0.08f) if (it >= 0f) 0.08f else -0.08f else it
+        }
+        visualMoonlightTint = moonlightTint.coerceIn(0.0f, 1.0f)
+        postInvalidate()
+    }
+
+    override fun onHostResume() {
+        synchronized(stateLock) {
+            isHostPaused = false
+            stateLock.notifyAll()
+        }
+        if (!isReleased && !Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            startWorkerIfNeeded()
+        }
+        postInvalidate()
+    }
+
+    override fun onHostPause() {
+        synchronized(stateLock) {
+            isHostPaused = true
+            stateLock.notifyAll()
+        }
+    }
+
+    override fun releaseResources() {
+        synchronized(stateLock) {
+            isReleased = true
+            desiredPlaying = false
+            stateLock.notifyAll()
+        }
+        try {
+            workerThread?.interrupt()
+        } catch (_: Throwable) {
+        }
+        workerThread = null
+        currentFrameBitmap = null
+        standingFrameBitmap = null
+    }
+
+    override fun onDetachedFromWindow() {
+        releaseResources()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: AndroidCanvas) {
+        super.onDraw(canvas)
+        val bmp = currentFrameBitmap ?: standingFrameBitmap ?: return
+        if (bmp.isRecycled || width <= 0 || height <= 0) return
+
+        val tint = visualMoonlightTint
+        if (abs(tint - appliedMoonlightTint) > 0.015f) {
+            appliedMoonlightTint = tint
+            drawPaint.colorFilter = if (tint > 0.01f) {
+                val blend = tint.coerceIn(0f, 0.65f)
+                val rScale = 1f - 0.22f * blend
+                val gScale = 1f - 0.14f * blend
+                val bScale = 1f + 0.12f * blend
+                val bOffset = 15f * blend
+                ColorMatrixColorFilter(
+                    ColorMatrix(
+                        floatArrayOf(
+                            rScale, 0f, 0f, 0f, 0f,
+                            0f, gScale, 0f, 0f, 0f,
+                            0f, 0f, bScale, 0f, bOffset,
+                            0f, 0f, 0f, 1f, 0f
+                        )
+                    )
+                )
+            } else {
+                null
+            }
+        }
+
+        val w = width.toFloat()
+        val h = height.toFloat()
+        // Match OpenGL quad margin (0.86) and dynamic pivot mapping (-0.86 -> feet, +0.58 -> top head)
+        val drawMargin = 0.07f
+        val left = w * drawMargin
+        val top = h * drawMargin
+        val right = w * (1f - drawMargin)
+        val bottom = h * (1f - drawMargin)
+        dstRect.set(left, top, right, bottom)
+
+        // Center-crop source frame cleanly inside destination rectangle
+        val dstW = dstRect.width()
+        val dstH = dstRect.height()
+        val viewAspect = dstW / max(1f, dstH)
+        val bmpAspect = bmp.width.toFloat() / max(1f, bmp.height.toFloat())
+        if (bmpAspect > viewAspect) {
+            val cropW = (bmp.height * viewAspect).roundToInt().coerceIn(1, bmp.width)
+            val cropLeft = (bmp.width - cropW) / 2
+            srcRect.set(cropLeft, 0, cropLeft + cropW, bmp.height)
+        } else {
+            val cropH = (bmp.width / viewAspect).roundToInt().coerceIn(1, bmp.height)
+            val cropTop = (bmp.height - cropH) / 2
+            srcRect.set(0, cropTop, bmp.width, cropTop + cropH)
+        }
+
+        val pivotX = w * 0.5f
+        val pivotY = h * (0.5f - visualPivotNormY * 0.5f)
+        val bounceShiftY = -visualBounceOffsetY * (h * 0.5f)
+
+        canvas.save()
+        canvas.translate(0f, bounceShiftY)
+        canvas.translate(pivotX, pivotY)
+        canvas.rotate(visualRotationDeg)
+        canvas.scale(visualScaleX * visualFlipScaleX, visualScaleY)
+        canvas.translate(-pivotX, -pivotY)
+        canvas.drawBitmap(bmp, srcRect, dstRect, drawPaint)
+        canvas.restore()
+    }
+
+    private fun startWorkerIfNeeded() {
+        synchronized(stateLock) {
+            if (isReleased || workerThread?.isAlive == true) return
+            val thread = Thread({ runDecoderLoop() }, "mascot-sw-chroma").apply {
+                isDaemon = true
+                priority = Thread.NORM_PRIORITY - 1
+            }
+            workerThread = thread
+            thread.start()
+        }
+    }
+
+    private fun runDecoderLoop() {
+        var loadedVersion = -1
+        while (!isReleased && !Thread.currentThread().isInterrupted) {
+            val assetNow: String
+            val versionNow: Int
+            synchronized(stateLock) {
+                assetNow = activeAssetPath
+                versionNow = assetVersion
+            }
+
+            // 1. Ensure crisp frame-0 standing bitmap is loaded for the active MP4 asset
+            if (loadedVersion != versionNow || standingFrameBitmap == null) {
+                val frame0 = decodeStandingFrameZero(assetNow)
+                if (frame0 != null) {
+                    standingFrameBitmap = frame0
+                    if (!desiredPlaying || currentFrameBitmap == null) {
+                        currentFrameBitmap = frame0
+                        postInvalidate()
+                    }
+                }
+                loadedVersion = versionNow
+            }
+
+            // 2. Sleep with 0% CPU while paused or host backgrounded
+            val shouldRunPlayback: Boolean
+            synchronized(stateLock) {
+                if (!isReleased && (!desiredPlaying || isHostPaused)) {
+                    standingFrameBitmap?.let { currentFrameBitmap = it }
+                    postInvalidate()
+                    try {
+                        stateLock.wait(500L)
+                    } catch (_: InterruptedException) {
+                        return
+                    }
+                }
+                shouldRunPlayback = !isReleased && desiredPlaying && !isHostPaused && assetVersion == loadedVersion
+            }
+
+            if (shouldRunPlayback) {
+                streamChromaKeyFrames(assetNow, loadedVersion)
+            }
+        }
+    }
+
+    private fun decodeStandingFrameZero(assetPath: String): Bitmap? {
+        if (!MascotAssetScanner.isAssetValidMp4(appContext, assetPath)) return null
+        val retriever = MediaMetadataRetriever()
+        var afd: AssetFileDescriptor? = null
+        return try {
+            afd = appContext.assets.openFd(assetPath)
+            retriever.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+            val rawFrame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(
+                    0L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    216,
+                    384
+                )
+            } else {
+                retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { src ->
+                    val scaled = Bitmap.createScaledBitmap(src, 180, 320, true)
+                    if (scaled !== src) src.recycle()
+                    scaled
+                }
+            } ?: return null
+
+            val w = rawFrame.width
+            val h = rawFrame.height
+            val pixels = IntArray(w * h)
+            rawFrame.getPixels(pixels, 0, w, 0, 0, w, h)
+            rawFrame.recycle()
+            chromaKeyRgbBufferInPlace(pixels, w, h)
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                setPixels(pixels, 0, w, 0, 0, w, h)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG_MASCOT_GL, "Software frame-0 decode skipped for $assetPath: ${t.message}")
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                afd?.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun streamChromaKeyFrames(assetPath: String, expectedVersion: Int) {
+        if (!MascotAssetScanner.isAssetValidMp4(appContext, assetPath)) {
+            sleepQuietly(150L)
+            return
+        }
+
+        var afd: AssetFileDescriptor? = null
+        var extractor: MediaExtractor? = null
+        var codec: MediaCodec? = null
+        var bufA: Bitmap? = null
+        var bufB: Bitmap? = null
+        var useBufA = true
+        var pixelScratch: IntArray? = null
+        var decodedAnyYuvFrame = false
+
+        try {
+            afd = appContext.assets.openFd(assetPath)
+            extractor = MediaExtractor()
+            extractor.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+
+            var videoTrackIndex = -1
+            var videoFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/")) {
+                    videoTrackIndex = i
+                    videoFormat = fmt
+                    break
+                }
+            }
+            if (videoTrackIndex < 0 || videoFormat == null) return
+            extractor.selectTrack(videoTrackIndex)
+
+            val mime = videoFormat.getString(MediaFormat.KEY_MIME) ?: return
+            videoFormat.setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+            )
+
+            codec = MediaCodec.createDecoderByType(mime)
+            // surface = null ensures zero SurfaceTexture / zero EGLImage / zero EGL_emulation calls
+            codec.configure(videoFormat, null, null, 0)
+            codec.start()
+
+            val bufferInfo = MediaCodec.BufferInfo()
+            var inputEos = false
+            var basePtsUs = -1L
+            var baseWallMs = 0L
+
+            while (!isReleased && desiredPlaying && !isHostPaused && assetVersion == expectedVersion) {
+                if (!inputEos) {
+                    val inIdx = codec.dequeueInputBuffer(10_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = codec.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            val sampleSize = extractor.readSampleData(inBuf, 0)
+                            if (sampleSize < 0) {
+                                codec.queueInputBuffer(
+                                    inIdx,
+                                    0,
+                                    0,
+                                    0L,
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                )
+                                inputEos = true
+                            } else {
+                                codec.queueInputBuffer(
+                                    inIdx,
+                                    0,
+                                    sampleSize,
+                                    extractor.sampleTime,
+                                    0
+                                )
+                                extractor.advance()
+                            }
+                        }
+                    }
+                }
+
+                val outIdx = codec.dequeueOutputBuffer(bufferInfo, 12_000L)
+                if (outIdx >= 0) {
+                    val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                    val outputImage = try {
+                        codec.getOutputImage(outIdx)
+                    } catch (_: Throwable) {
+                        null
+                    }
+
+                    if (outputImage != null) {
+                        decodedAnyYuvFrame = true
+                        val srcW = outputImage.width
+                        val srcH = outputImage.height
+                        if (srcW > 0 && srcH > 0) {
+                            val scale = min(1f, min(180f / srcW, 320f / srcH))
+                            val dstW = max(2, (srcW * scale).roundToInt())
+                            val dstH = max(2, (srcH * scale).roundToInt())
+
+                            val scratch = if (pixelScratch == null || pixelScratch.size != dstW * dstH) {
+                                IntArray(dstW * dstH).also { pixelScratch = it }
+                            } else {
+                                pixelScratch
+                            }
+
+                            convertYuvImageToChromaKeyPixels(outputImage, scratch, dstW, dstH)
+
+                            val targetBmp = if (useBufA) {
+                                if (bufA == null || bufA.width != dstW || bufA.height != dstH) {
+                                    bufA = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+                                }
+                                bufA
+                            } else {
+                                if (bufB == null || bufB.width != dstW || bufB.height != dstH) {
+                                    bufB = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+                                }
+                                bufB
+                            }
+                            useBufA = !useBufA
+
+                            targetBmp.setPixels(scratch, 0, dstW, 0, 0, dstW, dstH)
+                            currentFrameBitmap = targetBmp
+                            postInvalidate()
+
+                            // Pace video smoothly by presentation timestamp and music speed
+                            val ptsUs = bufferInfo.presentationTimeUs
+                            val nowMs = SystemClock.uptimeMillis()
+                            if (basePtsUs < 0L || ptsUs < basePtsUs) {
+                                basePtsUs = ptsUs
+                                baseWallMs = nowMs
+                            } else {
+                                val expectedElapsedMs = ((ptsUs - basePtsUs) / 1000.0 / desiredSpeed.coerceIn(0.5f, 2.0f)).toLong()
+                                val waitMs = (baseWallMs + expectedElapsedMs) - nowMs
+                                if (waitMs in 2L..90L) {
+                                    sleepQuietly(waitMs)
+                                } else if (waitMs > 90L) {
+                                    sleepQuietly(40L)
+                                    basePtsUs = ptsUs
+                                    baseWallMs = SystemClock.uptimeMillis()
+                                }
+                            }
+                        }
+                        try {
+                            outputImage.close()
+                        } catch (_: Throwable) {
+                        }
+                    }
+
+                    codec.releaseOutputBuffer(outIdx, false)
+
+                    if (isEos) {
+                        // Seamless loop from frame 0
+                        extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                        codec.flush()
+                        inputEos = false
+                        basePtsUs = -1L
+                        if (!decodedAnyYuvFrame) {
+                            break
+                        }
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG_MASCOT_GL, "Software MediaCodec stream fallback: ${t.message}")
+        } finally {
+            try {
+                codec?.stop()
+            } catch (_: Throwable) {
+            }
+            try {
+                codec?.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                extractor?.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                afd?.close()
+            } catch (_: Throwable) {
+            }
+        }
+
+        // Fallback if a device codec does not expose YUV output images: step cleanly with MediaMetadataRetriever
+        if (!decodedAnyYuvFrame && !isReleased && desiredPlaying && !isHostPaused && assetVersion == expectedVersion) {
+            streamWithRetrieverFallback(assetPath, expectedVersion)
+        }
+    }
+
+    private fun streamWithRetrieverFallback(assetPath: String, expectedVersion: Int) {
+        val retriever = MediaMetadataRetriever()
+        var afd: AssetFileDescriptor? = null
+        try {
+            afd = appContext.assets.openFd(assetPath)
+            retriever.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?.coerceAtLeast(1_000L) ?: 10_000L
+            var timeMs = 0L
+            while (!isReleased && desiredPlaying && !isHostPaused && assetVersion == expectedVersion) {
+                val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(
+                        timeMs * 1000L,
+                        MediaMetadataRetriever.OPTION_CLOSEST,
+                        180,
+                        320
+                    )
+                } else {
+                    retriever.getFrameAtTime(timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                }
+                if (frame != null) {
+                    val w = frame.width
+                    val h = frame.height
+                    val pixels = IntArray(w * h)
+                    frame.getPixels(pixels, 0, w, 0, 0, w, h)
+                    frame.recycle()
+                    chromaKeyRgbBufferInPlace(pixels, w, h)
+                    val outBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    outBmp.setPixels(pixels, 0, w, 0, 0, w, h)
+                    currentFrameBitmap = outBmp
+                    postInvalidate()
+                }
+                val stepMs = (75L * desiredSpeed.coerceIn(0.5f, 2.0f)).toLong().coerceIn(40L, 140L)
+                timeMs = (timeMs + stepMs) % durationMs
+                sleepQuietly(65L)
+            }
+        } catch (_: Throwable) {
+            sleepQuietly(150L)
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                afd?.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun sleepQuietly(ms: Long) {
+        try {
+            Thread.sleep(ms)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    companion object {
+        private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+            val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+            return t * t * (3f - 2f * t)
+        }
+
+        private fun chromaKeyRgbPixel(r: Float, g: Float, b: Float, u: Float, v: Float): Int {
+            // Eliminate vertical black codec border lines along UV edges
+            if (u < 0.035f || u > 0.965f || v < 0.02f || v > 0.98f) {
+                return 0
+            }
+
+            // Compute chroma distance to bright green (#00FF00) in YCbCr chroma space
+            val cb = -0.168736f * r - 0.331264f * g + 0.500000f * b
+            val cr = 0.500000f * r - 0.418688f * g - 0.081312f * b
+            val dCb = cb + 0.331264f
+            val dCr = cr + 0.418688f
+            val chromaDist = sqrt(dCb * dCb + dCr * dCr)
+
+            val maxRB = max(r, b)
+            val greenExcess = g - maxRB
+
+            val maskChroma = smoothstep(0.34f, 0.48f, chromaDist)
+            val maskGreen = 1f - smoothstep(0.055f, 0.23f, greenExcess)
+            var alpha = max(maskChroma, maskGreen * 0.86f).coerceIn(0f, 1f)
+
+            if (greenExcess > 0.20f && chromaDist < 0.438f) {
+                alpha = min(alpha, smoothstep(0.289f, 0.48f, chromaDist))
+            }
+
+            val borderFadeX = smoothstep(0.035f, 0.050f, u) * smoothstep(0.035f, 0.050f, 1f - u)
+            val borderFadeY = smoothstep(0.020f, 0.035f, v) * smoothstep(0.020f, 0.035f, 1f - v)
+            alpha *= borderFadeX * borderFadeY
+
+            if (alpha < 0.02f) {
+                return 0
+            }
+
+            // Automatic green-spill desaturation on fur edges for zero green halo
+            val spillAmount = smoothstep(0f, 0.26f, greenExcess) * 0.94f
+            val luma = 0.299f * r + 0.587f * g + 0.114f * b
+            val neutralGreen = min(g, maxRB * 1.01f + 0.012f)
+            var cleanR = r + spillAmount * 0.028f
+            var cleanG = g + (neutralGreen - g) * spillAmount
+            var cleanB = b + spillAmount * 0.028f
+
+            val edgeMix = (1f - alpha) * 0.45f * spillAmount
+            cleanR += (luma - cleanR) * edgeMix
+            cleanG += (luma - cleanG) * edgeMix
+            cleanB += (luma - cleanB) * edgeMix
+
+            val outA = (alpha * 255f).toInt().coerceIn(0, 255)
+            val outR = (cleanR.coerceIn(0f, 1f) * 255f).toInt()
+            val outG = (cleanG.coerceIn(0f, 1f) * 255f).toInt()
+            val outB = (cleanB.coerceIn(0f, 1f) * 255f).toInt()
+            return (outA shl 24) or (outR shl 16) or (outG shl 8) or outB
+        }
+
+        internal fun chromaKeyRgbBufferInPlace(pixels: IntArray, width: Int, height: Int) {
+            val invW = 1f / max(1, width - 1)
+            val invH = 1f / max(1, height - 1)
+            var idx = 0
+            for (y in 0 until height) {
+                val v = y * invH
+                if (v < 0.02f || v > 0.98f) {
+                    for (x in 0 until width) {
+                        pixels[idx++] = 0
+                    }
+                    continue
+                }
+                for (x in 0 until width) {
+                    val u = x * invW
+                    val px = pixels[idx]
+                    val r = ((px ushr 16) and 0xFF) / 255f
+                    val g = ((px ushr 8) and 0xFF) / 255f
+                    val b = (px and 0xFF) / 255f
+                    pixels[idx++] = chromaKeyRgbPixel(r, g, b, u, v)
+                }
+            }
+        }
+
+        private fun convertYuvImageToChromaKeyPixels(
+            image: Image,
+            outPixels: IntArray,
+            dstW: Int,
+            dstH: Int
+        ) {
+            val planes = image.planes
+            if (planes.size < 3) return
+            val srcW = image.width
+            val srcH = image.height
+
+            val yBuf = planes[0].buffer
+            val uBuf = planes[1].buffer
+            val vBuf = planes[2].buffer
+
+            val yRowStride = planes[0].rowStride
+            val yPixStride = planes[0].pixelStride
+            val uRowStride = planes[1].rowStride
+            val uPixStride = planes[1].pixelStride
+            val vRowStride = planes[2].rowStride
+            val vPixStride = planes[2].pixelStride
+
+            val yLimit = yBuf.limit()
+            val uLimit = uBuf.limit()
+            val vLimit = vBuf.limit()
+
+            val invDstW = 1f / max(1, dstW - 1)
+            val invDstH = 1f / max(1, dstH - 1)
+
+            var outIdx = 0
+            for (dy in 0 until dstH) {
+                val vNorm = dy * invDstH
+                if (vNorm < 0.02f || vNorm > 0.98f) {
+                    for (dx in 0 until dstW) {
+                        outPixels[outIdx++] = 0
+                    }
+                    continue
+                }
+                val sy = ((dy * srcH) / dstH).coerceIn(0, srcH - 1)
+                val uvY = sy ushr 1
+                val yRowOff = sy * yRowStride
+                val uRowOff = uvY * uRowStride
+                val vRowOff = uvY * vRowStride
+
+                for (dx in 0 until dstW) {
+                    val uNorm = dx * invDstW
+                    if (uNorm < 0.035f || uNorm > 0.965f) {
+                        outPixels[outIdx++] = 0
+                        continue
+                    }
+                    val sx = ((dx * srcW) / dstW).coerceIn(0, srcW - 1)
+                    val uvX = sx ushr 1
+
+                    val yPos = yRowOff + sx * yPixStride
+                    val uPos = uRowOff + uvX * uPixStride
+                    val vPos = vRowOff + uvX * vPixStride
+                    if (yPos >= yLimit || uPos >= uLimit || vPos >= vLimit) {
+                        outPixels[outIdx++] = 0
+                        continue
+                    }
+
+                    val yVal = (yBuf.get(yPos).toInt() and 0xFF)
+                    val uVal = (uBuf.get(uPos).toInt() and 0xFF) - 128
+                    val vVal = (vBuf.get(vPos).toInt() and 0xFF) - 128
+
+                    // Standard BT.601 YUV -> RGB
+                    val yAdj = max(0, yVal - 16) * 1.164f
+                    val r = ((yAdj + 1.596f * vVal) / 255f).coerceIn(0f, 1f)
+                    val g = ((yAdj - 0.392f * uVal - 0.813f * vVal) / 255f).coerceIn(0f, 1f)
+                    val b = ((yAdj + 2.017f * uVal) / 255f).coerceIn(0f, 1f)
+
+                    outPixels[outIdx++] = chromaKeyRgbPixel(r, g, b, uNorm, vNorm)
+                }
+            }
         }
     }
 }
@@ -1537,16 +2419,31 @@ internal object MascotTransparentBitmapCache {
 }
 
 /**
+ * Action target descriptor for dragging and holding the mascot over Me-tab folder or settings cards.
+ */
+data class MascotActionDropTarget(
+    val id: String,
+    val title: String,
+    val onActivate: () -> Unit
+)
+
+/**
  * Global Registry for 3-Second Mascot Drag & Hold over any Song/Video Row (Compose LazyColumn
- * or Android RecyclerView) to Auto-Play + Edge Auto-Scrolling.
+ * or Android RecyclerView) to Auto-Play, plus Me-tab settings/folder card drop targets
+ * and Edge Auto-Scrolling.
  */
 object MascotSongDropTargetRegistry {
     const val HOLD_TO_PLAY_DURATION_MS = 3_000L
+    const val HOLD_TO_OPEN_ACTION_MS = 1_800L
 
     private val songBoundsMap = ConcurrentHashMap<String, Pair<MediaItem, androidx.compose.ui.geometry.Rect>>()
+    private val actionBoundsMap = ConcurrentHashMap<String, Pair<MascotActionDropTarget, androidx.compose.ui.geometry.Rect>>()
+    private val sharedRecycledViewPool = RecyclerView.RecycledViewPool()
 
     var hoveredTrackId by mutableStateOf<String?>(null)
     var hoveredTrackTitle by mutableStateOf("")
+    var hoveredActionId by mutableStateOf<String?>(null)
+    var hoveredActionTitle by mutableStateOf("")
     var holdProgress by mutableFloatStateOf(0f)
 
     @Volatile
@@ -1571,6 +2468,8 @@ object MascotSongDropTargetRegistry {
         if (!active) {
             hoveredTrackId = null
             hoveredTrackTitle = ""
+            hoveredActionId = null
+            hoveredActionTitle = ""
             holdProgress = 0f
         }
     }
@@ -1591,16 +2490,36 @@ object MascotSongDropTargetRegistry {
         }
     }
 
+    fun registerActionTarget(target: MascotActionDropTarget, boundsInRoot: androidx.compose.ui.geometry.Rect) {
+        if (!isMascotDragging) return
+        if (boundsInRoot.width > 10f && boundsInRoot.height > 10f) {
+            actionBoundsMap[target.id] = target to boundsInRoot
+        }
+    }
+
+    fun unregisterActionTarget(actionId: String) {
+        actionBoundsMap.remove(actionId)
+        if (hoveredActionId == actionId) {
+            hoveredActionId = null
+            hoveredActionTitle = ""
+            holdProgress = 0f
+        }
+    }
+
     fun clearAllSongRows() {
         songBoundsMap.clear()
+        actionBoundsMap.clear()
         hoveredTrackId = null
         hoveredTrackTitle = ""
+        hoveredActionId = null
+        hoveredActionTitle = ""
         holdProgress = 0f
     }
 
     /**
      * Optional RecyclerView bridge for XML Fragments (such as AudioFragment.kt):
-     * enables automatic song hit-testing and gentle edge auto-scrolling directly on a RecyclerView.
+     * enables automatic song hit-testing, gentle edge auto-scrolling, fixed-size optimization,
+     * and a shared RecycledViewPool for silky 60/120fps scrolling.
      */
     fun attachRecyclerView(
         recyclerView: RecyclerView?,
@@ -1610,6 +2529,12 @@ object MascotSongDropTargetRegistry {
         attachedRecyclerView = recyclerView
         recyclerItemResolver = itemAtPosition
         if (recyclerView != null) {
+            try {
+                recyclerView.setHasFixedSize(true)
+                recyclerView.setRecycledViewPool(sharedRecycledViewPool)
+                recyclerView.setItemViewCacheSize(24)
+            } catch (_: Throwable) {
+            }
             registerAutoScrollHandler { deltaY ->
                 try {
                     recyclerView.scrollBy(0, deltaY.roundToInt())
@@ -1647,6 +2572,16 @@ object MascotSongDropTargetRegistry {
                     }
                 }
             } catch (_: Throwable) {
+            }
+        }
+        return null
+    }
+
+    fun findActionAt(rootX: Float, rootY: Float): MascotActionDropTarget? {
+        for ((_, pair) in actionBoundsMap) {
+            val (target, rect) = pair
+            if (rootX >= rect.left && rootX <= rect.right && rootY >= rect.top && rootY <= rect.bottom) {
+                return target
             }
         }
         return null
@@ -1705,6 +2640,43 @@ fun Modifier.mascotSongDropTarget(item: MediaItem): Modifier = composed {
             MascotSongDropTargetRegistry.registerSongRow(item, coords.boundsInRoot())
         }
     }
+}
+
+/**
+ * Registers a Me-tab folder or settings card as a Mascot Drag & Hold drop target.
+ * Highlights smoothly with a neon border when hovered by the mascot and activates automatically
+ * once the hold completes.
+ */
+fun Modifier.mascotActionDropTarget(
+    actionId: String,
+    title: String,
+    onActivate: () -> Unit
+): Modifier = composed {
+    val dragActive = MascotSongDropTargetRegistry.isMascotDraggingState
+    val isHovered = dragActive && MascotSongDropTargetRegistry.hoveredActionId == actionId
+    val currentOnActivate by rememberUpdatedState(onActivate)
+    if (!dragActive) return@composed this
+    DisposableEffect(actionId) {
+        onDispose {
+            MascotSongDropTargetRegistry.unregisterActionTarget(actionId)
+        }
+    }
+    this
+        .onGloballyPositioned { coords ->
+            if (MascotSongDropTargetRegistry.isMascotDragging && coords.isAttached) {
+                MascotSongDropTargetRegistry.registerActionTarget(
+                    MascotActionDropTarget(actionId, title) { currentOnActivate() },
+                    coords.boundsInRoot()
+                )
+            }
+        }
+        .then(
+            if (isHovered) {
+                Modifier.border(2.dp, Color(0xFF00FF88), RoundedCornerShape(18.dp))
+            } else {
+                Modifier
+            }
+        )
 }
 
 /**
@@ -1798,7 +2770,44 @@ fun Modifier.timedMediaTouchHold(
 }
 
 /**
- * Zero-recomposition mutable physics and visual transform state for the OpenGL video mascot.
+ * Expanding glowing shockwave/dust ring spawned beneath the mascot's feet on every floor bounce.
+ */
+data class MascotShockwaveRing(
+    val centerX: Float,
+    val centerY: Float,
+    val ageSec: Float,
+    val durationSec: Float = 0.42f,
+    val color: Color = Color(0xFF00E5FF)
+)
+
+/**
+ * Fading neon sparkle dot trailing along the mascot's airborne fling path.
+ */
+data class MascotTrailSparkle(
+    val x: Float,
+    val y: Float,
+    val ageSec: Float,
+    val durationSec: Float = 0.34f,
+    val color: Color = Color(0xFF00E5FF)
+)
+
+/**
+ * Lightweight rising comic glyph particle (`Z`, `z`, `!`, `✨`, `♥`, `💖`, `⚡`).
+ */
+data class MascotFloatingGlyph(
+    val glyph: String,
+    val offsetXFrac: Float,
+    val startYFrac: Float,
+    val driftX: Float,
+    val riseSpeed: Float,
+    val ageSec: Float,
+    val durationSec: Float,
+    val color: Color,
+    val scale: Float = 1f
+)
+
+/**
+ * Zero-recomposition mutable physics and procedural Pure-Code Magic state for the OpenGL video mascot.
  */
 @Stable
 class MascotLiveMotionState {
@@ -1811,42 +2820,91 @@ class MascotLiveMotionState {
     var rotationDeg by mutableFloatStateOf(0f)
     var pendulumVelDeg by mutableFloatStateOf(0f)
     var bounceOffsetNormY by mutableFloatStateOf(0f)
+    var pivotNormY by mutableFloatStateOf(MascotGravityPhysicsEngine.GROUND_PIVOT_NORM_Y)
+    var flipScaleX by mutableFloatStateOf(1.0f)
+    var moonlightTint by mutableFloatStateOf(0.0f)
     var bounceCount by mutableIntStateOf(0)
     var isDragging by mutableStateOf(false)
     var isAirborne by mutableStateOf(false)
+    var isSleeping by mutableStateOf(false)
+    var isEdgePeeking by mutableStateOf(false)
+    var edgePeekSide by mutableIntStateOf(0) // -1 = left edge, +1 = right edge, 0 = none
+    var isPettingLoveMode by mutableStateOf(false)
+    var pettingTimerSec by mutableFloatStateOf(0f)
+    var idleSilenceSec by mutableFloatStateOf(0f)
+    var reactionBadgeText by mutableStateOf("")
+    var reactionBadgeAlpha by mutableFloatStateOf(0f)
+    var shakeSpinRemainingDeg by mutableFloatStateOf(0f)
     var fxClockSec by mutableFloatStateOf(0f)
     var liftedPeakHeightPx by mutableFloatStateOf(0f)
+
+    val shockwaves = mutableStateListOf<MascotShockwaveRing>()
+    val flingTrail = mutableStateListOf<MascotTrailSparkle>()
+    val floatingGlyphs = mutableStateListOf<MascotFloatingGlyph>()
 }
 
 /**
- * 60fps Choreographer-driven gravity, multi-bounce (5 to 7 bounces), squash-and-stretch,
- * wall reflection, lifted pendulum sway, and beat-bounce engine.
- * Automatically stops posting Choreographer frames when paused and calmly settled (0% idle CPU).
+ * 60fps Procedural Code-Magic Physics & VFX Engine:
+ * - Organic feet-anchored breathing, 5–8s spontaneous idle quirks (head tilt, tiny hop, horizontal peek),
+ *   10s Sleepy Mode (slower breathing, moonlight tint, rising Zzz), and Startled Wake-Up (! + jump).
+ * - Finger-lift code magic: top pivot (`height * 0.16f`), damped harmonic spring-pendulum (`±28°`),
+ *   elastic vertical stretch (`scaleY = 1.12f, scaleX = 0.90f`), and comic air-shake reactions.
+ * - Multi-bounce gravity (`gravity = 2400 px/s²`, `restitution = 0.75`, 5–7 floor bounces),
+ *   juicy landing squash (`scaleX = 1.22f, scaleY = 0.80f`), fling sparkle trails, and floor shockwave rings.
+ * - Real accelerometer tilt gravity (`tiltAccelX`, `tiltAccelY`), Edge Peek tucking, Petting Love wiggle,
+ *   and Shake-to-Shuffle 360° celebratory spin.
  */
 class MascotGravityPhysicsEngine(
     private val state: MascotLiveMotionState,
-    private val onTransformUpdated: (scaleX: Float, scaleY: Float, rotationDeg: Float, bounceOffsetNormY: Float) -> Unit
+    private val onTransformUpdated: (
+        scaleX: Float,
+        scaleY: Float,
+        rotationDeg: Float,
+        bounceOffsetNormY: Float,
+        pivotNormY: Float,
+        flipScaleX: Float,
+        moonlightTint: Float
+    ) -> Unit,
+    private val onAirShakeHaptic: () -> Unit = {}
 ) {
     companion object {
         const val GRAVITY_PX_PER_SEC_SQ = 2400f
         const val BOUNCE_RESTITUTION = 0.75f
         const val MAX_BOUNCES = 7
         const val MIN_BOUNCE_UPWARD_SPEED_PX = 165f
-        const val FLOOR_LANDING_SQUASH_X = 1.16f
-        const val FLOOR_LANDING_SQUASH_Y = 0.86f
-        const val LIFTED_STRETCH_X = 0.95f
-        const val LIFTED_STRETCH_Y = 1.08f
+        const val FLOOR_LANDING_SQUASH_X = 1.22f
+        const val FLOOR_LANDING_SQUASH_Y = 0.80f
+        const val LIFTED_STRETCH_X = 0.90f
+        const val LIFTED_STRETCH_Y = 1.12f
+        const val GROUND_PIVOT_NORM_Y = -0.86f
+        const val LIFTED_TOP_PIVOT_NORM_Y = 0.58f
+        const val SLEEP_IDLE_THRESHOLD_SEC = 10.0f
     }
 
     var minBoundX: Float = 0f
     var maxBoundX: Float = 400f
     var topBoundY: Float = 24f
     var floorY: Float = 600f
+    var mascotWidthPx: Float = 140f
+    var mascotHeightPx: Float = 190f
     var isMusicPlaying: Boolean = false
     var beatEnergy: Float = 0.45f
+    var tiltGravityEnabled: Boolean = true
+    var tiltAccelX: Float = 0f
+    var tiltAccelY: Float = 0f
 
     private var isRunning = false
     private var lastFrameNanos = 0L
+
+    private var nextQuirkCountdownSec = 5.6f
+    private var activeQuirkKind = 0 // 0=none, 1=curious tilt, 2=peek flip
+    private var activeQuirkTimerSec = 0f
+    private var activeQuirkTiltTargetDeg = 0f
+    private var targetFlipScaleX = 1.0f
+    private var sleepZzzCooldownSec = 0f
+    private var trailSpawnCooldownSec = 0f
+    private var lastAirShakeHapticMs = 0L
+    private var reactionBadgeHoldSec = 0f
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -1859,7 +2917,7 @@ class MascotGravityPhysicsEngine(
             lastFrameNanos = frameTimeNanos
 
             val keepRunning = stepPhysics(dt)
-            onTransformUpdated(state.scaleX, state.scaleY, state.rotationDeg, state.bounceOffsetNormY)
+            dispatchTransform()
 
             if (keepRunning && isRunning) {
                 scheduleNextFrame()
@@ -1868,6 +2926,18 @@ class MascotGravityPhysicsEngine(
                 lastFrameNanos = 0L
             }
         }
+    }
+
+    private fun dispatchTransform() {
+        onTransformUpdated(
+            state.scaleX,
+            state.scaleY,
+            state.rotationDeg,
+            state.bounceOffsetNormY,
+            state.pivotNormY,
+            state.flipScaleX,
+            state.moonlightTint
+        )
     }
 
     fun start() {
@@ -1886,27 +2956,109 @@ class MascotGravityPhysicsEngine(
         }
     }
 
-    fun triggerCuteHop(upwardSpeedPx: Float = 860f) {
+    fun isChoreographerActive(): Boolean = isRunning
+
+    fun resetIdleTimerAndWake(startled: Boolean = false): Boolean {
+        val wasSleeping = state.isSleeping
+        state.idleSilenceSec = 0f
+        state.isSleeping = false
+        activeQuirkKind = 0
+        activeQuirkTimerSec = 0f
+        targetFlipScaleX = 1.0f
+        if (wasSleeping && startled) {
+            state.bounceCount = 0
+            state.velY = -980f
+            state.scaleX = 0.88f
+            state.scaleY = 1.15f
+            state.pivotNormY = GROUND_PIVOT_NORM_Y
+            state.isAirborne = true
+            showReactionBadge("!", holdSec = 1.15f)
+            spawnBurstGlyphs(listOf("!", "✨"), Color(0xFF00FF88))
+            start()
+            return true
+        }
+        return false
+    }
+
+    fun triggerCuteHop(upwardSpeedPx: Float = 860f, spawnPokeBurst: Boolean = false) {
+        if (state.isEdgePeeking) {
+            jumpOutFromEdgePeek()
+            return
+        }
+        if (resetIdleTimerAndWake(startled = true)) return
         state.bounceCount = 0
         state.velY = -abs(upwardSpeedPx)
-        state.scaleX = 0.92f
-        state.scaleY = 1.12f
+        state.scaleX = 0.90f
+        state.scaleY = 1.14f
+        state.pivotNormY = GROUND_PIVOT_NORM_Y
         state.isAirborne = true
+        if (spawnPokeBurst) {
+            spawnBurstGlyphs(listOf("✨", "♥", "✨"), Color(0xFFFF80AB))
+        }
+        start()
+    }
+
+    fun jumpOutFromEdgePeek() {
+        val side = state.edgePeekSide
+        state.isEdgePeeking = false
+        state.edgePeekSide = 0
+        state.idleSilenceSec = 0f
+        state.isSleeping = false
+        state.bounceCount = 0
+        state.velX = if (side < 0) 680f else -680f
+        state.velY = -840f
+        state.scaleX = 0.90f
+        state.scaleY = 1.14f
+        state.isAirborne = true
+        showReactionBadge("✨", holdSec = 0.85f)
+        spawnBurstGlyphs(listOf("✨", "♥"), Color(0xFF00E5FF))
+        start()
+    }
+
+    fun triggerPettingLoveMode() {
+        resetIdleTimerAndWake(startled = false)
+        state.isPettingLoveMode = true
+        state.pettingTimerSec = 1.25f
+        showReactionBadge("💖", holdSec = 1.2f)
+        spawnBurstGlyphs(listOf("💖", "✨", "♥"), Color(0xFFFF4081))
+        start()
+    }
+
+    fun triggerShakeShuffleSpin() {
+        resetIdleTimerAndWake(startled = false)
+        if (state.isEdgePeeking) {
+            state.isEdgePeeking = false
+            state.edgePeekSide = 0
+            state.posX = state.posX.coerceIn(minBoundX, maxBoundX)
+        }
+        state.shakeSpinRemainingDeg = 360f
+        state.bounceCount = 0
+        state.velY = -780f
+        state.isAirborne = true
+        showReactionBadge("⚡", holdSec = 1.25f)
+        spawnBurstGlyphs(listOf("✨", "♪", "⚡"), Color(0xFF00E5FF))
         start()
     }
 
     fun onDragStarted() {
+        val woke = resetIdleTimerAndWake(startled = false)
+        state.isEdgePeeking = false
+        state.edgePeekSide = 0
+        state.isPettingLoveMode = false
         state.isDragging = true
         state.isAirborne = true
         state.bounceCount = 0
         state.velX = 0f
         state.velY = 0f
+        state.pivotNormY = LIFTED_TOP_PIVOT_NORM_Y
         state.liftedPeakHeightPx = max(0f, floorY - state.posY)
+        showReactionBadge(if (woke) "!" else "😮", holdSec = 1.4f)
         start()
     }
 
     fun onDragMoved(newX: Float, newY: Float, dragVelX: Float, dragVelY: Float) {
-        state.posX = newX.coerceIn(minBoundX, maxBoundX)
+        val peekMargin = mascotWidthPx * 0.45f
+        state.posX = newX.coerceIn(minBoundX - peekMargin, maxBoundX + peekMargin)
         state.posY = newY.coerceIn(topBoundY, floorY)
         state.velX = dragVelX.coerceIn(-2400f, 2400f)
         state.velY = dragVelY.coerceIn(-2400f, 2400f)
@@ -1914,64 +3066,399 @@ class MascotGravityPhysicsEngine(
         if (heightAboveFloor > state.liftedPeakHeightPx) {
             state.liftedPeakHeightPx = heightAboveFloor
         }
+        val dragSpeed = hypot(state.velX, state.velY)
+        if (dragSpeed > 1150f) {
+            showReactionBadge("?!", holdSec = 0.75f)
+            val nowMs = SystemClock.uptimeMillis()
+            if (nowMs - lastAirShakeHapticMs > 260L) {
+                lastAirShakeHapticMs = nowMs
+                onAirShakeHaptic()
+            }
+        }
         start()
     }
 
     fun onDragReleased() {
         state.isDragging = false
         state.bounceCount = 0
-        // If released calmly in mid-air, let gravity take over immediately with crisp multi-bounce
+        state.pivotNormY = GROUND_PIVOT_NORM_Y
+
+        // Edge Peek Mode: releasing right against left or right screen edge tucks mascot halfway off-screen
+        val nearLeftEdge = state.posX <= minBoundX + 18f && state.velX <= 220f
+        val nearRightEdge = state.posX >= maxBoundX - 18f && state.velX >= -220f
+        if (nearLeftEdge || nearRightEdge) {
+            state.isEdgePeeking = true
+            state.edgePeekSide = if (nearLeftEdge) -1 else 1
+            val halfPeekOffset = mascotWidthPx * 0.44f
+            state.posX = if (nearLeftEdge) (minBoundX - halfPeekOffset) else (maxBoundX + halfPeekOffset)
+            state.velX = 0f
+            state.velY = 0f
+            state.isAirborne = false
+            state.rotationDeg = if (nearLeftEdge) 12f else -12f
+            showReactionBadge("👀", holdSec = 0.9f)
+            dispatchTransform()
+            return
+        }
+
+        state.posX = state.posX.coerceIn(minBoundX, maxBoundX)
         if (state.posY < floorY - 4f) {
             state.isAirborne = true
         }
         start()
     }
 
+    fun showReactionBadge(text: String, holdSec: Float = 1.0f) {
+        state.reactionBadgeText = text
+        state.reactionBadgeAlpha = 1.0f
+        reactionBadgeHoldSec = holdSec
+    }
+
+    private fun spawnBurstGlyphs(glyphs: List<String>, color: Color) {
+        for (i in glyphs.indices) {
+            if (state.floatingGlyphs.size >= 14) {
+                state.floatingGlyphs.removeAt(0)
+            }
+            val spread = (i - (glyphs.size - 1) * 0.5f) * 0.24f
+            state.floatingGlyphs.add(
+                MascotFloatingGlyph(
+                    glyph = glyphs[i],
+                    offsetXFrac = (0.5f + spread).coerceIn(0.18f, 0.82f),
+                    startYFrac = 0.26f - i * 0.03f,
+                    driftX = spread * 24f,
+                    riseSpeed = 0.34f + (i % 2) * 0.08f,
+                    ageSec = 0f,
+                    durationSec = 1.15f,
+                    color = color,
+                    scale = 1.0f
+                )
+            )
+        }
+    }
+
+    private fun spawnBounceShockwave(impactSpeed: Float) {
+        if (state.shockwaves.size >= 6) {
+            state.shockwaves.removeAt(0)
+        }
+        val ringColor = if (impactSpeed > 750f) Color(0xFF00FF88) else Color(0xFF00E5FF)
+        state.shockwaves.add(
+            MascotShockwaveRing(
+                centerX = state.posX + mascotWidthPx * 0.5f,
+                centerY = floorY + mascotHeightPx - 10f,
+                ageSec = 0f,
+                durationSec = 0.44f,
+                color = ringColor
+            )
+        )
+    }
+
+    private fun updateParticlesAndBadges(dt: Float) {
+        if (reactionBadgeHoldSec > 0f) {
+            reactionBadgeHoldSec = max(0f, reactionBadgeHoldSec - dt)
+            state.reactionBadgeAlpha = 1f
+        } else if (state.reactionBadgeAlpha > 0f) {
+            state.reactionBadgeAlpha = max(0f, state.reactionBadgeAlpha - dt * 2.4f)
+            if (state.reactionBadgeAlpha <= 0.01f) {
+                state.reactionBadgeText = ""
+            }
+        }
+
+        // Advance shockwave rings
+        var idx = state.shockwaves.size - 1
+        while (idx >= 0) {
+            val ring = state.shockwaves[idx]
+            val nextAge = ring.ageSec + dt
+            if (nextAge >= ring.durationSec) {
+                state.shockwaves.removeAt(idx)
+            } else {
+                state.shockwaves[idx] = ring.copy(ageSec = nextAge)
+            }
+            idx--
+        }
+
+        // Advance fling trail dots
+        idx = state.flingTrail.size - 1
+        while (idx >= 0) {
+            val dot = state.flingTrail[idx]
+            val nextAge = dot.ageSec + dt
+            if (nextAge >= dot.durationSec) {
+                state.flingTrail.removeAt(idx)
+            } else {
+                state.flingTrail[idx] = dot.copy(ageSec = nextAge)
+            }
+            idx--
+        }
+
+        // Advance floating comic glyphs
+        idx = state.floatingGlyphs.size - 1
+        while (idx >= 0) {
+            val g = state.floatingGlyphs[idx]
+            val nextAge = g.ageSec + dt
+            if (nextAge >= g.durationSec) {
+                state.floatingGlyphs.removeAt(idx)
+            } else {
+                state.floatingGlyphs[idx] = g.copy(ageSec = nextAge)
+            }
+            idx--
+        }
+    }
+
+    /**
+     * Gentle idle-mode procedural tick driven by a lightweight coroutine when grounded & silent
+     * (organic breathing, 5–8s spontaneous quirks, and 10s Sleepy Mode with moonlight + rising Zzz).
+     */
+    internal fun stepCalmIdleProcedural(dt: Float) {
+        val clampedDt = dt.coerceIn(0.005f, 0.05f)
+        state.fxClockSec += clampedDt
+        updateParticlesAndBadges(clampedDt)
+
+        if (state.isDragging || state.isAirborne || isMusicPlaying || state.isPettingLoveMode) {
+            return
+        }
+
+        // Smoothly interpolate flipX & moonlight tint
+        val flipLerp = (clampedDt * 7.5f).coerceIn(0f, 1f)
+        state.flipScaleX += (targetFlipScaleX - state.flipScaleX) * flipLerp
+
+        if (state.isEdgePeeking) {
+            val targetRot = if (state.edgePeekSide < 0) 12f else -12f
+            val breath = sin(state.fxClockSec * 2.2f)
+            state.scaleY = 1.0f + (breath * 0.5f + 0.5f) * 0.025f
+            state.scaleX = 1.0f - (breath * 0.5f + 0.5f) * 0.012f
+            state.rotationDeg = targetRot + sin(state.fxClockSec * 1.8f) * 2.0f
+            state.pivotNormY = GROUND_PIVOT_NORM_Y
+            state.moonlightTint = max(0f, state.moonlightTint - clampedDt * 2.0f)
+            dispatchTransform()
+            return
+        }
+
+        state.idleSilenceSec += clampedDt
+        if (state.idleSilenceSec >= SLEEP_IDLE_THRESHOLD_SEC) {
+            state.isSleeping = true
+        }
+
+        state.pivotNormY = GROUND_PIVOT_NORM_Y
+        state.bounceOffsetNormY = 0f
+
+        if (state.isSleeping) {
+            // Sleepy Mode: slower breathing, cool-blue moonlight tint, rising Zzz particles
+            val slowBreath = (sin(state.fxClockSec * 1.45f) * 0.5f + 0.5f)
+            state.scaleY = 1.00f + slowBreath * 0.032f
+            state.scaleX = 1.00f - slowBreath * 0.015f
+            state.rotationDeg += (-4.5f - state.rotationDeg) * (clampedDt * 3.5f).coerceIn(0f, 1f)
+            state.moonlightTint = min(0.85f, state.moonlightTint + clampedDt * 0.85f)
+            targetFlipScaleX = 1.0f
+
+            sleepZzzCooldownSec -= clampedDt
+            if (sleepZzzCooldownSec <= 0f) {
+                sleepZzzCooldownSec = 1.15f
+                val zGlyph = when ((state.fxClockSec.toInt()) % 3) {
+                    0 -> "Z"
+                    1 -> "z"
+                    else -> "z"
+                }
+                if (state.floatingGlyphs.size >= 10) {
+                    state.floatingGlyphs.removeAt(0)
+                }
+                state.floatingGlyphs.add(
+                    MascotFloatingGlyph(
+                        glyph = zGlyph,
+                        offsetXFrac = 0.64f + (Random.nextFloat() - 0.5f) * 0.14f,
+                        startYFrac = 0.24f,
+                        driftX = 14f,
+                        riseSpeed = 0.22f,
+                        ageSec = 0f,
+                        durationSec = 1.9f,
+                        color = Color(0xFF90CAF9),
+                        scale = if (zGlyph == "Z") 1.15f else 0.86f
+                    )
+                )
+            }
+        } else {
+            // Awake Idle: Organic feet-anchored breathing (scaleY 1.00->1.035, scaleX 1.00->0.985)
+            val breathWave = (sin(state.fxClockSec * 2.55f) * 0.5f + 0.5f)
+            state.scaleY = 1.00f + breathWave * 0.035f
+            state.scaleX = 1.00f - breathWave * 0.015f
+            state.moonlightTint = max(0f, state.moonlightTint - clampedDt * 2.5f)
+
+            // Spontaneous Idle Quirks every 5–8 seconds
+            if (activeQuirkTimerSec > 0f) {
+                activeQuirkTimerSec -= clampedDt
+                when (activeQuirkKind) {
+                    1 -> {
+                        state.rotationDeg += (activeQuirkTiltTargetDeg - state.rotationDeg) * (clampedDt * 6f).coerceIn(0f, 1f)
+                    }
+                    2 -> {
+                        targetFlipScaleX = -1.0f
+                    }
+                }
+                if (activeQuirkTimerSec <= 0f) {
+                    activeQuirkKind = 0
+                    targetFlipScaleX = 1.0f
+                }
+            } else {
+                state.rotationDeg += (0f - state.rotationDeg) * (clampedDt * 6f).coerceIn(0f, 1f)
+                nextQuirkCountdownSec -= clampedDt
+                if (nextQuirkCountdownSec <= 0f) {
+                    nextQuirkCountdownSec = 5.0f + Random.nextFloat() * 3.0f
+                    when (Random.nextInt(3)) {
+                        0 -> {
+                            // Curious head/body tilt (+-6 deg)
+                            activeQuirkKind = 1
+                            activeQuirkTimerSec = 1.45f
+                            activeQuirkTiltTargetDeg = if (Random.nextBoolean()) 6f else -6f
+                        }
+                        1 -> {
+                            // Smooth horizontal left/right peek flip
+                            activeQuirkKind = 2
+                            activeQuirkTimerSec = 1.55f
+                            targetFlipScaleX = -1.0f
+                        }
+                        else -> {
+                            // Playful tiny grounded hop
+                            state.bounceCount = MAX_BOUNCES - 1
+                            state.velY = -360f
+                            state.isAirborne = true
+                            start()
+                            return
+                        }
+                    }
+                }
+            }
+        }
+
+        // Apply real accelerometer tilt gravity even from grounded idle when phone is noticeably tilted
+        if (tiltGravityEnabled && abs(tiltAccelX) > 1.8f) {
+            state.velX += tiltAccelX * 95f * clampedDt
+            state.posX += state.velX * clampedDt
+            state.rotationDeg = (-tiltAccelX * 2.4f).coerceIn(-16f, 16f)
+            if (state.posX <= minBoundX) {
+                state.posX = minBoundX
+                if (abs(state.velX) > 120f) {
+                    state.velX = abs(state.velX) * 0.62f
+                    state.scaleX = 0.88f
+                    state.scaleY = 1.12f
+                } else {
+                    state.velX = 0f
+                }
+            } else if (state.posX >= maxBoundX) {
+                state.posX = maxBoundX
+                if (abs(state.velX) > 120f) {
+                    state.velX = -abs(state.velX) * 0.62f
+                    state.scaleX = 0.88f
+                    state.scaleY = 1.12f
+                } else {
+                    state.velX = 0f
+                }
+            }
+            state.velX *= 0.90f
+        }
+
+        dispatchTransform()
+    }
+
     internal fun stepPhysics(dt: Float): Boolean {
         val clampedDt = dt.coerceIn(0.001f, 0.045f)
+        state.fxClockSec += clampedDt
+        updateParticlesAndBadges(clampedDt)
+        state.moonlightTint = max(0f, state.moonlightTint - clampedDt * 3.0f)
 
+        val flipLerp = (clampedDt * 9f).coerceIn(0f, 1f)
+        state.flipScaleX += (targetFlipScaleX - state.flipScaleX) * flipLerp
+
+        // 1. Picked-up / Finger-Lift Code Magic (top pivot, harmonic spring-pendulum, elastic stretch)
         if (state.isDragging) {
-            state.fxClockSec += clampedDt
-            // Lively picked-up stretch + spring pendulum sway reacting to horizontal drag velocity
-            val targetScaleX = LIFTED_STRETCH_X
-            val targetScaleY = LIFTED_STRETCH_Y
-            val lerpFactor = (clampedDt * 14f).coerceIn(0f, 1f)
+            state.pivotNormY += (LIFTED_TOP_PIVOT_NORM_Y - state.pivotNormY) * (clampedDt * 16f).coerceIn(0f, 1f)
+            val upwardPullBoost = ((-state.velY) / 1800f).coerceIn(0f, 0.08f)
+            val targetScaleX = (LIFTED_STRETCH_X - upwardPullBoost * 0.45f).coerceIn(0.84f, 0.96f)
+            val targetScaleY = (LIFTED_STRETCH_Y + upwardPullBoost).coerceIn(1.06f, 1.22f)
+            val lerpFactor = (clampedDt * 15f).coerceIn(0f, 1f)
             state.scaleX += (targetScaleX - state.scaleX) * lerpFactor
             state.scaleY += (targetScaleY - state.scaleY) * lerpFactor
 
-            val velocityTilt = (-state.velX * 0.015f).coerceIn(-22f, 22f)
-            val playfulSquirm = sin(state.fxClockSec * 15f) * 4.5f
-            val targetAngle = (velocityTilt + playfulSquirm).coerceIn(-26f, 26f)
-            val springForce = (targetAngle - state.rotationDeg) * 95f
+            val velocityTilt = (-state.velX * 0.018f).coerceIn(-25f, 25f)
+            val playfulSquirm = sin(state.fxClockSec * 15f) * 4.2f
+            val targetAngle = (velocityTilt + playfulSquirm).coerceIn(-28f, 28f)
+            val springForce = (targetAngle - state.rotationDeg) * 105f
             state.pendulumVelDeg = (state.pendulumVelDeg + springForce * clampedDt) * 0.84f
             state.rotationDeg = (state.rotationDeg + state.pendulumVelDeg * clampedDt).coerceIn(-28f, 28f)
             state.bounceOffsetNormY = sin(state.fxClockSec * 12f) * 0.014f
-            // Gradually damp remembered drag velocity if finger holds stationary
             state.velX *= 0.86f
             state.velY *= 0.86f
             return true
         }
 
-        // Recover squash-and-stretch and rotation cleanly back to neutral
-        val recover = (clampedDt * 12f).coerceIn(0f, 1f)
+        // 2. Smoothly restore feet pivot and squash/stretch recovery
+        val recover = (clampedDt * 11f).coerceIn(0f, 1f)
+        state.pivotNormY += (GROUND_PIVOT_NORM_Y - state.pivotNormY) * recover
         state.scaleX += (1f - state.scaleX) * recover
         state.scaleY += (1f - state.scaleY) * recover
-        state.rotationDeg += (0f - state.rotationDeg) * recover
+
+        // Handle Shake-to-Shuffle 360-degree celebratory spin
+        if (state.shakeSpinRemainingDeg > 0.5f) {
+            val spinStep = min(state.shakeSpinRemainingDeg, 960f * clampedDt)
+            state.shakeSpinRemainingDeg -= spinStep
+            state.rotationDeg = (state.rotationDeg + spinStep) % 360f
+            if (state.shakeSpinRemainingDeg <= 0.5f) {
+                state.shakeSpinRemainingDeg = 0f
+                state.rotationDeg = 0f
+            }
+        } else if (state.isPettingLoveMode) {
+            // Happy Love Mode joyful wiggle
+            state.pettingTimerSec -= clampedDt
+            state.rotationDeg = sin(state.fxClockSec * 24f) * 9.5f
+            state.scaleX = 1.04f + sin(state.fxClockSec * 16f) * 0.04f
+            state.scaleY = 0.97f - sin(state.fxClockSec * 16f) * 0.04f
+            if (state.pettingTimerSec <= 0f) {
+                state.isPettingLoveMode = false
+            }
+        } else {
+            state.rotationDeg += (0f - state.rotationDeg) * recover
+        }
         state.pendulumVelDeg *= 0.82f
 
+        val hasTiltPush = tiltGravityEnabled && (abs(tiltAccelX) > 1.6f || tiltAccelY < -2.4f)
         val needsGravityStep = state.posY < floorY - 0.5f ||
             abs(state.velY) > 12f ||
             abs(state.velX) > 12f ||
-            state.bounceCount > 0
+            state.bounceCount > 0 ||
+            hasTiltPush
 
-        if (needsGravityStep) {
-            state.fxClockSec += clampedDt
-            state.isAirborne = true
-            state.velY += GRAVITY_PX_PER_SEC_SQ * clampedDt
-            state.velX *= 0.994f
+        if (needsGravityStep && !state.isEdgePeeking) {
+            state.isAirborne = state.posY < floorY - 1f || abs(state.velY) > 18f
+            val gravityAccelX = if (tiltGravityEnabled) tiltAccelX * 195f else 0f
+            val gravityAccelY = GRAVITY_PX_PER_SEC_SQ + (if (tiltGravityEnabled) tiltAccelY * 145f else 0f)
+
+            state.velX = (state.velX + gravityAccelX * clampedDt) * 0.992f
+            state.velY += gravityAccelY.coerceIn(700f, 3600f) * clampedDt
 
             state.posX += state.velX * clampedDt
             state.posY += state.velY * clampedDt
+
+            // Spawn soft fading neon sparkle trail dots along airborne fling path
+            val speedMag = hypot(state.velX, state.velY)
+            if (state.isAirborne && speedMag > 380f) {
+                trailSpawnCooldownSec -= clampedDt
+                if (trailSpawnCooldownSec <= 0f) {
+                    trailSpawnCooldownSec = 0.045f
+                    if (state.flingTrail.size >= 5) {
+                        state.flingTrail.removeAt(0)
+                    }
+                    state.flingTrail.add(
+                        MascotTrailSparkle(
+                            x = state.posX + mascotWidthPx * 0.5f,
+                            y = state.posY + mascotHeightPx * 0.55f,
+                            ageSec = 0f,
+                            durationSec = 0.32f,
+                            color = if (state.flingTrail.size % 2 == 0) Color(0xFF00E5FF) else Color(0xFFE040FB)
+                        )
+                    )
+                }
+            }
+
+            // Tilt lean when sliding on floor
+            if (!state.isAirborne && tiltGravityEnabled && abs(state.velX) > 35f && state.shakeSpinRemainingDeg <= 0f) {
+                state.rotationDeg = (state.velX * 0.015f).coerceIn(-16f, 16f)
+            }
 
             // Left edge bounce
             if (state.posX <= minBoundX) {
@@ -1979,8 +3466,8 @@ class MascotGravityPhysicsEngine(
                 val hitSpeed = abs(state.velX)
                 if (hitSpeed > 45f) {
                     state.velX = hitSpeed * BOUNCE_RESTITUTION
-                    state.scaleX = 0.88f
-                    state.scaleY = 1.12f
+                    state.scaleX = 0.86f
+                    state.scaleY = 1.14f
                 } else {
                     state.velX = 0f
                 }
@@ -1992,8 +3479,8 @@ class MascotGravityPhysicsEngine(
                 val hitSpeed = abs(state.velX)
                 if (hitSpeed > 45f) {
                     state.velX = -hitSpeed * BOUNCE_RESTITUTION
-                    state.scaleX = 0.88f
-                    state.scaleY = 1.12f
+                    state.scaleX = 0.86f
+                    state.scaleY = 1.14f
                 } else {
                     state.velX = 0f
                 }
@@ -2012,17 +3499,17 @@ class MascotGravityPhysicsEngine(
                 }
             }
 
-            // Bottom floor multi-bounce collision (5 to 7 realistic bounces with squash-and-stretch)
+            // Bottom floor multi-bounce collision (5 to 7 bounces + juicy squash 1.22/0.80 + shockwave ring)
             if (state.posY >= floorY) {
                 state.posY = floorY
                 val rawImpactSpeed = abs(state.velY)
                 if (rawImpactSpeed > 55f) {
                     state.scaleX = FLOOR_LANDING_SQUASH_X
                     state.scaleY = FLOOR_LANDING_SQUASH_Y
+                    spawnBounceShockwave(rawImpactSpeed)
 
-                    // Ensure a drop from mid-air always yields a crisp 5 to 7 bounce arc
                     val effectiveImpact = if (state.bounceCount == 0 && state.liftedPeakHeightPx >= 28f) {
-                        max(rawImpactSpeed, 1040f)
+                        max(rawImpactSpeed, 1060f)
                     } else {
                         rawImpactSpeed
                     }
@@ -2041,7 +3528,7 @@ class MascotGravityPhysicsEngine(
                 } else {
                     state.bounceCount = 0
                     state.velY = 0f
-                    state.velX *= 0.65f
+                    state.velX *= 0.72f
                     state.liftedPeakHeightPx = 0f
                     state.isAirborne = false
                 }
@@ -2057,22 +3544,28 @@ class MascotGravityPhysicsEngine(
         state.bounceCount = 0
         state.isAirborne = false
 
+        val effectsStillActive = state.shockwaves.isNotEmpty() ||
+            state.flingTrail.isNotEmpty() ||
+            state.floatingGlyphs.isNotEmpty() ||
+            state.reactionBadgeAlpha > 0.01f ||
+            state.shakeSpinRemainingDeg > 0f ||
+            state.isPettingLoveMode
+
         val squashStillSettling = abs(state.scaleX - 1f) > 0.004f ||
             abs(state.scaleY - 1f) > 0.004f ||
             abs(state.rotationDeg) > 0.25f
 
         if (isMusicPlaying) {
-            state.fxClockSec += clampedDt
-            // Subtle lively beat-synced vertical bounce while dancing to music
+            state.idleSilenceSec = 0f
+            state.isSleeping = false
             val energy = beatEnergy.coerceIn(0.25f, 1.0f)
             val pulse = abs(sin(state.fxClockSec * 6.4f))
             state.bounceOffsetNormY = pulse * (0.024f + 0.020f * energy)
             return true
         }
 
-        // Completely calm & still idle on the bottom floor with zero bouncing
         state.bounceOffsetNormY = 0f
-        if (!squashStillSettling) {
+        if (!squashStillSettling && !effectsStillActive) {
             state.scaleX = 1f
             state.scaleY = 1f
             state.rotationDeg = 0f
@@ -2100,7 +3593,7 @@ fun ChromaKeyMascotVideoBox(
     shouldPlayVideo: Boolean,
     playbackSpeed: Float = 1.0f,
     useZOrderOnTop: Boolean = true,
-    onVideoViewReady: (ChromaKeyVideoView) -> Unit = {},
+    onVideoViewReady: (MascotChromaVideoSurface) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -2108,46 +3601,46 @@ fun ChromaKeyMascotVideoBox(
     val hasValidMp4 = remember(context, assetPath) {
         MascotAssetScanner.isAssetValidMp4(context, assetPath)
     }
-    var videoViewRef by remember { mutableStateOf<ChromaKeyVideoView?>(null) }
+    var videoSurfaceRef by remember { mutableStateOf<MascotChromaVideoSurface?>(null) }
 
     if (!hasValidMp4) {
         Box(modifier = modifier)
         return
     }
 
-    DisposableEffect(lifecycleOwner, videoViewRef) {
-        val view = videoViewRef
+    DisposableEffect(lifecycleOwner, videoSurfaceRef) {
+        val surface = videoSurfaceRef
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> view?.onHostResume()
-                Lifecycle.Event.ON_PAUSE -> view?.onHostPause()
-                Lifecycle.Event.ON_DESTROY -> view?.releaseResources()
+                Lifecycle.Event.ON_RESUME -> surface?.onHostResume()
+                Lifecycle.Event.ON_PAUSE -> surface?.onHostPause()
+                Lifecycle.Event.ON_DESTROY -> surface?.releaseResources()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            view?.releaseResources()
+            surface?.releaseResources()
         }
     }
 
     AndroidView(
         factory = { ctx ->
-            ChromaKeyVideoView(ctx, useZOrderOnTop = useZOrderOnTop).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                setVideoAssetPath(assetPath)
-                setDancingState(shouldPlay = shouldPlayVideo, playbackSpeed = playbackSpeed)
-                videoViewRef = this
-                onVideoViewReady(this)
-            }
+            val (view, surface) = createCompatibleMascotVideoView(ctx, useZOrderOnTop = useZOrderOnTop)
+            view.layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            surface.setVideoAssetPath(assetPath)
+            surface.setDancingState(shouldPlay = shouldPlayVideo, playbackSpeed = playbackSpeed)
+            videoSurfaceRef = surface
+            onVideoViewReady(surface)
+            view
         },
-        update = { view ->
-            view.setVideoAssetPath(assetPath)
-            view.setDancingState(shouldPlay = shouldPlayVideo, playbackSpeed = playbackSpeed)
+        update = {
+            videoSurfaceRef?.setVideoAssetPath(assetPath)
+            videoSurfaceRef?.setDancingState(shouldPlay = shouldPlayVideo, playbackSpeed = playbackSpeed)
         },
         modifier = modifier
     )
@@ -2231,16 +3724,19 @@ fun FluffyMascot3DStudioPortrait(
 }
 
 /**
- * Interactive OpenGL ES 2.0 Chroma-Key Video Mascot Overlay ("Muso Music Player" experience):
- * 1. Real-time green-screen MP4 rendering (`assets/mascots/Rabbit_dance.mp4`) with zero Canvas character drawing.
- * 2. Music-synced continuous dancing + glowing floating notes (`♪ ♫`), and completely calm still standing frame when paused.
- * 3. Lively picked-up reaction: velocity-driven pendulum sway, vertical stretch (scaleY=1.08, scaleX=0.95),
- *    1.3x playful kicking/wiggle playback speed, floating sparkles, and dynamic floor shadow.
- * 4. 60fps Choreographer multi-bounce gravity physics (gravity=2400 px/s², restitution=0.75, 5-7 floor bounces,
- *    squash-and-stretch 1.16/0.86 landing impact, and 4-edge wall bounces).
- * 5. 3.0-second drag-and-hold over any song/video row with glowing neon-green progress ring (0%->100%),
- *    haptic feedback, auto-play, edge auto-scrolling, and gravity drop.
- * 6. Native GestureDetector double-tap directly on the mascot container to pause/resume playback with a cute hop.
+ * Next-Gen OpenGL ES 2.0 Chroma-Key Video Mascot Overlay ("Muso Music Player" + Pure-Code Magic):
+ * 1. Real-time green-screen MP4 rendering (`assets/mascots/Rabbit_dance.mp4`) with zero Canvas character drawing
+ *    and UV edge border clipping that eliminates codec black vertical lines.
+ * 2. Pure-Code Magic Engine: feet-anchored organic breathing, spontaneous 5–8s quirks (curious tilt, tiny hop,
+ *    horizontal peek flip), 10s Sleepy Mode (cool-blue moonlight tint + rising Zzz), and Startled Wake-Up (! + jump + haptic).
+ * 3. Lifted / Finger-Lift Code Magic: top-head pivot (`height * 0.16f`), damped spring-pendulum (`±28°`),
+ *    elastic stretch (`scaleY = 1.12f, scaleX = 0.90f`), cyan-violet levitation aura, comic reactions (`😮` / `?!`),
+ *    air-shake micro-haptics, fling sparkle trail, and 5–7 floor bounces (`gravity = 2400 px/s²`, `restitution = 0.75`)
+ *    with juicy landing squash (`1.22 / 0.80`) and expanding glowing shockwave dust rings.
+ * 4. Real Accelerometer Tilt Gravity (`SensorManager` `TYPE_ACCELEROMETER`, orientation-aware, wall-bouncing,
+ *    paused cleanly on `ON_PAUSE` and disabled in Full-Screen Video Player).
+ * 5. Edge Peek Mode, Single-Tap Poke (`✨ ♥`), Double-Tap Play/Pause, Petting Love Mode (`💖 ✨`),
+ *    Shake-to-Shuffle 360° spin, 3.0s song/video auto-play drop, and Me-tab card drop targets.
  */
 @Composable
 fun RealisticCompanionOverlay(
@@ -2256,6 +3752,8 @@ fun RealisticCompanionOverlay(
     autoWalkEnabled: Boolean = true,
     animSpeedMultiplier: Float = 1.0f,
     beatEnergy: Float = 0.45f,
+    tiltGravityEnabled: Boolean = true,
+    shakeSpinTriggerNonce: Long = 0L,
     mascotStateSnapshot: MascotStateSnapshot = MascotStateSnapshot(
         state = if (isMusicPlaying) MascotCompanionState.PLAYING_GROOVE else MascotCompanionState.IDLE_BREATHING,
         isPlaybackActive = isMusicPlaying
@@ -2282,6 +3780,10 @@ fun RealisticCompanionOverlay(
     val density = LocalDensity.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    val isRobolectricTest = remember {
+        Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+    }
+
     val discoveredMp4s = remember(context) { MascotAssetScanner.scanValidMascotVideos(context) }
     val prefs = remember(context) {
         context.getSharedPreferences("hybrid_mascot_custom_prefs", Context.MODE_PRIVATE)
@@ -2293,6 +3795,7 @@ fun RealisticCompanionOverlay(
 
     val auraEffect = remember(auraEffectId) { MascotAuraEffect.fromId(auraEffectId) }
     var showMascotFeatureHub by remember { mutableStateOf(false) }
+    var isHostResumed by remember { mutableStateOf(true) }
 
     BackHandler(enabled = showMascotFeatureHub) {
         showMascotFeatureHub = false
@@ -2318,7 +3821,7 @@ fun RealisticCompanionOverlay(
             .coerceIn(minBoundX, maxBoundX)
 
         var overlayRootOffset by remember { mutableStateOf(Offset.Zero) }
-        var chromaVideoViewRef by remember { mutableStateOf<ChromaKeyVideoView?>(null) }
+        var chromaVideoViewRef by remember { mutableStateOf<MascotChromaVideoSurface?>(null) }
 
         val motion = remember {
             MascotLiveMotionState().apply {
@@ -2330,13 +3833,19 @@ fun RealisticCompanionOverlay(
         val physicsEngine = remember {
             MascotGravityPhysicsEngine(
                 state = motion,
-                onTransformUpdated = { sx, sy, rotDeg, bounceY ->
+                onTransformUpdated = { sx, sy, rotDeg, bounceY, pivotY, flipX, moonTint ->
                     chromaVideoViewRef?.setVisualTransform(
                         scaleX = sx,
                         scaleY = sy,
                         rotationDeg = rotDeg,
-                        bounceOffsetNormY = bounceY
+                        bounceOffsetNormY = bounceY,
+                        pivotNormY = pivotY,
+                        flipScaleX = flipX,
+                        moonlightTint = moonTint
                     )
+                },
+                onAirShakeHaptic = {
+                    triggerMicroTickHaptic(context)
                 }
             )
         }
@@ -2345,12 +3854,17 @@ fun RealisticCompanionOverlay(
         physicsEngine.maxBoundX = maxBoundX
         physicsEngine.topBoundY = topBoundY
         physicsEngine.floorY = floorY
+        physicsEngine.mascotWidthPx = mascotBoxWidthPx
+        physicsEngine.mascotHeightPx = mascotBoxHeightPx
         physicsEngine.isMusicPlaying = isMusicPlaying
         physicsEngine.beatEnergy = beatEnergy
+        physicsEngine.tiltGravityEnabled = tiltGravityEnabled
 
         // Clamp position cleanly on layout/bottom clearance changes
         LaunchedEffect(minBoundX, maxBoundX, topBoundY, floorY) {
-            motion.posX = motion.posX.coerceIn(minBoundX, maxBoundX)
+            if (!motion.isEdgePeeking) {
+                motion.posX = motion.posX.coerceIn(minBoundX, maxBoundX)
+            }
             if (!motion.isDragging && !motion.isAirborne) {
                 motion.posY = floorY
             } else {
@@ -2358,34 +3872,157 @@ fun RealisticCompanionOverlay(
             }
         }
 
-        // Start or stop beat-bounce loop when music state changes
+        // Start beat-bounce loop when music starts; wake immediately from Sleepy Mode
         LaunchedEffect(isMusicPlaying) {
             if (isMusicPlaying) {
+                physicsEngine.resetIdleTimerAndWake(startled = false)
                 physicsEngine.start()
             } else if (!motion.isDragging && !motion.isAirborne) {
                 motion.bounceOffsetNormY = 0f
-                motion.scaleX = 1f
-                motion.scaleY = 1f
-                motion.rotationDeg = 0f
-                chromaVideoViewRef?.setVisualTransform(1f, 1f, 0f, 0f)
+                motion.idleSilenceSec = 0f
+                motion.isSleeping = false
             }
         }
 
-        // Lifecycle cleanup for Choreographer physics and OpenGL video view
+        // Trigger excited 360-degree spin whenever Shake-to-Shuffle fires
+        LaunchedEffect(shakeSpinTriggerNonce) {
+            if (shakeSpinTriggerNonce > 0L) {
+                triggerShortHapticPulse(context, haptic)
+                physicsEngine.triggerShakeShuffleSpin()
+            }
+        }
+
+        // =========================================================================
+        // PURE-CODE MAGIC PROCEDURAL IDLE & SLEEP ENGINE (60fps when Music is OFF)
+        // Automatically pauses when app is backgrounded or when Choreographer runs.
+        // =========================================================================
+        LaunchedEffect(isHostResumed, isMusicPlaying, isRobolectricTest) {
+            if (isRobolectricTest || !isHostResumed || isMusicPlaying) return@LaunchedEffect
+            var prevNanos = System.nanoTime()
+            while (isHostResumed && !isMusicPlaying) {
+                delay(16L)
+                val nowNanos = System.nanoTime()
+                val dt = ((nowNanos - prevNanos) / 1_000_000_000f).coerceIn(0.008f, 0.045f)
+                prevNanos = nowNanos
+                if (!physicsEngine.isChoreographerActive() && !motion.isDragging && !motion.isAirborne) {
+                    physicsEngine.stepCalmIdleProcedural(dt)
+                }
+            }
+        }
+
+        // =========================================================================
+        // REAL ACCELEROMETER TILT GRAVITY (Active in Audio, Video List, Search, Me;
+        // OFF in Full-Screen Video Player and automatically released on ON_PAUSE)
+        // =========================================================================
+        DisposableEffect(context, tiltGravityEnabled, isHostResumed, isRobolectricTest) {
+            if (!tiltGravityEnabled || !isHostResumed || isRobolectricTest) {
+                physicsEngine.tiltAccelX = 0f
+                physicsEngine.tiltAccelY = 0f
+                return@DisposableEffect onDispose {}
+            }
+            val sensorManager = try {
+                context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            } catch (_: Throwable) {
+                null
+            }
+            val accelSensor = try {
+                sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            } catch (_: Throwable) {
+                null
+            }
+            if (sensorManager == null || accelSensor == null) {
+                return@DisposableEffect onDispose {}
+            }
+
+            var filteredGx = 0f
+            var filteredGy = 0f
+            val listener = object : SensorEventListener {
+                override fun onSensorChanged(event: SensorEvent?) {
+                    if (event?.sensor?.type != Sensor.TYPE_ACCELEROMETER) return
+                    val rawX = event.values[0]
+                    val rawY = event.values[1]
+                    val rotation = try {
+                        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                        @Suppress("DEPRECATION")
+                        wm?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+                    } catch (_: Throwable) {
+                        Surface.ROTATION_0
+                    }
+                    // Map physical gravity vector into current screen X/Y coordinates
+                    val screenGx: Float
+                    val screenGy: Float
+                    when (rotation) {
+                        Surface.ROTATION_90 -> {
+                            screenGx = rawY
+                            screenGy = rawX
+                        }
+                        Surface.ROTATION_180 -> {
+                            screenGx = rawX
+                            screenGy = -rawY
+                        }
+                        Surface.ROTATION_270 -> {
+                            screenGx = -rawY
+                            screenGy = -rawX
+                        }
+                        else -> {
+                            screenGx = -rawX
+                            screenGy = rawY - 9.81f
+                        }
+                    }
+                    // Low-pass smooth to prevent sensor jitter
+                    val alpha = 0.80f
+                    filteredGx = alpha * filteredGx + (1f - alpha) * screenGx
+                    filteredGy = alpha * filteredGy + (1f - alpha) * screenGy
+
+                    val deadZone = 1.45f
+                    val activeX = if (abs(filteredGx) > deadZone) filteredGx else 0f
+                    val activeY = if (abs(filteredGy) > 2.2f) filteredGy else 0f
+                    physicsEngine.tiltAccelX = activeX.coerceIn(-9.5f, 9.5f)
+                    physicsEngine.tiltAccelY = activeY.coerceIn(-6.5f, 6.5f)
+
+                    if (!motion.isDragging && !motion.isEdgePeeking && abs(activeX) > 2.2f) {
+                        physicsEngine.resetIdleTimerAndWake(startled = false)
+                        physicsEngine.start()
+                    }
+                }
+
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+            }
+
+            try {
+                sensorManager.registerListener(listener, accelSensor, SensorManager.SENSOR_DELAY_GAME)
+            } catch (t: Throwable) {
+                Log.w(TAG_MASCOT_GL, "Accelerometer register skipped: ${t.message}")
+            }
+
+            onDispose {
+                physicsEngine.tiltAccelX = 0f
+                physicsEngine.tiltAccelY = 0f
+                try {
+                    sensorManager.unregisterListener(listener)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        // Lifecycle cleanup for Choreographer physics, sensors, and OpenGL video view
         DisposableEffect(lifecycleOwner) {
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_RESUME -> {
+                        isHostResumed = true
                         chromaVideoViewRef?.onHostResume()
                         if (isMusicPlaying || motion.isAirborne || motion.isDragging) {
                             physicsEngine.start()
                         }
                     }
                     Lifecycle.Event.ON_PAUSE -> {
+                        isHostResumed = false
                         physicsEngine.stop()
                         chromaVideoViewRef?.onHostPause()
                     }
                     Lifecycle.Event.ON_DESTROY -> {
+                        isHostResumed = false
                         physicsEngine.stop()
                         chromaVideoViewRef?.releaseResources()
                     }
@@ -2394,23 +4031,26 @@ fun RealisticCompanionOverlay(
             }
             lifecycleOwner.lifecycle.addObserver(observer)
             onDispose {
+                isHostResumed = false
                 lifecycleOwner.lifecycle.removeObserver(observer)
                 physicsEngine.stop()
                 MascotSongDropTargetRegistry.setDraggingActive(false)
             }
         }
 
-        // Sync dragging flag with Song Drop Target Registry
+        // Sync dragging flag with Song & Me-Tab Action Drop Target Registry
         LaunchedEffect(motion.isDragging) {
             MascotSongDropTargetRegistry.setDraggingActive(motion.isDragging)
         }
 
         // =========================================================================
-        // 3.0-SECOND (3000ms) DRAG & HOLD OVER ANY SONG/VIDEO ROW TO AUTO-PLAY
+        // 3.0-SECOND DRAG & HOLD OVER ANY SONG/VIDEO ROW TO AUTO-PLAY
+        // + 1.8-SECOND DRAG & HOLD OVER ANY ME-TAB FOLDER/SETTINGS CARD TO OPEN
         // + GENTLE EDGE AUTO-SCROLLING + NEON-GREEN CIRCULAR PROGRESS RING
         // =========================================================================
-        var hoveredSongElapsedMs by remember { mutableLongStateOf(0L) }
-        val songHoldProgress = (hoveredSongElapsedMs / MascotSongDropTargetRegistry.HOLD_TO_PLAY_DURATION_MS.toFloat())
+        var hoveredElapsedMs by remember { mutableLongStateOf(0L) }
+        var activeHoldThresholdMs by remember { mutableLongStateOf(MascotSongDropTargetRegistry.HOLD_TO_PLAY_DURATION_MS) }
+        val holdProgress = (hoveredElapsedMs / activeHoldThresholdMs.toFloat().coerceAtLeast(1f))
             .coerceIn(0f, 1f)
 
         val currentOnDoubleTap by rememberUpdatedState(onDoubleTapPauseMusic)
@@ -2420,52 +4060,61 @@ fun RealisticCompanionOverlay(
 
         LaunchedEffect(motion.isDragging) {
             if (!motion.isDragging) {
-                hoveredSongElapsedMs = 0L
+                hoveredElapsedMs = 0L
                 MascotSongDropTargetRegistry.hoveredTrackId = null
                 MascotSongDropTargetRegistry.hoveredTrackTitle = ""
+                MascotSongDropTargetRegistry.hoveredActionId = null
+                MascotSongDropTargetRegistry.hoveredActionTitle = ""
                 MascotSongDropTargetRegistry.holdProgress = 0f
                 return@LaunchedEffect
             }
 
-            var lastCandidateId: String? = null
+            var lastCandidateKey: String? = null
             val pollStepMs = 25L
             while (motion.isDragging) {
                 delay(pollStepMs)
                 val centerRootX = overlayRootOffset.x + motion.posX + mascotBoxWidthPx * 0.5f
                 val centerRootY = overlayRootOffset.y + motion.posY + mascotBoxHeightPx * 0.52f
 
-                // Auto-scroll song/video list gently when dragged near top or bottom edges
+                // Auto-scroll song/video/Me list gently when dragged near top or bottom edges
                 if (centerRootY < screenHeightPx * 0.22f) {
                     MascotSongDropTargetRegistry.requestAutoScroll(-16f)
                 } else if (centerRootY > screenHeightPx * 0.76f) {
                     MascotSongDropTargetRegistry.requestAutoScroll(16f)
                 }
 
-                val hitTrack = MascotSongDropTargetRegistry.findSongAt(centerRootX, centerRootY)
                 val isHeldStationary = abs(motion.velX) < 420f && abs(motion.velY) < 420f
+                val hitTrack = MascotSongDropTargetRegistry.findSongAt(centerRootX, centerRootY)
+                val hitAction = if (hitTrack == null) {
+                    MascotSongDropTargetRegistry.findActionAt(centerRootX, centerRootY)
+                } else {
+                    null
+                }
 
                 if (hitTrack != null && isHeldStationary) {
-                    if (hitTrack.id == lastCandidateId) {
-                        hoveredSongElapsedMs += pollStepMs
+                    activeHoldThresholdMs = MascotSongDropTargetRegistry.HOLD_TO_PLAY_DURATION_MS
+                    val key = "song:${hitTrack.id}"
+                    if (key == lastCandidateKey) {
+                        hoveredElapsedMs += pollStepMs
                     } else {
-                        lastCandidateId = hitTrack.id
-                        hoveredSongElapsedMs = pollStepMs
+                        lastCandidateKey = key
+                        hoveredElapsedMs = pollStepMs
                     }
-                    val progress = (hoveredSongElapsedMs / MascotSongDropTargetRegistry.HOLD_TO_PLAY_DURATION_MS.toFloat())
-                        .coerceIn(0f, 1f)
+                    val progress = (hoveredElapsedMs / activeHoldThresholdMs.toFloat()).coerceIn(0f, 1f)
                     MascotSongDropTargetRegistry.hoveredTrackId = hitTrack.id
                     MascotSongDropTargetRegistry.hoveredTrackTitle = hitTrack.cleanTitle
+                    MascotSongDropTargetRegistry.hoveredActionId = null
+                    MascotSongDropTargetRegistry.hoveredActionTitle = ""
                     MascotSongDropTargetRegistry.holdProgress = progress
 
-                    if (hoveredSongElapsedMs >= MascotSongDropTargetRegistry.HOLD_TO_PLAY_DURATION_MS) {
+                    if (hoveredElapsedMs >= activeHoldThresholdMs) {
                         triggerShortHapticPulse(context, haptic)
                         val playedViaRegistry = MascotSongDropTargetRegistry.triggerPlaySong(hitTrack)
                         if (!playedViaRegistry) {
                             currentOnPlayHover(hitTrack)
                         }
-                        // Start the mascot dance video immediately and drop with gravity bounce
                         chromaVideoViewRef?.setDancingState(shouldPlay = true, playbackSpeed = 1.0f)
-                        hoveredSongElapsedMs = 0L
+                        hoveredElapsedMs = 0L
                         MascotSongDropTargetRegistry.hoveredTrackId = null
                         MascotSongDropTargetRegistry.hoveredTrackTitle = ""
                         MascotSongDropTargetRegistry.holdProgress = 0f
@@ -2473,23 +4122,51 @@ fun RealisticCompanionOverlay(
                         physicsEngine.onDragReleased()
                         break
                     }
-                } else {
-                    lastCandidateId = null
-                    hoveredSongElapsedMs = 0L
+                } else if (hitAction != null && isHeldStationary) {
+                    activeHoldThresholdMs = MascotSongDropTargetRegistry.HOLD_TO_OPEN_ACTION_MS
+                    val key = "action:${hitAction.id}"
+                    if (key == lastCandidateKey) {
+                        hoveredElapsedMs += pollStepMs
+                    } else {
+                        lastCandidateKey = key
+                        hoveredElapsedMs = pollStepMs
+                    }
+                    val progress = (hoveredElapsedMs / activeHoldThresholdMs.toFloat()).coerceIn(0f, 1f)
+                    MascotSongDropTargetRegistry.hoveredActionId = hitAction.id
+                    MascotSongDropTargetRegistry.hoveredActionTitle = hitAction.title
                     MascotSongDropTargetRegistry.hoveredTrackId = null
                     MascotSongDropTargetRegistry.hoveredTrackTitle = ""
+                    MascotSongDropTargetRegistry.holdProgress = progress
+
+                    if (hoveredElapsedMs >= activeHoldThresholdMs) {
+                        triggerShortHapticPulse(context, haptic)
+                        try {
+                            hitAction.onActivate()
+                        } catch (_: Throwable) {
+                        }
+                        hoveredElapsedMs = 0L
+                        MascotSongDropTargetRegistry.hoveredActionId = null
+                        MascotSongDropTargetRegistry.hoveredActionTitle = ""
+                        MascotSongDropTargetRegistry.holdProgress = 0f
+                        physicsEngine.showReactionBadge("✨", holdSec = 0.85f)
+                        physicsEngine.onDragReleased()
+                        break
+                    }
+                } else {
+                    lastCandidateKey = null
+                    hoveredElapsedMs = 0L
+                    MascotSongDropTargetRegistry.hoveredTrackId = null
+                    MascotSongDropTargetRegistry.hoveredTrackTitle = ""
+                    MascotSongDropTargetRegistry.hoveredActionId = null
+                    MascotSongDropTargetRegistry.hoveredActionTitle = ""
                     MascotSongDropTargetRegistry.holdProgress = 0f
                 }
             }
         }
 
-        // Video plays continuously when music/video is playing, or at 1.3x playful wiggle speed when lifted!
-        val shouldPlayMascotVideo = isMusicPlaying || motion.isDragging
-        val targetVideoSpeed = when {
-            motion.isDragging -> 1.3f
-            isMusicPlaying -> animSpeedMultiplier.coerceIn(0.8f, 1.5f)
-            else -> 1.0f
-        }
+        // Video loops seamlessly while audio/bg-video-audio plays; paused cleanly on frame 0 when silent
+        val shouldPlayMascotVideo = isMusicPlaying
+        val targetVideoSpeed = if (isMusicPlaying) animSpeedMultiplier.coerceIn(0.8f, 1.5f) else 1.0f
 
         Box(
             modifier = Modifier
@@ -2501,14 +4178,51 @@ fun RealisticCompanionOverlay(
                 }
         ) {
             // =========================================================================
-            // 1. DYNAMIC FLOOR SHADOW (shrinks & fades when lifted high, sharpens on land)
+            // 0. SCREEN-SPACE BOUNCE SHOCKWAVE RINGS + FLING SPARKLE TRAIL
+            // =========================================================================
+            if (motion.shockwaves.isNotEmpty() || motion.flingTrail.isNotEmpty()) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    // Expanding glowing shockwave / dust ring under feet on every floor bounce
+                    for (ring in motion.shockwaves) {
+                        val p = (ring.ageSec / ring.durationSec).coerceIn(0f, 1f)
+                        val alpha = (1f - p) * 0.78f
+                        val rx = (22f + p * 68f).dp.toPx() * 0.45f
+                        val ry = (7f + p * 16f).dp.toPx() * 0.45f
+                        drawOval(
+                            color = ring.color.copy(alpha = alpha),
+                            topLeft = Offset(ring.centerX - rx, ring.centerY - ry),
+                            size = Size(rx * 2f, ry * 2f),
+                            style = Stroke(width = (3.2f * (1f - p * 0.65f)).dp.toPx())
+                        )
+                    }
+                    // Soft fading neon sparkle trail dots along airborne fling trajectory
+                    for (dot in motion.flingTrail) {
+                        val p = (dot.ageSec / dot.durationSec).coerceIn(0f, 1f)
+                        val alpha = (1f - p) * 0.72f
+                        val rad = (7.5f * (1f - p * 0.55f)).dp.toPx()
+                        drawCircle(
+                            color = dot.color.copy(alpha = alpha * 0.35f),
+                            radius = rad * 1.9f,
+                            center = Offset(dot.x, dot.y)
+                        )
+                        drawCircle(
+                            color = dot.color.copy(alpha = alpha),
+                            radius = rad,
+                            center = Offset(dot.x, dot.y)
+                        )
+                    }
+                }
+            }
+
+            // =========================================================================
+            // 1. DYNAMIC FLOOR SHADOW (shrinks & fades proportionally with lift height)
             // =========================================================================
             val heightAboveFloor = max(0f, floorY - motion.posY)
             val maxShadowHeight = max(120f, floorY - topBoundY)
             val heightRatio = (heightAboveFloor / maxShadowHeight).coerceIn(0f, 1f)
-            val shadowScale = (1f - heightRatio * 0.62f).coerceIn(0.32f, 1f)
-            val shadowAlpha = (0.44f * (1f - heightRatio * 0.80f)).coerceIn(0.06f, 0.44f)
-            val shadowWidthDp = mascotBoxWidthDp * 0.72f
+            val shadowScale = (1f - heightRatio * 0.64f).coerceIn(0.28f, 1f)
+            val shadowAlpha = (0.46f * (1f - heightRatio * 0.82f)).coerceIn(0.05f, 0.46f)
+            val shadowWidthDp = mascotBoxWidthDp * 0.74f
             val shadowHeightDp = 16.dp
             val shadowX = motion.posX + (mascotBoxWidthPx - with(density) { shadowWidthDp.toPx() }) * 0.5f
             val shadowY = floorY + mascotBoxHeightPx - with(density) { 12.dp.toPx() }
@@ -2538,12 +4252,23 @@ fun RealisticCompanionOverlay(
             }
 
             // =========================================================================
-            // 2. FLOATING EFFECTS CANVAS (Music Notes ♪ ♫ + Lifted Sparkles + 3s Neon-Green Ring)
-            //    ZERO animal/character drawing — strictly external HUD & particle effects!
+            // 2. FLOATING EFFECTS CANVAS:
+            //    - Levitation Cyan-Violet Aura when lifted
+            //    - Moonlight Glow Aura during Sleepy Mode
+            //    - Soft Cyan Beat Glow Pulse + Musical Notes (♪ ♫) while Music Plays
+            //    - Glowing Neon-Green Circular Progress Ring (0% -> 100%) on Drag & Hold
+            //    - Comic Sweat Drops & Startled Sparks when lifted/shaken
+            //    ZERO animal/character drawing — strictly external HUD & particle VFX!
             // =========================================================================
-            val fxPaddingDp = 24.dp
+            val fxPaddingDp = 28.dp
             val fxPaddingPx = with(density) { fxPaddingDp.toPx() }
-            if (isMusicPlaying || motion.isDragging || songHoldProgress > 0.01f) {
+            val showEffectsCanvas = isMusicPlaying ||
+                motion.isDragging ||
+                motion.isSleeping ||
+                motion.isPettingLoveMode ||
+                holdProgress > 0.01f
+
+            if (showEffectsCanvas) {
                 Canvas(
                     modifier = Modifier
                         .offset {
@@ -2560,11 +4285,77 @@ fun RealisticCompanionOverlay(
                     val w = size.width
                     val h = size.height
                     val t = motion.fxClockSec
+                    val center = Offset(w * 0.5f, h * 0.52f)
 
-                    // A. Glowing neon-green circular progress ring (0% -> 100%) during 3.0s hold over a song row
-                    if (motion.isDragging && songHoldProgress > 0.01f) {
+                    // A0. Soft glowing cyan-violet levitation aura behind mascot while lifted
+                    if (motion.isDragging) {
+                        val pulse = 0.88f + sin(t * 9f) * 0.12f
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF00E5FF).copy(alpha = 0.28f * pulse),
+                                    Color(0xFFB388FF).copy(alpha = 0.18f * pulse),
+                                    Color.Transparent
+                                ),
+                                center = center,
+                                radius = min(w, h) * 0.46f
+                            ),
+                            radius = min(w, h) * 0.46f,
+                            center = center
+                        )
+                    } else if (motion.isSleeping) {
+                        // Cool-blue moonlight halo during Sleepy Mode
+                        val moonPulse = 0.85f + sin(t * 1.6f) * 0.15f
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF64B5F6).copy(alpha = 0.24f * moonPulse),
+                                    Color(0xFF1E88E5).copy(alpha = 0.10f * moonPulse),
+                                    Color.Transparent
+                                ),
+                                center = center,
+                                radius = min(w, h) * 0.44f
+                            ),
+                            radius = min(w, h) * 0.44f,
+                            center = center
+                        )
+                    } else if (motion.isPettingLoveMode) {
+                        // Warm neon pink happy love glow while being petted
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFFFF4081).copy(alpha = 0.26f),
+                                    Color(0xFFFF80AB).copy(alpha = 0.12f),
+                                    Color.Transparent
+                                ),
+                                center = center,
+                                radius = min(w, h) * 0.44f
+                            ),
+                            radius = min(w, h) * 0.44f,
+                            center = center
+                        )
+                    } else if (isMusicPlaying) {
+                        // Subtle cyan beat-energy glow pulse while dancing to music
+                        val beatPulse = (0.18f + beatEnergy.coerceIn(0.2f, 1.0f) * 0.16f)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF00E5FF).copy(alpha = beatPulse),
+                                    auraEffect.secondaryColor.copy(alpha = beatPulse * 0.45f),
+                                    Color.Transparent
+                                ),
+                                center = center,
+                                radius = min(w, h) * 0.45f
+                            ),
+                            radius = min(w, h) * 0.45f,
+                            center = center
+                        )
+                    }
+
+                    // A. Glowing neon-green circular progress ring (0% -> 100%) during drag & hold
+                    if (motion.isDragging && holdProgress > 0.01f) {
                         val ringStroke = 5.5.dp.toPx()
-                        val ringDiameter = min(w, h) * 0.94f
+                        val ringDiameter = min(w, h) * 0.90f
                         val ringTopLeft = Offset((w - ringDiameter) * 0.5f, (h - ringDiameter) * 0.50f)
                         drawArc(
                             color = Color(0xFF00FF88).copy(alpha = 0.22f),
@@ -2585,7 +4376,7 @@ fun RealisticCompanionOverlay(
                                 )
                             ),
                             startAngle = -90f,
-                            sweepAngle = 360f * songHoldProgress,
+                            sweepAngle = 360f * holdProgress,
                             useCenter = false,
                             topLeft = ringTopLeft,
                             size = Size(ringDiameter, ringDiameter),
@@ -2593,7 +4384,7 @@ fun RealisticCompanionOverlay(
                         )
                     }
 
-                    // B. Floating glowing musical notes (♪ ♫) rising near the headphones while music plays
+                    // B. Floating glowing musical notes (♪ ♫) rising near headphones while music plays
                     if (isMusicPlaying) {
                         for (i in 0..3) {
                             val phase = ((t * 0.62f + i * 0.25f) % 1f)
@@ -2617,7 +4408,7 @@ fun RealisticCompanionOverlay(
                         }
                     }
 
-                    // C. Cute tiny floating reaction sparkles & sweat drops when picked up in the air
+                    // C. Animated sweat-drops & startled sparks when picked up in the air
                     if (motion.isDragging) {
                         for (i in 0..4) {
                             val phase = ((t * 1.25f + i * 0.20f) % 1f)
@@ -2646,7 +4437,8 @@ fun RealisticCompanionOverlay(
 
             // =========================================================================
             // 3. REAL-TIME OPENGL ES 2.0 CHROMA-KEY MP4 MASCOT CONTAINER
-            //    Attached with native GestureDetector (onDoubleTap) + raw-screen drag & fling
+            //    GestureDetector (Single Tap Poke / Wake-Up / Double-Tap Play-Pause) +
+            //    Petting Rub Detector + Raw-Screen Drag, Edge Peek & Gravity Fling
             // =========================================================================
             Box(
                 modifier = Modifier
@@ -2676,16 +4468,21 @@ fun RealisticCompanionOverlay(
                         }
 
                         if (MascotAssetScanner.isAssetValidMp4(ctx, activeAssetPath)) {
-                            val glView = ChromaKeyVideoView(ctx, useZOrderOnTop = true).apply {
-                                layoutParams = FrameLayout.LayoutParams(
-                                    FrameLayout.LayoutParams.MATCH_PARENT,
-                                    FrameLayout.LayoutParams.MATCH_PARENT
-                                )
-                                setVideoAssetPath(activeAssetPath)
-                                setDancingState(shouldPlay = shouldPlayMascotVideo, playbackSpeed = targetVideoSpeed)
-                            }
-                            container.addView(glView)
-                            chromaVideoViewRef = glView
+                            val (videoView, videoSurface) = createCompatibleMascotVideoView(
+                                ctx,
+                                useZOrderOnTop = true
+                            )
+                            videoView.layoutParams = FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT
+                            )
+                            videoSurface.setVideoAssetPath(activeAssetPath)
+                            videoSurface.setDancingState(
+                                shouldPlay = shouldPlayMascotVideo,
+                                playbackSpeed = targetVideoSpeed
+                            )
+                            container.addView(videoView)
+                            chromaVideoViewRef = videoSurface
                         } else {
                             chromaVideoViewRef = null
                         }
@@ -2697,7 +4494,16 @@ fun RealisticCompanionOverlay(
 
                                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                                     currentOnMascotEvent(MascotPlaybackEvent.UserInteractionWake)
-                                    physicsEngine.triggerCuteHop(upwardSpeedPx = 880f)
+                                    if (motion.isSleeping) {
+                                        triggerShortHapticPulse(ctx, haptic)
+                                        physicsEngine.resetIdleTimerAndWake(startled = true)
+                                    } else if (motion.isEdgePeeking) {
+                                        triggerMicroTickHaptic(ctx)
+                                        physicsEngine.jumpOutFromEdgePeek()
+                                    } else {
+                                        triggerMicroTickHaptic(ctx)
+                                        physicsEngine.triggerCuteHop(upwardSpeedPx = 880f, spawnPokeBurst = true)
+                                    }
                                     return true
                                 }
 
@@ -2705,7 +4511,7 @@ fun RealisticCompanionOverlay(
                                     triggerShortHapticPulse(ctx, haptic)
                                     val wasPlaying = currentIsMusicPlaying
                                     currentOnDoubleTap()
-                                    physicsEngine.triggerCuteHop(upwardSpeedPx = 760f)
+                                    physicsEngine.triggerCuteHop(upwardSpeedPx = 780f, spawnPokeBurst = false)
                                     Toast.makeText(
                                         ctx,
                                         if (wasPlaying) "Music paused" else "Music resumed",
@@ -2725,11 +4531,15 @@ fun RealisticCompanionOverlay(
 
                         var downRawX = 0f
                         var downRawY = 0f
+                        var lastRawX = 0f
                         var startPosX = 0f
                         var startPosY = 0f
                         var movedBeyondSlop = false
+                        var rubDirectionSign = 0
+                        var rubReversalCount = 0
+                        var lastRubHapticMs = 0L
                         var velocityTracker: VelocityTracker? = null
-                        val touchSlopPx = 14f
+                        val touchSlopPx = 18f
 
                         container.setOnTouchListener { _: View, event: MotionEvent ->
                             gestureDetector.onTouchEvent(event)
@@ -2738,9 +4548,12 @@ fun RealisticCompanionOverlay(
                                 MotionEvent.ACTION_DOWN -> {
                                     downRawX = event.rawX
                                     downRawY = event.rawY
+                                    lastRawX = event.rawX
                                     startPosX = motion.posX
                                     startPosY = motion.posY
                                     movedBeyondSlop = false
+                                    rubDirectionSign = 0
+                                    rubReversalCount = 0
                                     velocityTracker?.recycle()
                                     velocityTracker = VelocityTracker.obtain()
                                     velocityTracker?.addMovement(event)
@@ -2750,7 +4563,30 @@ fun RealisticCompanionOverlay(
                                     velocityTracker?.addMovement(event)
                                     val dx = event.rawX - downRawX
                                     val dy = event.rawY - downRawY
-                                    if (!movedBeyondSlop && hypot(dx, dy) > touchSlopPx) {
+                                    val stepX = event.rawX - lastRawX
+                                    lastRawX = event.rawX
+
+                                    // Detect gentle back-and-forth petting rub inside mascot bounds without dragging away
+                                    val distFromDown = hypot(dx, dy)
+                                    if (!movedBeyondSlop && abs(dy) < 42f && distFromDown < 68f && abs(stepX) > 4.5f) {
+                                        val sign = if (stepX > 0f) 1 else -1
+                                        if (rubDirectionSign != 0 && sign != rubDirectionSign) {
+                                            rubReversalCount++
+                                            if (rubReversalCount >= 3) {
+                                                val nowMs = SystemClock.uptimeMillis()
+                                                if (nowMs - lastRubHapticMs > 280L) {
+                                                    lastRubHapticMs = nowMs
+                                                    triggerMicroTickHaptic(ctx)
+                                                    physicsEngine.triggerPettingLoveMode()
+                                                }
+                                            }
+                                        }
+                                        rubDirectionSign = sign
+                                    }
+
+                                    // Enter full finger-lift drag once moved beyond drag threshold (and not purely petting)
+                                    val dragThreshold = if (rubReversalCount >= 2) 72f else touchSlopPx
+                                    if (!movedBeyondSlop && distFromDown > dragThreshold) {
                                         movedBeyondSlop = true
                                         currentOnMascotEvent(MascotPlaybackEvent.UserInteractionWake)
                                         physicsEngine.onDragStarted()
@@ -2780,6 +4616,8 @@ fun RealisticCompanionOverlay(
                                     velocityTracker?.recycle()
                                     velocityTracker = null
                                     movedBeyondSlop = false
+                                    rubReversalCount = 0
+                                    rubDirectionSign = 0
                                     true
                                 }
                                 else -> true
@@ -2797,6 +4635,45 @@ fun RealisticCompanionOverlay(
                     },
                     modifier = Modifier.fillMaxSize()
                 )
+
+                // Popping Comic Reaction Badge (!, 😮, ?!, 💖, 👀, ⚡) above mascot head
+                if (motion.reactionBadgeAlpha > 0.02f && motion.reactionBadgeText.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .offset(y = (-14).dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xE60D1628).copy(alpha = motion.reactionBadgeAlpha))
+                            .border(
+                                width = 1.2.dp,
+                                color = Color(0xFF00E5FF).copy(alpha = motion.reactionBadgeAlpha),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = motion.reactionBadgeText,
+                            color = Color.White.copy(alpha = motion.reactionBadgeAlpha),
+                            fontWeight = FontWeight.Black,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+
+                // Floating Comic Glyphs (Sleep Z/z, Poke ✨/♥, Petting 💖, Wake-up !, Shake ⚡)
+                for (glyph in motion.floatingGlyphs) {
+                    val p = (glyph.ageSec / glyph.durationSec).coerceIn(0f, 1f)
+                    val gAlpha = sin(p * PI.toFloat()).coerceIn(0f, 1f)
+                    val gx = ((glyph.offsetXFrac - 0.5f) * mascotBoxWidthDp.value + glyph.driftX * p).dp
+                    val gy = ((glyph.startYFrac - 0.5f - p * glyph.riseSpeed) * mascotBoxHeightDp.value).dp
+                    Text(
+                        text = glyph.glyph,
+                        color = glyph.color.copy(alpha = gAlpha),
+                        fontWeight = FontWeight.Black,
+                        fontSize = (14f * glyph.scale).sp,
+                        modifier = Modifier.offset(x = gx, y = gy)
+                    )
+                }
 
                 if (!hasValidActiveMp4) {
                     Box(
@@ -2869,7 +4746,7 @@ fun RealisticCompanionOverlay(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Double-tap Play/Pause • Drag & hold 3s on song to auto-play",
+                                text = "Double-tap Play/Pause • Rub to Pet • Drag & hold 3s on song",
                                 color = Color(0xFF00E676),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
@@ -2937,7 +4814,7 @@ fun RealisticCompanionOverlay(
                         MascotDockChip("Next", Color(0xFF00E5FF)) { onNextTrack() }
                         MascotDockChip("Shuffle", Color(0xFFFFD54F)) { onShufflePlay() }
                         MascotDockChip("Bounce", Color(0xFFE040FB)) {
-                            physicsEngine.triggerCuteHop(upwardSpeedPx = 1350f)
+                            physicsEngine.triggerCuteHop(upwardSpeedPx = 1350f, spawnPokeBurst = true)
                         }
                         listOf(116 to "S", 142 to "M", 168 to "L", 192 to "XL").forEach { (sz, lbl) ->
                             val isSelected = mascotSizeDp.value.roundToInt() == sz
@@ -2957,6 +4834,26 @@ fun RealisticCompanionOverlay(
                 }
             }
         }
+    }
+}
+
+private fun triggerMicroTickHaptic(context: Context) {
+    try {
+        val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        if (vibrator != null && vibrator.hasVibrator()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(18L, 110))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(18L)
+            }
+        }
+    } catch (_: Throwable) {
     }
 }
 

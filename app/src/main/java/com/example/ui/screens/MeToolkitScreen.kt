@@ -54,6 +54,7 @@ import com.example.helpers.FluffyMascot3DStudioPortrait
 import com.example.helpers.MultiLanguageHelper
 import com.example.helpers.Music3DThemeEngine
 import com.example.helpers.PermanentDeleteHelper
+import com.example.helpers.mascotActionDropTarget
 import com.example.ui.components.LiquidGlassBox
 import com.example.ui.components.LiquidGlassIconOrb
 import com.example.ui.i18n.WorldLanguageEngine
@@ -2562,6 +2563,11 @@ private fun CompactGridBoxItem(
     LiquidGlassBox(
         modifier = modifier
             .height(74.dp)
+            .mascotActionDropTarget(
+                actionId = "me_grid_$testTag",
+                title = title,
+                onActivate = onClick
+            )
             .testTag(testTag),
         cornerRadius = 18.dp,
         tintColor = accentColor,
@@ -2623,7 +2629,13 @@ private fun CompactGridBoxWithToggle(
     onClick: () -> Unit
 ) {
     LiquidGlassBox(
-        modifier = modifier.height(74.dp),
+        modifier = modifier
+            .height(74.dp)
+            .mascotActionDropTarget(
+                actionId = "me_toggle_${title.lowercase()}",
+                title = title,
+                onActivate = onClick
+            ),
         cornerRadius = 18.dp,
         tintColor = accentColor,
         glassAlpha = if (checked) 0.28f else 0.18f,
@@ -2694,6 +2706,11 @@ private fun StackedFolderBoxItem(
     LiquidGlassBox(
         modifier = Modifier
             .fillMaxWidth()
+            .mascotActionDropTarget(
+                actionId = "me_stack_$testTag",
+                title = title,
+                onActivate = onClick
+            )
             .testTag(testTag),
         cornerRadius = 18.dp,
         tintColor = accentColor,
@@ -2758,7 +2775,13 @@ private fun StackedFolderBoxWithToggle(
     onClick: () -> Unit
 ) {
     LiquidGlassBox(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .mascotActionDropTarget(
+                actionId = "me_stack_toggle_${title.lowercase()}",
+                title = title,
+                onActivate = onClick
+            ),
         cornerRadius = 18.dp,
         tintColor = accentColor,
         isActive = checked,
@@ -2824,7 +2847,11 @@ private fun CompactFooterActionBox(
     onClick: () -> Unit
 ) {
     LiquidGlassBox(
-        modifier = modifier,
+        modifier = modifier.mascotActionDropTarget(
+            actionId = "me_footer_${label.lowercase()}",
+            title = label,
+            onActivate = onClick
+        ),
         cornerRadius = 14.dp,
         tintColor = accentColor,
         onClick = onClick

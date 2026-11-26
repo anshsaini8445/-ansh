@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.model.MediaItem
 import com.example.data.scanner.DeepMediaScanner
@@ -3468,8 +3470,17 @@ fun GuaranteedVideoThumbnail(
                 modifier = Modifier.fillMaxSize()
             )
         } else if (video.coverUrl != null) {
+            val coverRequest = remember(video.coverUrl, context) {
+                ImageRequest.Builder(context)
+                    .data(video.coverUrl)
+                    .size(240, 240)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .crossfade(false)
+                    .build()
+            }
             AsyncImage(
-                model = video.coverUrl,
+                model = coverRequest,
                 contentDescription = video.cleanTitle,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
