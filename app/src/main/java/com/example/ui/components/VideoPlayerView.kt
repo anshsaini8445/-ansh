@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -333,6 +334,9 @@ fun VideoPlayerView(
     var isStreamBuffering by remember(videoPath) { mutableStateOf(isNetworkStream) }
     var streamBufferPercent by remember(videoPath) { mutableStateOf(0) }
     var streamErrorMessage by remember(videoPath) { mutableStateOf<String?>(null) }
+    var incompleteRecoveryMessage by remember(videoPath) { mutableStateOf<String?>(null) }
+    var corruptSkipAttempts by remember(videoPath) { mutableIntStateOf(0) }
+    var lastRecoveryOriginMs by remember(videoPath) { mutableStateOf(0L) }
     LaunchedEffect(isStreamBuffering) {
         onBufferingStateChanged(isStreamBuffering)
     }
@@ -418,7 +422,9 @@ fun VideoPlayerView(
             videoSleepRemainingSeconds = nextSec
             if (nextSec <= 0) {
                 videoSleepTimerTotalMinutes = 0
-                videoViewRef?.pause()
+                try { exoPlayerRef?.pause() } catch (_: Exception) {}
+                try { videoViewRef?.pause() } catch (_: Exception) {}
+                try { if (mediaPlayerRef?.isPlaying == true) mediaPlayerRef?.pause() } catch (_: Exception) {}
                 isPlaying = false
                 Toast.makeText(context, "🌙 Video Sleep Timer Reached — Playback Paused", Toast.LENGTH_LONG).show()
             }
@@ -656,6 +662,9 @@ fun VideoPlayerView(
             positionMs = posMs.coerceAtLeast(0L),
             durationMs = totalDurationMs.coerceAtLeast(0L),
             playbackSpeed = playbackSpeed,
+            isShuffle = isShuffleActive,
+            repeatMode = if (isLoopSingleActive) 2 else 0,
+            isFavorite = isFavorite,
             contentIntentActivity = com.example.MainActivity::class.java
         )
     }
@@ -775,6 +784,31 @@ fun VideoPlayerView(
                         postComposeVideoNotification(isPlaying, currentPosMs)
                     }
                 }
+            }
+
+            override fun onNotificationToggleShuffle() {
+                isShuffleActive = !isShuffleActive
+                postComposeVideoNotification(isPlaying, currentPosMs)
+            }
+
+            override fun onNotificationToggleRepeat() {
+                isLoopSingleActive = !isLoopSingleActive
+                postComposeVideoNotification(isPlaying, currentPosMs)
+            }
+
+            override fun onNotificationToggleFavorite() {
+                toggleFavorite()
+                postComposeVideoNotification(isPlaying, currentPosMs)
+            }
+
+            override fun onNotificationCycleSpeed() {
+                val steps = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                val nextIdx = steps.indexOfFirst { kotlin.math.abs(it - playbackSpeed) < 0.08f }
+                    .let { if (it < 0) 1 else (it + 1) % steps.size }
+                playbackSpeed = steps[nextIdx]
+                try { exoPlayerRef?.setPlaybackSpeed(playbackSpeed) } catch (_: Exception) {}
+                applyHardwarePlaybackSpeed(mediaPlayerRef)
+                postComposeVideoNotification(isPlaying, currentPosMs)
             }
 
             override fun onNotificationStop() {
@@ -948,10 +982,14 @@ fun VideoPlayerView(
     }
 
     // Live Partial / Pending Download Byte & Playable Duration Watcher:
-    // Probes the actual downloaded packets on disk via MediaExtractor + FileDescriptor and extends
-    // playable duration live as Chrome / 1DM / ADM / Browser writes more bytes!
+    // Strictly runs ONLY for genuinely partial/pending downloads (.crdownload/.part/.1dm),
+    // NEVER truncating duration of normal 2–4 hour MKV/MP4 movies!
     LaunchedEffect(videoPath, isPartialDownloadStream) {
-        if (!isNetworkStream) {
+        if (com.example.helpers.VideoPlaybackRecoveryPolicy.shouldProbePartialPlayableDuration(
+                isPartialDownloadStream = isPartialDownloadStream,
+                isNetworkStream = isNetworkStream
+            )
+        ) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 var lastSeenBytes = -1L
                 while (true) {
@@ -965,11 +1003,13 @@ fun VideoPlayerView(
                             lastSeenBytes = currentBytes
                             val probedMs = probePlayableDurationFromFd(context, videoPath)
                             if (probedMs >= 1000L) {
-                                if (isPartialDownloadStream || totalDurationMs <= 1000L || probedMs < totalDurationMs - 3000L) {
-                                    partialPlayableDurationMs = probedMs
-                                    totalDurationMs = probedMs
+                                // Only grow playable duration as download progresses; never shrink below active playback position
+                                val safeProbed = maxOf(probedMs, latestKnownPositionMs)
+                                partialPlayableDurationMs = maxOf(partialPlayableDurationMs, safeProbed)
+                                if (totalDurationMs <= 1000L || partialPlayableDurationMs > totalDurationMs) {
+                                    totalDurationMs = partialPlayableDurationMs
                                 }
-                            } else if (isPartialDownloadStream && partialPlayableDurationMs <= 0L) {
+                            } else if (partialPlayableDurationMs <= 0L) {
                                 val fallbackMs = ((currentBytes / (180 * 1024f)) * 1000L).toLong().coerceAtLeast(1000L)
                                 partialPlayableDurationMs = fallbackMs
                                 if (totalDurationMs <= 1000L) totalDurationMs = fallbackMs
@@ -977,8 +1017,7 @@ fun VideoPlayerView(
                         }
                     } catch (_: Exception) {
                     }
-                    if (!isPartialDownloadStream) break
-                    delay(1500L)
+                    delay(2000L)
                 }
             }
         }
@@ -1194,14 +1233,21 @@ fun VideoPlayerView(
                     if (pos > 0L) {
                         latestKnownPositionMs = pos
                     }
+                    // If playback advanced smoothly 4s past a recovered chunk, reset error counter so
+                    // multi-hour movies with multiple damaged segments keep sailing forward effortlessly!
+                    if (corruptSkipAttempts > 0 && pos >= lastRecoveryOriginMs + 4_000L) {
+                        corruptSkipAttempts = 0
+                        incompleteRecoveryMessage = null
+                    }
                     totalDurationMs = dur
                     onProgressUpdate(pos)
 
-                    // If playing a partial/pending download and we reach the end of the downloaded bytes,
-                    // smoothly loop back to 0:00 before the hardware decoder hits truncated EOF bytes!
-                    if (isPartialDownloadStream && partialPlayableDurationMs >= 1000L && pos >= partialPlayableDurationMs - 220L) {
-                        seekVideoToMs(0L)
-                        startVideoPlayback()
+                    // For partial/pending downloads at the end of downloaded bytes: hold cleanly instead of
+                    // jumping backwards to 0:00 so the user never loses their place!
+                    if (isPartialDownloadStream && partialPlayableDurationMs >= 2000L && pos >= partialPlayableDurationMs - 250L) {
+                        pauseVideoPlayback()
+                        incompleteRecoveryMessage =
+                            "Reached downloaded limit (${formatVideoTime(pos)}). Tap Skip +15s or Retry as more bytes download."
                     }
 
                     val notifBucket = pos / 5000L
@@ -1372,9 +1418,16 @@ fun VideoPlayerView(
                                     }
                                 }
                                 mp.setOnCompletionListener {
-                                    if (isPartialDownloadStream) {
-                                        seekVideoToMs(0L)
-                                        startVideoPlayback()
+                                    val pos = maxOf(currentPosMs, latestKnownPositionMs)
+                                    val premature = com.example.helpers.VideoPlaybackRecoveryPolicy.isPrematureEnded(
+                                        currentPosMs = pos,
+                                        totalDurationMs = totalDurationMs,
+                                        isPartialDownloadStream = isPartialDownloadStream
+                                    )
+                                    if (premature) {
+                                        isPlaying = false
+                                        incompleteRecoveryMessage =
+                                            "Incomplete download paused at ${formatVideoTime(pos)} / ${formatVideoTime(totalDurationMs)}. Never jumped backward."
                                     } else {
                                         handleVideoCompletion()
                                     }
@@ -1425,9 +1478,16 @@ fun VideoPlayerView(
                                             configurePreparedPlayer(mp)
                                         }
                                         rawMp.setOnCompletionListener {
-                                            if (isPartialDownloadStream) {
-                                                seekVideoToMs(0L)
-                                                startVideoPlayback()
+                                            val pos = maxOf(currentPosMs, latestKnownPositionMs)
+                                            val premature = com.example.helpers.VideoPlaybackRecoveryPolicy.isPrematureEnded(
+                                                currentPosMs = pos,
+                                                totalDurationMs = totalDurationMs,
+                                                isPartialDownloadStream = isPartialDownloadStream
+                                            )
+                                            if (premature) {
+                                                isPlaying = false
+                                                incompleteRecoveryMessage =
+                                                    "Incomplete download paused at ${formatVideoTime(pos)} / ${formatVideoTime(totalDurationMs)}."
                                             } else {
                                                 handleVideoCompletion()
                                             }
@@ -1439,25 +1499,31 @@ fun VideoPlayerView(
                                                 streamErrorMessage = "Unable to connect to stream. Check your internet connection or stream URL."
                                                 return@setOnErrorListener true
                                             }
-                                            // If we already played up to the end of the downloaded partial stream, loop back to 0:00 cleanly!
-                                            if (currentPosMs >= 900L || latestKnownPositionMs >= 900L) {
-                                                val reachedMs = maxOf(currentPosMs, latestKnownPositionMs)
-                                                if (partialPlayableDurationMs <= 0L || reachedMs < partialPlayableDurationMs) {
-                                                    partialPlayableDurationMs = reachedMs.coerceAtLeast(1000L)
-                                                    totalDurationMs = partialPlayableDurationMs
-                                                }
+                                            // NEVER jump back to 0:00! Try skipping FORWARD past damaged bytes first!
+                                            val lastGoodPos = maxOf(currentPosMs, latestKnownPositionMs)
+                                            val forwardTarget = com.example.helpers.VideoPlaybackRecoveryPolicy.computeForwardSkipTargetMs(
+                                                lastGoodPosMs = lastGoodPos,
+                                                totalDurationMs = totalDurationMs,
+                                                attemptIndex = corruptSkipAttempts
+                                            )
+                                            if (forwardTarget != null && lastGoodPos > 0L) {
+                                                corruptSkipAttempts++
+                                                lastRecoveryOriginMs = forwardTarget
+                                                latestKnownPositionMs = forwardTarget
+                                                currentPosMs = forwardTarget
+                                                gestureOverlayText = "⚡ Skipping incomplete chunk → ${formatVideoTime(forwardTarget)}"
                                                 try {
-                                                    mp.seekTo(0)
+                                                    mp.seekTo(forwardTarget.toInt())
                                                     mp.start()
-                                                    currentPosMs = 0L
                                                     isPlaying = true
                                                     return@setOnErrorListener true
                                                 } catch (_: Exception) {
                                                 }
                                             }
-                                            // Otherwise activate Software Frame-Stream Engine (plays even 1-second or unfinalized chunks)
-                                            isSoftwareFallbackActive = true
-                                            isPlaying = true
+                                            // Hold cleanly in place with inline recovery options instead of kicking back to list or 0:00!
+                                            isPlaying = false
+                                            incompleteRecoveryMessage =
+                                                "Damaged or incomplete segment at ${formatVideoTime(lastGoodPos)}. Tap Skip +15s to jump ahead."
                                             true
                                         }
                                         rawMp.prepareAsync()
@@ -1561,14 +1627,17 @@ fun VideoPlayerView(
                                     val renderersFactory = DefaultRenderersFactory(ctx)
                                         .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
                                         .setEnableDecoderFallback(true)
+                                    // Memory-safe 3-hour HD/4K movie LoadControl: caps native buffer at 24 MB
+                                    // so long movies never OOM, starve, or cut off midway.
                                     val loadControl = DefaultLoadControl.Builder()
                                         .setBufferDurationsMs(
-                                            /* minBufferMs = */ 15_000,
-                                            /* maxBufferMs = */ 60_000,
-                                            /* bufferForPlaybackMs = */ 1_200,
-                                            /* bufferForPlaybackAfterRebufferMs = */ 2_500
+                                            /* minBufferMs = */ 10_000,
+                                            /* maxBufferMs = */ 35_000,
+                                            /* bufferForPlaybackMs = */ 1_000,
+                                            /* bufferForPlaybackAfterRebufferMs = */ 2_000
                                         )
-                                        .setPrioritizeTimeOverSizeThresholds(true)
+                                        .setTargetBufferBytes(24 * 1024 * 1024)
+                                        .setPrioritizeTimeOverSizeThresholds(false)
                                         .build()
                                     val movieAudioAttributes = Media3AudioAttributes.Builder()
                                         .setUsage(C.USAGE_MEDIA)
@@ -1584,16 +1653,8 @@ fun VideoPlayerView(
                                     try {
                                         exo.videoChangeFrameRateStrategy =
                                             C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
-                                        val offloadPrefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
-                                            .setAudioOffloadMode(
-                                                TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
-                                            )
-                                            .setIsGaplessSupportRequired(false)
-                                            .build()
-                                        exo.trackSelectionParameters = exo.trackSelectionParameters
-                                            .buildUpon()
-                                            .setAudioOffloadPreferences(offloadPrefs)
-                                            .build()
+                                        // Note: Explicitly keep Audio Offload DISABLED for video playback so
+                                        // LoudnessEnhancer, playbackSpeed, and 3-hour A/V sync never drop out!
                                     } catch (_: Throwable) {
                                     }
                                     try { exoPlayerRef?.release() } catch (_: Exception) {}
@@ -1673,7 +1734,51 @@ fun VideoPlayerView(
                                                     }
                                                 }
                                                 Player.STATE_ENDED -> {
-                                                    handleVideoCompletion()
+                                                    val pos = maxOf(
+                                                        exo.currentPosition.coerceAtLeast(0L),
+                                                        currentPosMs,
+                                                        latestKnownPositionMs
+                                                    )
+                                                    val effectiveDur = maxOf(
+                                                        exo.duration.takeIf { it > 0L } ?: 0L,
+                                                        totalDurationMs
+                                                    )
+                                                    val premature = com.example.helpers.VideoPlaybackRecoveryPolicy.isPrematureEnded(
+                                                        currentPosMs = pos,
+                                                        totalDurationMs = effectiveDur,
+                                                        isPartialDownloadStream = isPartialDownloadStream
+                                                    )
+                                                    if (premature && !isNetworkStream) {
+                                                        // Incomplete / partially downloaded movie stopped early:
+                                                        // NEVER kick to another video or jump backward!
+                                                        val forwardTarget = com.example.helpers.VideoPlaybackRecoveryPolicy.computeForwardSkipTargetMs(
+                                                            lastGoodPosMs = pos,
+                                                            totalDurationMs = effectiveDur,
+                                                            attemptIndex = corruptSkipAttempts
+                                                        )
+                                                        if (forwardTarget != null && corruptSkipAttempts < 2) {
+                                                            corruptSkipAttempts++
+                                                            lastRecoveryOriginMs = forwardTarget
+                                                            latestKnownPositionMs = forwardTarget
+                                                            currentPosMs = forwardTarget
+                                                            gestureOverlayText = "⏩ Skipping incomplete gap → ${formatVideoTime(forwardTarget)}"
+                                                            try {
+                                                                exo.seekTo(forwardTarget)
+                                                                exo.prepare()
+                                                                exo.playWhenReady = true
+                                                            } catch (_: Exception) {
+                                                                isPlaying = false
+                                                                incompleteRecoveryMessage =
+                                                                    "Incomplete video paused at ${formatVideoTime(pos)} / ${formatVideoTime(effectiveDur)}."
+                                                            }
+                                                        } else {
+                                                            isPlaying = false
+                                                            incompleteRecoveryMessage =
+                                                                "Incomplete video reached downloaded limit (${formatVideoTime(pos)} / ${formatVideoTime(effectiveDur)}). Tap Skip +15s or Retry."
+                                                        }
+                                                    } else {
+                                                        handleVideoCompletion()
+                                                    }
                                                 }
                                             }
                                         }
@@ -1686,22 +1791,62 @@ fun VideoPlayerView(
 
                                         override fun onPlayerError(error: PlaybackException) {
                                             isStreamBuffering = false
-                                            try {
-                                                exo.clearVideoSurfaceHolder(holder)
-                                                exo.release()
-                                            } catch (_: Exception) {
+                                            if (isNetworkStream) {
+                                                isPlaying = false
+                                                streamErrorMessage = error.localizedMessage ?: "Unable to connect to stream. Tap Retry to reconnect."
+                                                return
                                             }
-                                            if (exoPlayerRef === exo) {
-                                                exoPlayerRef = null
+                                            // SMART PROGRESSIVE FORWARD RECOVERY FOR 3-HOUR & INCOMPLETE MOVIES:
+                                            // Never jump backwards to 0:00 and never kick back to the video list!
+                                            val lastGoodPos = maxOf(
+                                                exo.currentPosition.coerceAtLeast(0L),
+                                                currentPosMs,
+                                                latestKnownPositionMs
+                                            )
+                                            val effectiveDur = maxOf(
+                                                exo.duration.takeIf { it > 0L } ?: 0L,
+                                                totalDurationMs
+                                            )
+                                            val forwardTarget = com.example.helpers.VideoPlaybackRecoveryPolicy.computeForwardSkipTargetMs(
+                                                lastGoodPosMs = lastGoodPos,
+                                                totalDurationMs = effectiveDur,
+                                                attemptIndex = corruptSkipAttempts
+                                            )
+                                            if (forwardTarget != null && lastGoodPos > 0L) {
+                                                corruptSkipAttempts++
+                                                lastRecoveryOriginMs = forwardTarget
+                                                latestKnownPositionMs = forwardTarget
+                                                currentPosMs = forwardTarget
+                                                incompleteRecoveryMessage = null
+                                                gestureOverlayText = "⏩ Skipped damaged chunk → ${formatVideoTime(forwardTarget)}"
+                                                try {
+                                                    exo.seekTo(forwardTarget)
+                                                    exo.prepare()
+                                                    exo.playWhenReady = true
+                                                    return
+                                                } catch (_: Exception) {
+                                                }
                                             }
-                                            if (!startDirectFileDescriptorFallback()) {
-                                                if (isNetworkStream) {
-                                                    isPlaying = false
-                                                    streamErrorMessage = error.localizedMessage ?: "Unable to connect to stream. Tap Retry to reconnect."
-                                                } else {
+
+                                            // If error occurred right at 0:00 (unsupported container/codec), fall back to FileDescriptor player
+                                            if (lastGoodPos == 0L) {
+                                                try {
+                                                    exo.clearVideoSurfaceHolder(holder)
+                                                    exo.release()
+                                                } catch (_: Exception) {
+                                                }
+                                                if (exoPlayerRef === exo) {
+                                                    exoPlayerRef = null
+                                                }
+                                                if (!startDirectFileDescriptorFallback()) {
                                                     isSoftwareFallbackActive = true
                                                     isPlaying = true
                                                 }
+                                            } else {
+                                                // Mid-movie unrecoverable gap: keep player open RIGHT HERE with 1-tap Skip +15s / Retry!
+                                                isPlaying = false
+                                                incompleteRecoveryMessage =
+                                                    "Damaged or incomplete section at ${formatVideoTime(lastGoodPos)}. Tap Skip +15s to move forward."
                                             }
                                         }
                                     })
@@ -1850,6 +1995,115 @@ fun VideoPlayerView(
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Retry", fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Clean Inline Incomplete / Corrupted Movie Forward-Recovery Bar (NEVER kicks user back to list!)
+        incompleteRecoveryMessage?.let { recMsg ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xEB0B1322))
+                    .border(1.5.dp, Color(0xFFFFB300).copy(alpha = 0.75f), RoundedCornerShape(22.dp))
+                    .padding(horizontal = 18.dp, vertical = 16.dp)
+                    .testTag("incomplete_video_recovery_card"),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Default.FastForward,
+                        contentDescription = "Forward Recovery",
+                        tint = Color(0xFFFFB300),
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Incomplete / Damaged Section",
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.5.sp
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = recMsg,
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 11.5.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                val jumpTarget = (maxOf(currentPosMs, latestKnownPositionMs) + 15_000L)
+                                    .coerceAtMost((totalDurationMs - 1000L).coerceAtLeast(15_000L))
+                                incompleteRecoveryMessage = null
+                                corruptSkipAttempts = 0
+                                latestKnownPositionMs = jumpTarget
+                                currentPosMs = jumpTarget
+                                val exo = exoPlayerRef
+                                if (exo != null) {
+                                    try {
+                                        exo.seekTo(jumpTarget)
+                                        exo.prepare()
+                                        exo.playWhenReady = true
+                                        isPlaying = true
+                                    } catch (_: Exception) {
+                                        streamRetryNonce++
+                                    }
+                                } else {
+                                    streamRetryNonce++
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = accentColor,
+                                contentColor = Color.Black
+                            ),
+                            modifier = Modifier.testTag("recovery_skip_forward_btn")
+                        ) {
+                            Text("Skip +15s ⏩", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                incompleteRecoveryMessage = null
+                                corruptSkipAttempts = 0
+                                val exo = exoPlayerRef
+                                if (exo != null) {
+                                    try {
+                                        exo.seekTo(latestKnownPositionMs)
+                                        exo.prepare()
+                                        exo.playWhenReady = true
+                                        isPlaying = true
+                                    } catch (_: Exception) {
+                                        streamRetryNonce++
+                                    }
+                                } else {
+                                    streamRetryNonce++
+                                }
+                            },
+                            modifier = Modifier.testTag("recovery_retry_btn")
+                        ) {
+                            Text("Retry", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        if (allVideos.size > 1) {
+                            OutlinedButton(
+                                onClick = {
+                                    incompleteRecoveryMessage = null
+                                    val idx = allVideos.indexOfFirst { it.path == videoPath }
+                                    val nextIdx = if (idx >= 0) (idx + 1) % allVideos.size else 0
+                                    onSelectVideo(allVideos[nextIdx])
+                                },
+                                modifier = Modifier.testTag("recovery_next_video_btn")
+                            ) {
+                                Text("Next ⏭", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
                         }
                     }
                 }

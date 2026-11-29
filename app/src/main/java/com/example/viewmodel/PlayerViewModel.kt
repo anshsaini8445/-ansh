@@ -1,7 +1,12 @@
+@file:kotlin.OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.database.ContentObserver
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -63,6 +68,7 @@ import com.example.helpers.NotificationStyleStudio
 import com.example.helpers.PermanentDeleteHelper
 import com.example.helpers.RemoteSyncTrackState
 import com.example.helpers.SecurityDefenseEngine
+import com.example.helpers.SyncSpeakerChannel
 import com.example.helpers.SyncPartyRole
 import com.example.helpers.SyncedLyricLine
 import com.example.helpers.SyncedLyricsEngine
@@ -245,6 +251,20 @@ class PlayerViewModel(application: Application) :
     @Volatile
     private var resumeOnAudioFocusGain: Boolean = false
     private var audioFocusRequest: AudioFocusRequest? = null
+    @Volatile
+    private var isNoisyReceiverRegistered: Boolean = false
+
+    // Auto-pause cleanly if wired earphones or Bluetooth headphones unplug so music never blasts out of speakers
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                if (_isPlaying.value || mediaPlayer?.isPlaying == true || bgExoPlayer?.isPlaying == true) {
+                    resumeOnAudioFocusGain = false
+                    pauseMusicInternal(abandonFocus = false)
+                }
+            }
+        }
+    }
 
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
@@ -673,23 +693,39 @@ class PlayerViewModel(application: Application) :
     )
     val vaultLockoutSeconds: StateFlow<Int> = _vaultLockoutSeconds.asStateFlow()
 
-    // --- 11 Live Notification Widget Styles ---
+    // --- 13 Live Notification Widget Styles & Customizable A-to-Z Action Slots ---
     private val _notificationStyleId = MutableStateFlow(
         NotificationStyleStudio.getSavedStyle(application).id
     )
     val notificationStyleId: StateFlow<String> = _notificationStyleId.asStateFlow()
 
+    private val _notificationLeftSlot = MutableStateFlow(
+        NotificationStyleStudio.getSavedLeftSlot(application)
+    )
+    val notificationLeftSlot: StateFlow<com.example.helpers.NotificationSlotAction> =
+        _notificationLeftSlot.asStateFlow()
+
+    private val _notificationRightSlot = MutableStateFlow(
+        NotificationStyleStudio.getSavedRightSlot(application)
+    )
+    val notificationRightSlot: StateFlow<com.example.helpers.NotificationSlotAction> =
+        _notificationRightSlot.asStateFlow()
+
+    private val _notificationCompact10sSeek = MutableStateFlow(
+        NotificationStyleStudio.isCompact10sSeekEnabled(application)
+    )
+    val notificationCompact10sSeek: StateFlow<Boolean> =
+        _notificationCompact10sSeek.asStateFlow()
+
     @Volatile
     private var activeGuestSyncToken: String = ""
 
-    fun selectNotificationStyle(styleId: String, pushLivePreview: Boolean = true) {
-        val resolved = NotificationStyleStudio.saveStyle(getApplication(), styleId)
-        _notificationStyleId.value = resolved.id
-        if (!pushLivePreview) return
+    private fun pushLiveNotificationOrPreview() {
         val current = _nowPlaying.value
         if (current != null) {
             syncMediaNotification()
         } else {
+            val resolved = NotificationStyleStudio.getSavedStyle(getApplication())
             val sampleTrack = _musicItems.value.firstOrNull()
             MediaNotificationHelper.setPersistentAudioDelegate(this)
             MediaNotificationHelper.setControlDelegate(this)
@@ -702,12 +738,59 @@ class PlayerViewModel(application: Application) :
                 isPlaying = false,
                 positionMs = 45_000L,
                 durationMs = sampleTrack?.duration?.takeIf { it > 0L } ?: 215_000L,
-                playbackSpeed = 1.0f,
+                playbackSpeed = _playbackSpeed.value,
                 isShuffle = _isShuffleMode.value,
                 repeatMode = _repeatMode.value,
+                isFavorite = sampleTrack?.let { t -> favoriteItems.value.any { it.id == t.id } } == true,
                 contentIntentActivity = com.example.MainActivity::class.java
             )
         }
+    }
+
+    fun selectNotificationStyle(styleId: String, pushLivePreview: Boolean = true) {
+        val resolved = NotificationStyleStudio.saveStyle(getApplication(), styleId)
+        _notificationStyleId.value = resolved.id
+        if (!pushLivePreview) return
+        pushLiveNotificationOrPreview()
+    }
+
+    fun setNotificationLeftSlot(
+        action: com.example.helpers.NotificationSlotAction,
+        pushLivePreview: Boolean = true
+    ) {
+        val saved = NotificationStyleStudio.saveLeftSlot(getApplication(), action)
+        _notificationLeftSlot.value = saved
+        if (pushLivePreview) pushLiveNotificationOrPreview()
+    }
+
+    fun setNotificationRightSlot(
+        action: com.example.helpers.NotificationSlotAction,
+        pushLivePreview: Boolean = true
+    ) {
+        val saved = NotificationStyleStudio.saveRightSlot(getApplication(), action)
+        _notificationRightSlot.value = saved
+        if (pushLivePreview) pushLiveNotificationOrPreview()
+    }
+
+    fun setNotificationCompact10sSeek(enabled: Boolean, pushLivePreview: Boolean = true) {
+        NotificationStyleStudio.setCompact10sSeekEnabled(getApplication(), enabled)
+        _notificationCompact10sSeek.value = enabled
+        if (pushLivePreview) pushLiveNotificationOrPreview()
+    }
+
+    fun applyNotificationSlotPreset(
+        left: com.example.helpers.NotificationSlotAction,
+        right: com.example.helpers.NotificationSlotAction,
+        compact10s: Boolean,
+        pushLivePreview: Boolean = true
+    ) {
+        NotificationStyleStudio.saveLeftSlot(getApplication(), left)
+        NotificationStyleStudio.saveRightSlot(getApplication(), right)
+        NotificationStyleStudio.setCompact10sSeekEnabled(getApplication(), compact10s)
+        _notificationLeftSlot.value = left
+        _notificationRightSlot.value = right
+        _notificationCompact10sSeek.value = compact10s
+        if (pushLivePreview) pushLiveNotificationOrPreview()
     }
 
     private fun handleRemoteGuestSyncState(state: RemoteSyncTrackState) {
@@ -717,6 +800,7 @@ class PlayerViewModel(application: Application) :
             val sameTrack = activeGuestSyncToken == state.streamToken && _nowPlaying.value?.path == state.streamUrlOrLocalPath
             if (!sameTrack) {
                 activeGuestSyncToken = state.streamToken
+                HybridSyncMusicEngine.reportGuestMeasuredDriftMs(0L)
                 val syncedItem = MediaItem(
                     id = "sync_${state.trackId}_${state.streamToken}",
                     title = state.title,
@@ -739,25 +823,35 @@ class PlayerViewModel(application: Application) :
                     pauseMusicInternal(abandonFocus = false)
                 }
             } else {
-                // Mirror Play/Pause state and correct drift > 380ms cleanly
+                // Mirror Play/Pause state and run smooth proportional PLL micro-sync
                 if (state.isPlaying && !_isPlaying.value) {
                     resumeMusicInternal()
                 } else if (!state.isPlaying && _isPlaying.value) {
                     pauseMusicInternal(abandonFocus = false)
                 }
-                val driftSigned = state.positionMs - _playbackPosition.value
+                val liveLocalPos = try {
+                    mediaPlayer?.takeIf { isMediaPlayerPrepared }?.currentPosition?.toLong()
+                        ?: bgExoPlayer?.currentPosition
+                        ?: _playbackPosition.value
+                } catch (_: Exception) {
+                    _playbackPosition.value
+                }
+                val driftSigned = state.positionMs - liveLocalPos
                 val absDrift = abs(driftSigned)
+                HybridSyncMusicEngine.reportGuestMeasuredDriftMs(driftSigned)
                 if (isMediaPlayerPrepared) {
                     when {
-                        absDrift > 450L -> {
+                        state.forceHardSync || absDrift > 280L -> {
                             seekTo(state.positionMs)
                             applySpeedAndPitch(tempSpeedMultiplier = 1.0f)
                         }
-                        absDrift in 90L..450L && state.isPlaying -> {
-                            val nudge = if (driftSigned > 0L) 1.04f else 0.96f
+                        absDrift in 45L..280L && state.isPlaying -> {
+                            val ratio = ((absDrift - 45f) / 235f).coerceIn(0f, 1f)
+                            val delta = 0.015f + (ratio * 0.030f) // Smooth 1.5%..4.5% proportional PLL nudge
+                            val nudge = if (driftSigned > 0L) 1.0f + delta else 1.0f - delta
                             applySpeedAndPitch(tempSpeedMultiplier = nudge)
                         }
-                        absDrift < 60L -> {
+                        absDrift < 35L -> {
                             applySpeedAndPitch(tempSpeedMultiplier = 1.0f)
                         }
                     }
@@ -814,8 +908,18 @@ class PlayerViewModel(application: Application) :
 
             override fun onDisconnectedFromHost(reason: String) {
                 activeGuestSyncToken = ""
+                viewModelScope.launch(Dispatchers.Main) {
+                    applyChannelVolumeMultiplier(1.0f)
+                }
+            }
+
+            override fun onSpeakerChannelChanged(channel: SyncSpeakerChannel) {
+                viewModelScope.launch(Dispatchers.Main) {
+                    applyChannelVolumeMultiplier(1.0f)
+                }
             }
         })
+        registerBecomingNoisyReceiver()
         checkVaultPinStatus()
         updateShakeSensorRegistration()
         registerMediaStoreObserver()
@@ -852,6 +956,20 @@ class PlayerViewModel(application: Application) :
             withContext(Dispatchers.Main) {
                 loadMedia()
             }
+        }
+    }
+
+    private fun registerBecomingNoisyReceiver() {
+        if (isNoisyReceiverRegistered) return
+        try {
+            ContextCompat.registerReceiver(
+                getApplication(),
+                becomingNoisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            isNoisyReceiverRegistered = true
+        } catch (_: Exception) {
         }
     }
 
@@ -1588,15 +1706,34 @@ class PlayerViewModel(application: Application) :
 
     private fun applyChannelVolumeMultiplier(fadeMultiplier: Float) {
         val clamped = fadeMultiplier.coerceIn(0.08f, 1.0f)
-        val (leftBase, rightBase) = when (_audioBalanceMode.value) {
-            "Left Vocal Focus" -> 1.0f to 0.45f
-            "Right Instrument Focus" -> 0.45f to 1.0f
-            "3D Club Wide" -> 1.0f to 0.92f
-            else -> 1.0f to 1.0f
+        val partyChannel = when (HybridSyncMusicEngine.role.value) {
+            SyncPartyRole.HOST -> HybridSyncMusicEngine.hostSpeakerChannel.value
+            SyncPartyRole.GUEST -> HybridSyncMusicEngine.guestSpeakerChannel.value
+            SyncPartyRole.IDLE -> null
+        }
+        val (leftBase, rightBase) = when (partyChannel) {
+            SyncSpeakerChannel.LEFT -> 1.0f to 0.04f
+            SyncSpeakerChannel.RIGHT -> 0.04f to 1.0f
+            SyncSpeakerChannel.SUB_BASS -> 1.0f to 1.0f
+            SyncSpeakerChannel.STEREO -> 1.0f to 1.0f
+            null -> when (_audioBalanceMode.value) {
+                "Left Vocal Focus" -> 1.0f to 0.45f
+                "Right Instrument Focus" -> 0.45f to 1.0f
+                "3D Club Wide" -> 1.0f to 0.92f
+                else -> 1.0f to 1.0f
+            }
         }
         try {
             mediaPlayer?.setVolume(leftBase * clamped, rightBase * clamped)
             bgExoPlayer?.volume = ((leftBase + rightBase) * 0.5f * clamped).coerceIn(0.05f, 1.0f)
+            hardwareBassBoost?.let { bb ->
+                if (partyChannel == SyncSpeakerChannel.SUB_BASS) {
+                    bb.enabled = true
+                    bb.setStrength(850.toShort())
+                } else if (!_bassBoostEnabled.value) {
+                    bb.enabled = false
+                }
+            }
         } catch (_: Exception) {
         }
     }
@@ -1862,6 +1999,9 @@ class PlayerViewModel(application: Application) :
         _playbackSpeed.value = clampedSpeed
         mascotStateMachine.dispatch(MascotPlaybackEvent.SpeedChanged(clampedSpeed))
         applySpeedAndPitch(forceApply = true)
+        if (_nowPlaying.value != null) {
+            syncMediaNotification()
+        }
         HybridSyncMusicEngine.publishHostPlaybackState(
             track = _nowPlaying.value,
             isPlaying = _isPlaying.value,
@@ -2069,6 +2209,7 @@ class PlayerViewModel(application: Application) :
         progressJob?.cancel()
         progressJob = viewModelScope.launch {
             var lastSavedDbMs = 0L
+            var lastCustomNotifTickMs = 0L
             while (mediaPlayer?.isPlaying == true || bgExoPlayer?.isPlaying == true) {
                 val exo = bgExoPlayer
                 val currentPos = if (exo != null) {
@@ -2122,8 +2263,17 @@ class PlayerViewModel(application: Application) :
                     }
                 }
 
-                // Throttle disk SharedPreferences & Room DB writes to every 5,000ms (prevents 5x/sec UI Flow recomposition & lag on Samsung M3x)
                 val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                // Live Custom Notification Progress Bar Update every 2.5s (keeps progress strip & timer moving live!)
+                if (nowElapsed - lastCustomNotifTickMs >= 2500L) {
+                    val activeStyle = NotificationStyleStudio.getSavedStyle(getApplication())
+                    if (!activeStyle.isNativeSystemMediaStyle && !isForegroundVideoActive.value) {
+                        lastCustomNotifTickMs = nowElapsed
+                        syncMediaNotification()
+                    }
+                }
+
+                // Throttle disk SharedPreferences & Room DB writes to every 5,000ms (prevents 5x/sec UI Flow recomposition & lag on Samsung M3x)
                 if (nowElapsed - lastSavedDbMs >= 5000L) {
                     lastSavedDbMs = nowElapsed
                     _nowPlaying.value?.let {
@@ -2236,9 +2386,12 @@ class PlayerViewModel(application: Application) :
         }
     }
 
-    private fun syncMediaNotification() {
+    private fun syncMediaNotification(isFavoriteOverride: Boolean? = null) {
         val current = _nowPlaying.value ?: return
-        val dur = current.duration.takeIf { it > 0L } ?: (mediaPlayer?.duration?.toLong()?.coerceAtLeast(0L) ?: 0L)
+        val dur = current.duration.takeIf { it > 0L }
+            ?: bgExoPlayer?.duration?.takeIf { it > 0L }
+            ?: (mediaPlayer?.duration?.toLong()?.coerceAtLeast(0L) ?: 0L)
+        val isFav = isFavoriteOverride ?: favoriteItems.value.any { it.id == current.id }
         MediaNotificationHelper.showOrUpdateNotification(
             context = getApplication(),
             title = current.cleanTitle,
@@ -2251,6 +2404,7 @@ class PlayerViewModel(application: Application) :
             playbackSpeed = _playbackSpeed.value,
             isShuffle = _isShuffleMode.value,
             repeatMode = _repeatMode.value,
+            isFavorite = isFav,
             contentIntentActivity = com.example.MainActivity::class.java
         )
     }
@@ -2296,6 +2450,21 @@ class PlayerViewModel(application: Application) :
 
     override fun onNotificationToggleRepeat() {
         cycleRepeatMode()
+    }
+
+    override fun onNotificationToggleFavorite() {
+        val current = _nowPlaying.value ?: return
+        val nextFav = !favoriteItems.value.any { it.id == current.id }
+        toggleFavorite(current)
+        syncMediaNotification(isFavoriteOverride = nextFav)
+    }
+
+    override fun onNotificationCycleSpeed() {
+        val steps = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+        val cur = _playbackSpeed.value
+        val nextIdx = steps.indexOfFirst { kotlin.math.abs(it - cur) < 0.08f }
+            .let { if (it < 0) 1 else (it + 1) % steps.size }
+        setPlaybackSpeed(steps[nextIdx])
     }
 
     override fun onNotificationStop() {
@@ -2544,6 +2713,9 @@ class PlayerViewModel(application: Application) :
             } else {
                 repository.addFavorite(mediaItem.id, mediaItem.isVideo)
             }
+            if (_nowPlaying.value?.id == mediaItem.id) {
+                syncMediaNotification(isFavoriteOverride = !fav)
+            }
         }
     }
 
@@ -2788,6 +2960,13 @@ class PlayerViewModel(application: Application) :
         lockoutTimerJob?.cancel()
         mediaObserverDebounceJob?.cancel()
         abandonSystemAudioFocus()
+        try {
+            if (isNoisyReceiverRegistered) {
+                getApplication<Application>().unregisterReceiver(becomingNoisyReceiver)
+                isNoisyReceiverRegistered = false
+            }
+        } catch (_: Exception) {
+        }
         try {
             getApplication<Application>().contentResolver.unregisterContentObserver(mediaStoreObserver)
         } catch (_: Exception) {

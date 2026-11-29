@@ -21,10 +21,36 @@ import kotlin.math.abs
 import kotlin.math.sin
 
 /**
+ * User-customizable live action slots for the Hybrid Player Notification Panel.
+ * Users can pick any A-to-Z combination for the Left & Right live slots (e.g., Shuffle + Repeat,
+ * -10s + +10s, Favorite + Speed, etc.) and see them update live in the notification shade.
+ */
+enum class NotificationSlotAction(
+    val id: String,
+    val labelEn: String,
+    val labelHi: String,
+    val shortTag: String
+) {
+    SHUFFLE("shuffle", "Shuffle", "रैंडम", "🔀"),
+    REPEAT("repeat", "Repeat", "रिपीट", "🔁"),
+    REWIND_10S("rewind_10s", "-10s", "-10 सेकंड", "⏪10"),
+    FFWD_10S("ffwd_10s", "+10s", "+10 सेकंड", "10⏩"),
+    FAVORITE("favorite", "Favorite", "पसंदीदा", "❤️"),
+    SPEED("speed", "Speed", "स्पीड", "⚡"),
+    CLOSE("close", "Close", "बंद करें", "✕");
+
+    companion object {
+        fun fromId(id: String?, fallback: NotificationSlotAction): NotificationSlotAction {
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: fallback
+        }
+    }
+}
+
+/**
  * Dedicated Notification Style Studio Engine for Hybrid Player.
- * Provides 11 distinct, live-applicable Notification Widget Styles with real custom RemoteViews
- * layouts, procedurally rendered HD skins, styled artwork frames, and full 5-button controls
- * (Shuffle Left, Prev, Play/Pause, Next, Repeat Right + Close).
+ * Provides 13 distinct, live-applicable Notification Widget Styles with real custom RemoteViews
+ * layouts, procedurally rendered HD skins, styled artwork frames, and user-customizable A-to-Z
+ * live control buttons.
  */
 enum class HybridNotificationStyle(
     val id: String,
@@ -189,6 +215,32 @@ enum class HybridNotificationStyle(
         bgStartHex = 0xFF140A29,
         bgEndHex = 0xFF0A2430,
         useVinylSpotlightLayout = true
+    ),
+    FLAT_CLEAN_MODERN(
+        id = "flat_clean_modern",
+        titleEn = "Flat Clean Minimal",
+        titleHi = "फ्लैट क्लीन मिनिमल",
+        subtitleEn = "Zero-clutter flat matte card with crisp controls",
+        subtitleHi = "एकदम साफ़ फ्लैट लुक और तेज़ लाइव कंट्रोल",
+        badgeTag = "▬ FLAT PRO",
+        category = "Flat",
+        primaryColorHex = 0xFF00E676,
+        secondaryColorHex = 0xFF00E676,
+        bgStartHex = 0xFF14181F,
+        bgEndHex = 0xFF14181F
+    ),
+    SEEK_10S_CINEMA(
+        id = "seek_10s_cinema",
+        titleEn = "10-Sec Seek Cinema",
+        titleHi = "10 सेकंड स्किप सिनेमा",
+        subtitleEn = "Instant -10s & +10s jump deck for movies & long tracks",
+        subtitleHi = "मूवी और लंबे ऑडियो के लिए -10s और +10s जंप बार",
+        badgeTag = "⏩ 10-SEC PRO",
+        category = "10-Sec",
+        primaryColorHex = 0xFFFFB300,
+        secondaryColorHex = 0xFF00E5FF,
+        bgStartHex = 0xFF101926,
+        bgEndHex = 0xFF1A2233
     );
 
     val primaryComposeColor: Color get() = Color(primaryColorHex)
@@ -207,10 +259,13 @@ object NotificationStyleStudio {
 
     private const val PREF_FILE = "HYBRID_PLAYER_PREFS"
     private const val PREF_KEY_STYLE = "hybrid_notification_style_id_v1"
+    private const val PREF_KEY_LEFT_SLOT = "hybrid_notification_left_slot_v1"
+    private const val PREF_KEY_RIGHT_SLOT = "hybrid_notification_right_slot_v1"
+    private const val PREF_KEY_COMPACT_SEEK_10S = "hybrid_notification_compact_10s_v1"
 
-    private val bgBitmapCache = LruCache<String, Bitmap>(24)
-    private val progressBitmapCache = LruCache<String, Bitmap>(24)
-    private val framedArtworkCache = LruCache<String, Bitmap>(24)
+    private val bgBitmapCache = LruCache<String, Bitmap>(32)
+    private val progressBitmapCache = LruCache<String, Bitmap>(32)
+    private val framedArtworkCache = LruCache<String, Bitmap>(32)
 
     fun getSavedStyle(context: Context): HybridNotificationStyle {
         val prefs = context.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
@@ -228,11 +283,132 @@ object NotificationStyleStudio {
         return resolved
     }
 
+    fun getSavedLeftSlot(context: Context): NotificationSlotAction {
+        val prefs = context.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+        val raw = prefs.getString(PREF_KEY_LEFT_SLOT, NotificationSlotAction.SHUFFLE.id)
+        return NotificationSlotAction.fromId(raw, NotificationSlotAction.SHUFFLE)
+    }
+
+    fun saveLeftSlot(context: Context, action: NotificationSlotAction): NotificationSlotAction {
+        context.applicationContext
+            .getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_KEY_LEFT_SLOT, action.id)
+            .apply()
+        return action
+    }
+
+    fun getSavedRightSlot(context: Context): NotificationSlotAction {
+        val prefs = context.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+        val raw = prefs.getString(PREF_KEY_RIGHT_SLOT, NotificationSlotAction.REPEAT.id)
+        return NotificationSlotAction.fromId(raw, NotificationSlotAction.REPEAT)
+    }
+
+    fun saveRightSlot(context: Context, action: NotificationSlotAction): NotificationSlotAction {
+        context.applicationContext
+            .getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putString(PREF_KEY_RIGHT_SLOT, action.id)
+            .apply()
+        return action
+    }
+
+    fun isCompact10sSeekEnabled(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+        return prefs.getBoolean(PREF_KEY_COMPACT_SEEK_10S, false)
+    }
+
+    fun setCompact10sSeekEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREF_KEY_COMPACT_SEEK_10S, enabled)
+            .apply()
+    }
+
+    data class ResolvedSlotSpec(
+        val iconRes: Int,
+        val label: String,
+        val actionId: String,
+        val isActiveHighlight: Boolean
+    )
+
+    fun resolveSlotSpec(
+        slot: NotificationSlotAction,
+        isShuffle: Boolean,
+        repeatMode: Int,
+        isFavorite: Boolean,
+        playbackSpeed: Float
+    ): ResolvedSlotSpec {
+        return when (slot) {
+            NotificationSlotAction.SHUFFLE -> ResolvedSlotSpec(
+                iconRes = if (isShuffle) R.drawable.ic_notif_shuffle_on else R.drawable.ic_notif_shuffle,
+                label = if (isShuffle) "Shuffle ON" else "Shuffle OFF",
+                actionId = MediaNotificationHelper.ACTION_MEDIA_SHUFFLE,
+                isActiveHighlight = isShuffle
+            )
+            NotificationSlotAction.REPEAT -> ResolvedSlotSpec(
+                iconRes = when (repeatMode) {
+                    2 -> R.drawable.ic_notif_repeat_one
+                    1 -> R.drawable.ic_notif_repeat
+                    else -> R.drawable.ic_notif_repeat_off
+                },
+                label = when (repeatMode) {
+                    2 -> "Repeat 1"
+                    1 -> "Repeat All"
+                    else -> "Repeat Off"
+                },
+                actionId = MediaNotificationHelper.ACTION_MEDIA_REPEAT,
+                isActiveHighlight = repeatMode > 0
+            )
+            NotificationSlotAction.REWIND_10S -> ResolvedSlotSpec(
+                iconRes = R.drawable.ic_notif_rewind,
+                label = "-10s",
+                actionId = MediaNotificationHelper.ACTION_MEDIA_REWIND_10S,
+                isActiveHighlight = true
+            )
+            NotificationSlotAction.FFWD_10S -> ResolvedSlotSpec(
+                iconRes = R.drawable.ic_notif_ffwd,
+                label = "+10s",
+                actionId = MediaNotificationHelper.ACTION_MEDIA_FFWD_10S,
+                isActiveHighlight = true
+            )
+            NotificationSlotAction.FAVORITE -> ResolvedSlotSpec(
+                iconRes = if (isFavorite) R.drawable.ic_notif_heart else R.drawable.ic_notif_heart_off,
+                label = if (isFavorite) "Favorited" else "Favorite",
+                actionId = MediaNotificationHelper.ACTION_MEDIA_FAVORITE,
+                isActiveHighlight = isFavorite
+            )
+            NotificationSlotAction.SPEED -> ResolvedSlotSpec(
+                iconRes = R.drawable.ic_notif_speed,
+                label = "${formatSpeedShort(playbackSpeed)}x",
+                actionId = MediaNotificationHelper.ACTION_MEDIA_SPEED,
+                isActiveHighlight = kotlin.math.abs(playbackSpeed - 1.0f) > 0.04f
+            )
+            NotificationSlotAction.CLOSE -> ResolvedSlotSpec(
+                iconRes = R.drawable.ic_notif_close,
+                label = "Close",
+                actionId = MediaNotificationHelper.ACTION_MEDIA_STOP,
+                isActiveHighlight = false
+            )
+        }
+    }
+
+    private fun formatSpeedShort(speed: Float): String {
+        val clamped = speed.coerceIn(0.25f, 4.0f)
+        val rounded = kotlin.math.round(clamped * 100f) / 100f
+        return if (rounded % 1f == 0f) {
+            rounded.toInt().toString()
+        } else if ((rounded * 10f) % 1f == 0f) {
+            String.format(java.util.Locale.US, "%.1f", rounded)
+        } else {
+            String.format(java.util.Locale.US, "%.2f", rounded)
+        }
+    }
+
     /**
-     * Applies the user's currently selected Notification Style to the Notification.Builder.
-     * - Style #1 (`SYSTEM_PRO_MEDIA`): Preserves native Android MediaStyle with lock-screen scrubber.
-     * - Styles #2..#11: Renders rich custom compact + expanded RemoteViews with bespoke Canvas art,
-     *   distinct geometry (Standard Deck vs Vinyl Spotlight), and all 5 working media actions.
+     * Applies the user's currently selected Notification Style + customizable A-to-Z live buttons
+     * to the Notification.Builder.
      */
     fun applySelectedStyleToBuilder(
         context: Context,
@@ -246,14 +422,22 @@ object NotificationStyleStudio {
         isPlaying: Boolean,
         positionMs: Long,
         durationMs: Long,
+        playbackSpeed: Float = 1.0f,
         isShuffle: Boolean,
         repeatMode: Int,
-        shufflePending: PendingIntent,
+        isFavorite: Boolean = false,
+        leftSlot: NotificationSlotAction = getSavedLeftSlot(context),
+        rightSlot: NotificationSlotAction = getSavedRightSlot(context),
+        compactUse10sSeek: Boolean = isCompact10sSeekEnabled(context),
+        leftSlotPending: PendingIntent,
         prevPending: PendingIntent,
         playPausePending: PendingIntent,
         nextPending: PendingIntent,
-        repeatPending: PendingIntent,
-        stopPending: PendingIntent
+        rightSlotPending: PendingIntent,
+        rewind10sPending: PendingIntent,
+        ffwd10sPending: PendingIntent,
+        stopPending: PendingIntent,
+        openAppPending: PendingIntent? = null
     ) {
         builder.setColor(style.primaryColorHex.toInt())
 
@@ -284,41 +468,50 @@ object NotificationStyleStudio {
         val mutedIconTint = if (style.isLightSurface) 0x88334155.toInt() else 0x99FFFFFF.toInt()
 
         val playPauseIconRes = if (isPlaying) R.drawable.ic_notif_pause else R.drawable.ic_notif_play
-        val shuffleIconRes = if (isShuffle) R.drawable.ic_notif_shuffle_on else R.drawable.ic_notif_shuffle
-        val repeatIconRes = when (repeatMode) {
-            2 -> R.drawable.ic_notif_repeat_one
-            1 -> R.drawable.ic_notif_repeat
-            else -> R.drawable.ic_notif_repeat_off
-        }
+        val leftSpec = resolveSlotSpec(leftSlot, isShuffle, repeatMode, isFavorite, playbackSpeed)
+        val rightSpec = resolveSlotSpec(rightSlot, isShuffle, repeatMode, isFavorite, playbackSpeed)
 
         val timeText = "${formatMs(positionMs)} / ${formatMs(durationMs)}"
+        val speedBadge = if (kotlin.math.abs(playbackSpeed - 1.0f) > 0.04f) " • ${formatSpeedShort(playbackSpeed)}x" else ""
         val badgeLabel = buildString {
             append(style.badgeTag)
             append(" • ")
-            append(if (isVideo) "BG AUDIO" else "HYBRID")
+            append(if (isVideo) "BG VIDEO" else "HYBRID")
             append(" • ")
             append(timeText)
+            append(speedBadge)
         }
+
+        val use10sInCompact = compactUse10sSeek || style == HybridNotificationStyle.SEEK_10S_CINEMA
 
         // --- 1. COMPACT CUSTOM REMOTE VIEW ---
         val compactView = RemoteViews(context.packageName, R.layout.notification_hybrid_compact).apply {
             setImageViewBitmap(R.id.notif_bg_image, compactBg)
             setImageViewBitmap(R.id.notif_artwork, framedCompactArt)
             setTextViewText(R.id.notif_title, title)
-            setTextViewText(R.id.notif_subtitle, subtitle)
+            setTextViewText(R.id.notif_subtitle, "$subtitle • $timeText")
             setTextColor(R.id.notif_title, titleColor)
             setTextColor(R.id.notif_subtitle, subtitleColor)
 
+            setImageViewResource(R.id.notif_btn_prev, if (use10sInCompact) R.drawable.ic_notif_rewind else R.drawable.ic_notif_prev)
             setImageViewResource(R.id.notif_btn_play_pause, playPauseIconRes)
-            setInt(R.id.notif_btn_prev, "setColorFilter", normalIconTint)
+            setImageViewResource(R.id.notif_btn_next, if (use10sInCompact) R.drawable.ic_notif_ffwd else R.drawable.ic_notif_next)
+
+            setInt(R.id.notif_btn_prev, "setColorFilter", if (use10sInCompact) activeAccentTint else normalIconTint)
             setInt(R.id.notif_btn_play_pause, "setColorFilter", activeAccentTint)
-            setInt(R.id.notif_btn_next, "setColorFilter", normalIconTint)
+            setInt(R.id.notif_btn_next, "setColorFilter", if (use10sInCompact) activeAccentTint else normalIconTint)
             setInt(R.id.notif_btn_close, "setColorFilter", mutedIconTint)
 
-            setOnClickPendingIntent(R.id.notif_btn_prev, prevPending)
+            setOnClickPendingIntent(R.id.notif_btn_prev, if (use10sInCompact) rewind10sPending else prevPending)
             setOnClickPendingIntent(R.id.notif_btn_play_pause, playPausePending)
-            setOnClickPendingIntent(R.id.notif_btn_next, nextPending)
+            setOnClickPendingIntent(R.id.notif_btn_next, if (use10sInCompact) ffwd10sPending else nextPending)
             setOnClickPendingIntent(R.id.notif_btn_close, stopPending)
+
+            if (openAppPending != null) {
+                setOnClickPendingIntent(R.id.notif_artwork, openAppPending)
+                setOnClickPendingIntent(R.id.notif_title, openAppPending)
+                setOnClickPendingIntent(R.id.notif_subtitle, openAppPending)
+            }
         }
 
         // --- 2. EXPANDED CUSTOM REMOTE VIEW (Standard Deck vs Vinyl Spotlight) ---
@@ -340,31 +533,49 @@ object NotificationStyleStudio {
             setTextColor(R.id.notif_title, titleColor)
             setTextColor(R.id.notif_subtitle, subtitleColor)
 
-            setImageViewResource(R.id.notif_btn_shuffle, shuffleIconRes)
+            setImageViewResource(R.id.notif_btn_shuffle, leftSpec.iconRes)
+            setImageViewResource(R.id.notif_btn_prev, R.drawable.ic_notif_prev)
             setImageViewResource(R.id.notif_btn_play_pause, playPauseIconRes)
-            setImageViewResource(R.id.notif_btn_repeat, repeatIconRes)
+            setImageViewResource(R.id.notif_btn_next, R.drawable.ic_notif_next)
+            setImageViewResource(R.id.notif_btn_repeat, rightSpec.iconRes)
 
-            setInt(R.id.notif_btn_shuffle, "setColorFilter", if (isShuffle) activeAccentTint else mutedIconTint)
+            val leftTint = when {
+                leftSlot == NotificationSlotAction.FAVORITE && isFavorite -> 0xFFFF4081.toInt()
+                leftSpec.isActiveHighlight -> activeAccentTint
+                else -> mutedIconTint
+            }
+            val rightTint = when {
+                rightSlot == NotificationSlotAction.FAVORITE && isFavorite -> 0xFFFF4081.toInt()
+                rightSpec.isActiveHighlight -> activeAccentTint
+                else -> mutedIconTint
+            }
+
+            setInt(R.id.notif_btn_shuffle, "setColorFilter", leftTint)
             setInt(R.id.notif_btn_prev, "setColorFilter", normalIconTint)
             setInt(R.id.notif_btn_play_pause, "setColorFilter", activeAccentTint)
             setInt(R.id.notif_btn_next, "setColorFilter", normalIconTint)
-            setInt(R.id.notif_btn_repeat, "setColorFilter", if (repeatMode > 0) activeAccentTint else mutedIconTint)
+            setInt(R.id.notif_btn_repeat, "setColorFilter", rightTint)
             setInt(R.id.notif_btn_close, "setColorFilter", mutedIconTint)
 
-            setOnClickPendingIntent(R.id.notif_btn_shuffle, shufflePending)
+            setOnClickPendingIntent(R.id.notif_btn_shuffle, leftSlotPending)
             setOnClickPendingIntent(R.id.notif_btn_prev, prevPending)
             setOnClickPendingIntent(R.id.notif_btn_play_pause, playPausePending)
             setOnClickPendingIntent(R.id.notif_btn_next, nextPending)
-            setOnClickPendingIntent(R.id.notif_btn_repeat, repeatPending)
+            setOnClickPendingIntent(R.id.notif_btn_repeat, rightSlotPending)
             setOnClickPendingIntent(R.id.notif_btn_close, stopPending)
+
+            if (openAppPending != null) {
+                setOnClickPendingIntent(R.id.notif_artwork, openAppPending)
+                setOnClickPendingIntent(R.id.notif_title, openAppPending)
+                setOnClickPendingIntent(R.id.notif_subtitle, openAppPending)
+                setOnClickPendingIntent(R.id.notif_badge, openAppPending)
+            }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             builder.setCustomContentView(compactView)
             builder.setCustomBigContentView(expandedView)
             builder.setCustomHeadsUpContentView(compactView)
-            // Use DecoratedCustomViewStyle only when desired; leaving pure full-bleed custom view
-            // makes every single skin look dramatically distinct in the Android shade!
         } else {
             @Suppress("DEPRECATION")
             builder.setContent(compactView)
@@ -568,6 +779,30 @@ object NotificationStyleStudio {
                     shader = LinearGradient(0f, 0f, wf, 0f, rainbow, null, Shader.TileMode.CLAMP)
                 }
                 c.drawRoundRect(RectF(2f, 2f, wf - 2f, hf - 2f), radius, radius, borderPaint)
+            }
+
+            HybridNotificationStyle.FLAT_CLEAN_MODERN -> {
+                // Ultra-clean flat matte surface with crisp left accent bar & subtle 1.5px hairline
+                val stripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = primary }
+                c.drawRoundRect(RectF(0f, 18f, 7f, hf - 18f), 4f, 4f, stripePaint)
+                drawGlowBorder(c, wf, hf, radius, 0x22FFFFFF, 0x22FFFFFF, 1.5f)
+            }
+
+            HybridNotificationStyle.SEEK_10S_CINEMA -> {
+                // Cinema timeline ruler tick marks along top edge for 10-second precision feel
+                val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = applyAlpha(primary, 64)
+                    strokeWidth = 2f
+                }
+                var tx = 24f
+                var idx = 0
+                while (tx < wf - 24f) {
+                    val th = if (idx % 5 == 0) 14f else 7f
+                    c.drawLine(tx, 6f, tx, 6f + th, tickPaint)
+                    tx += 18f
+                    idx++
+                }
+                drawGlowBorder(c, wf, hf, radius, primary, secondary, 3f)
             }
 
             HybridNotificationStyle.SYSTEM_PRO_MEDIA -> {

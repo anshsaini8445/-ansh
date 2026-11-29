@@ -97,11 +97,13 @@ fun MusicPlayerScreen(
     onBackClick: () -> Unit = {},
     onOpenEqualizer: () -> Unit = {},
     onOpenTurboShare: () -> Unit = {},
+    onOpenSyncMusicParty: () -> Unit = {},
     accentColor: Color = HybridEmerald,
     onBack: () -> Unit = onBackClick,
     onOpenHybridShareForItem: (MediaItem) -> Unit = { _ -> onOpenTurboShare() }
 ) {
     val context = LocalContext.current
+    val syncPartyRole by com.example.helpers.HybridSyncMusicEngine.role.collectAsState()
     val nowPlaying by viewModel.nowPlaying.collectAsState()
     val musicItems by viewModel.musicItems.collectAsState()
     val videoItems by viewModel.videoItems.collectAsState()
@@ -354,71 +356,104 @@ fun MusicPlayerScreen(
                         }
                     }
 
-                    // Compact Cover / Lyrics Switcher (hides 3D Mascot tab in Simple Mode)
+                    val isSyncLive = syncPartyRole != com.example.helpers.SyncPartyRole.IDLE
                     Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(if (isSimpleMode) 12.dp else 18.dp))
-                            .background(
-                                if (isSimpleMode) com.example.ui.components.SimpleModeUiState.surfaceColor()
-                                else Color.White.copy(alpha = 0.08f)
-                            )
-                            .border(
-                                width = if (isSimpleMode) 0.7.dp else 1.dp,
-                                color = if (isSimpleMode) com.example.ui.components.SimpleModeUiState.dividerColor()
-                                else Color.White.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(if (isSimpleMode) 12.dp else 18.dp)
-                            )
-                            .padding(3.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val activePillColor = if (isSimpleMode) simpleAccent else HybridEmerald
-                        val coverSelected = centerMode == CenterDisplayMode.TURNTABLE || (isSimpleMode && centerMode == CenterDisplayMode.MASCOT_STAGE)
+                        // 1-Tap Sync Music Party Shortcut
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(if (isSimpleMode) 9.dp else 15.dp))
-                                .background(if (coverSelected) activePillColor else Color.Transparent)
-                                .clickable { centerMode = CenterDisplayMode.TURNTABLE }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSyncLive) HybridEmerald.copy(alpha = 0.24f)
+                                    else if (isSimpleMode) com.example.ui.components.SimpleModeUiState.surfaceColor()
+                                    else Color.White.copy(alpha = 0.08f)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isSyncLive) HybridEmerald else Color.White.copy(alpha = 0.16f),
+                                    shape = CircleShape
+                                )
+                                .clickable(onClick = onOpenSyncMusicParty)
+                                .testTag("music_player_sync_party_btn"),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Album,
-                                contentDescription = "Album Disc",
-                                tint = if (coverSelected) Color.Black else Color.White,
-                                modifier = Modifier.size(17.dp)
+                                imageVector = Icons.Default.SpeakerGroup,
+                                contentDescription = "Sync Music Party",
+                                tint = if (isSyncLive) HybridEmerald else Color.White,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                        if (!isSimpleMode) {
+
+                        // Compact Cover / Lyrics Switcher (hides 3D Mascot tab in Simple Mode)
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(if (isSimpleMode) 12.dp else 18.dp))
+                                .background(
+                                    if (isSimpleMode) com.example.ui.components.SimpleModeUiState.surfaceColor()
+                                    else Color.White.copy(alpha = 0.08f)
+                                )
+                                .border(
+                                    width = if (isSimpleMode) 0.7.dp else 1.dp,
+                                    color = if (isSimpleMode) com.example.ui.components.SimpleModeUiState.dividerColor()
+                                    else Color.White.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(if (isSimpleMode) 12.dp else 18.dp)
+                                )
+                                .padding(3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val activePillColor = if (isSimpleMode) simpleAccent else HybridEmerald
+                            val coverSelected = centerMode == CenterDisplayMode.TURNTABLE || (isSimpleMode && centerMode == CenterDisplayMode.MASCOT_STAGE)
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(15.dp))
-                                    .background(if (centerMode == CenterDisplayMode.MASCOT_STAGE) HybridEmerald else Color.Transparent)
-                                    .clickable { centerMode = CenterDisplayMode.MASCOT_STAGE }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    .clip(RoundedCornerShape(if (isSimpleMode) 9.dp else 15.dp))
+                                    .background(if (coverSelected) activePillColor else Color.Transparent)
+                                    .clickable { centerMode = CenterDisplayMode.TURNTABLE }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = "🧸 3D",
-                                    color = if (centerMode == CenterDisplayMode.MASCOT_STAGE) Color.Black else Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 11.sp
+                                Icon(
+                                    imageVector = Icons.Default.Album,
+                                    contentDescription = "Album Disc",
+                                    tint = if (coverSelected) Color.Black else Color.White,
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(if (isSimpleMode) 9.dp else 15.dp))
-                                .background(if (centerMode == CenterDisplayMode.LYRICS) activePillColor else Color.Transparent)
-                                .clickable { centerMode = CenterDisplayMode.LYRICS }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Lyrics,
-                                contentDescription = "Synced Lyrics",
-                                tint = if (centerMode == CenterDisplayMode.LYRICS) Color.Black else Color.White,
-                                modifier = Modifier.size(17.dp)
-                            )
+                            if (!isSimpleMode) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(15.dp))
+                                        .background(if (centerMode == CenterDisplayMode.MASCOT_STAGE) HybridEmerald else Color.Transparent)
+                                        .clickable { centerMode = CenterDisplayMode.MASCOT_STAGE }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "🧸 3D",
+                                        color = if (centerMode == CenterDisplayMode.MASCOT_STAGE) Color.Black else Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(if (isSimpleMode) 9.dp else 15.dp))
+                                    .background(if (centerMode == CenterDisplayMode.LYRICS) activePillColor else Color.Transparent)
+                                    .clickable { centerMode = CenterDisplayMode.LYRICS }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lyrics,
+                                    contentDescription = "Synced Lyrics",
+                                    tint = if (centerMode == CenterDisplayMode.LYRICS) Color.Black else Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
                     }
                 }

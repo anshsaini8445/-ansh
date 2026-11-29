@@ -184,12 +184,16 @@ class HybridCoreEngineTests {
     }
 
     @Test
-    fun `notificationStyleStudio persists styles and applies all 11 skins with artwork caching`() {
+    fun `notificationStyleStudio persists styles and applies all 13 skins with artwork caching`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        assertEquals(11, HybridNotificationStyle.entries.size)
+        assertEquals(13, HybridNotificationStyle.entries.size)
 
         NotificationStyleStudio.saveStyle(context, HybridNotificationStyle.VINYL_DISC_CLUB.id)
         assertEquals(HybridNotificationStyle.VINYL_DISC_CLUB, NotificationStyleStudio.getSavedStyle(context))
+        NotificationStyleStudio.saveStyle(context, HybridNotificationStyle.FLAT_CLEAN_MODERN.id)
+        assertEquals(HybridNotificationStyle.FLAT_CLEAN_MODERN, NotificationStyleStudio.getSavedStyle(context))
+        NotificationStyleStudio.saveStyle(context, HybridNotificationStyle.SEEK_10S_CINEMA.id)
+        assertEquals(HybridNotificationStyle.SEEK_10S_CINEMA, NotificationStyleStudio.getSavedStyle(context))
         NotificationStyleStudio.saveStyle(context, HybridNotificationStyle.SYSTEM_PRO_MEDIA.id)
         assertEquals(HybridNotificationStyle.SYSTEM_PRO_MEDIA, NotificationStyleStudio.getSavedStyle(context))
 
@@ -221,14 +225,19 @@ class HybridCoreEngineTests {
                     isPlaying = true,
                     positionMs = 45_000L,
                     durationMs = 180_000L,
+                    playbackSpeed = 1.25f,
                     isShuffle = true,
                     repeatMode = 1,
-                    shufflePending = pi,
+                    isFavorite = true,
+                    leftSlotPending = pi,
                     prevPending = pi,
                     playPausePending = pi,
                     nextPending = pi,
-                    repeatPending = pi,
-                    stopPending = pi
+                    rightSlotPending = pi,
+                    rewind10sPending = pi,
+                    ffwd10sPending = pi,
+                    stopPending = pi,
+                    openAppPending = pi
                 )
                 val built = builder.build()
                 assertNotNull(built)

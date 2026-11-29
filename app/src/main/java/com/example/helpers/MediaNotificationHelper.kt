@@ -68,7 +68,13 @@ object MediaNotificationHelper {
     const val ACTION_MEDIA_FFWD_10S = "com.example.action.MEDIA_FFWD_10S"
     const val ACTION_MEDIA_NEXT = "com.example.action.MEDIA_NEXT"
     const val ACTION_MEDIA_REPEAT = "com.example.action.MEDIA_REPEAT"
+    const val ACTION_MEDIA_FAVORITE = "com.example.action.MEDIA_FAVORITE"
+    const val ACTION_MEDIA_SPEED = "com.example.action.MEDIA_SPEED"
     const val ACTION_MEDIA_STOP = "com.example.action.MEDIA_STOP"
+
+    const val EXTRA_OPEN_FROM_NOTIFICATION = "com.example.extra.OPEN_FROM_NOTIFICATION"
+    const val EXTRA_OPEN_IS_BG_VIDEO = "com.example.extra.OPEN_IS_BG_VIDEO"
+    const val EXTRA_OPEN_MEDIA_PATH = "com.example.extra.OPEN_MEDIA_PATH"
 
     interface ControlDelegate {
         fun onNotificationPlayPause()
@@ -82,6 +88,8 @@ object MediaNotificationHelper {
         fun onNotificationStop()
         fun onNotificationToggleShuffle() {}
         fun onNotificationToggleRepeat() {}
+        fun onNotificationToggleFavorite() {}
+        fun onNotificationCycleSpeed() {}
     }
 
     private var delegateRef: WeakReference<ControlDelegate>? = null
@@ -131,6 +139,8 @@ object MediaNotificationHelper {
             ACTION_MEDIA_NEXT -> delegate.onNotificationNext()
             ACTION_MEDIA_PREV -> delegate.onNotificationPrevious()
             ACTION_MEDIA_REPEAT -> delegate.onNotificationToggleRepeat()
+            ACTION_MEDIA_FAVORITE -> delegate.onNotificationToggleFavorite()
+            ACTION_MEDIA_SPEED -> delegate.onNotificationCycleSpeed()
             ACTION_MEDIA_STOP -> {
                 delegate.onNotificationStop()
                 cancelNotification(context)
@@ -270,6 +280,7 @@ object MediaNotificationHelper {
         playbackSpeed: Float,
         isShuffle: Boolean,
         repeatMode: Int,
+        isFavorite: Boolean,
         contentIntentActivity: Class<*>?
     ): Bitmap {
         val cacheKey = "$path|$title|$isVideo"
@@ -357,6 +368,7 @@ object MediaNotificationHelper {
                                 playbackSpeed = playbackSpeed,
                                 isShuffle = isShuffle,
                                 repeatMode = repeatMode,
+                                isFavorite = isFavorite,
                                 contentIntentActivity = contentIntentActivity
                             )
                         }
@@ -486,6 +498,7 @@ object MediaNotificationHelper {
         playbackSpeed: Float = 1.0f,
         isShuffle: Boolean = false,
         repeatMode: Int = 0, // 0 = Order List, 1 = Repeat All, 2 = Repeat One
+        isFavorite: Boolean = false,
         contentIntentActivity: Class<*>? = null
     ): Notification {
         ensureChannel(context)
@@ -506,24 +519,32 @@ object MediaNotificationHelper {
             playbackSpeed = playbackSpeed,
             isShuffle = isShuffle,
             repeatMode = repeatMode,
+            isFavorite = isFavorite,
             contentIntentActivity = contentIntentActivity
         )
 
         val safeDuration = if (durationMs > 0L) durationMs else 180_000L
         val safePosition = positionMs.coerceIn(0L, safeDuration)
 
-        val repeatLabel = when (repeatMode) {
-            2 -> "Repeat 1"
-            1 -> "Repeat All"
-            else -> "Repeat Off"
-        }
-        val repeatIconRes = when (repeatMode) {
-            2 -> R.drawable.ic_notif_repeat_one
-            1 -> R.drawable.ic_notif_repeat
-            else -> R.drawable.ic_notif_repeat_off
-        }
-        val shuffleLabel = if (isShuffle) "Shuffle ON" else "Shuffle OFF"
-        val shuffleIconRes = if (isShuffle) R.drawable.ic_notif_shuffle_on else R.drawable.ic_notif_shuffle
+        val activeStyle = NotificationStyleStudio.getSavedStyle(context)
+        val leftSlot = NotificationStyleStudio.getSavedLeftSlot(context)
+        val rightSlot = NotificationStyleStudio.getSavedRightSlot(context)
+        val compactUse10s = NotificationStyleStudio.isCompact10sSeekEnabled(context)
+
+        val leftSpec = NotificationStyleStudio.resolveSlotSpec(
+            slot = leftSlot,
+            isShuffle = isShuffle,
+            repeatMode = repeatMode,
+            isFavorite = isFavorite,
+            playbackSpeed = playbackSpeed
+        )
+        val rightSpec = NotificationStyleStudio.resolveSlotSpec(
+            slot = rightSlot,
+            isShuffle = isShuffle,
+            repeatMode = repeatMode,
+            isFavorite = isFavorite,
+            playbackSpeed = playbackSpeed
+        )
 
         // Update MediaSession metadata & seekbar state
         val metadata = MediaMetadata.Builder()
@@ -555,58 +576,69 @@ object MediaNotificationHelper {
                 if (isPlaying) playbackSpeed else 0f,
                 SystemClock.elapsedRealtime()
             )
-            // Custom actions for Android 11–17 system media player controls:
-            // Slot 1 (Far Left) = Shuffle, Slot 2 (Far Right) = Repeat
+            // Dynamic Custom Actions for Android 11–17 system media player controls:
+            // Slot 1 (Far Left) & Slot 2 (Far Right) match the user's live customized buttons!
             .addCustomAction(
                 PlaybackState.CustomAction.Builder(
-                    ACTION_MEDIA_SHUFFLE,
-                    shuffleLabel,
-                    shuffleIconRes
+                    leftSpec.actionId,
+                    leftSpec.label,
+                    leftSpec.iconRes
                 ).build()
             )
             .addCustomAction(
                 PlaybackState.CustomAction.Builder(
-                    ACTION_MEDIA_REPEAT,
-                    repeatLabel,
-                    repeatIconRes
+                    rightSpec.actionId,
+                    rightSpec.label,
+                    rightSpec.iconRes
                 ).build()
             )
-            // Secondary custom actions for -10s / +10s seek
-            .addCustomAction(
+
+        // Add complementary quick actions if not already in Left/Right slots
+        val addedActions = hashSetOf(leftSpec.actionId, rightSpec.actionId)
+        if (ACTION_MEDIA_REWIND_10S !in addedActions) {
+            playbackStateBuilder.addCustomAction(
                 PlaybackState.CustomAction.Builder(
                     ACTION_MEDIA_REWIND_10S,
                     "-10s",
                     R.drawable.ic_notif_rewind
                 ).build()
             )
-            .addCustomAction(
+        }
+        if (ACTION_MEDIA_FFWD_10S !in addedActions) {
+            playbackStateBuilder.addCustomAction(
                 PlaybackState.CustomAction.Builder(
                     ACTION_MEDIA_FFWD_10S,
                     "+10s",
                     R.drawable.ic_notif_ffwd
                 ).build()
             )
+        }
 
         session.setPlaybackState(playbackStateBuilder.build())
 
         val openAppIntent = contentIntentActivity?.let {
             val intent = Intent(context, it).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_FROM_NOTIFICATION, true)
+                putExtra(EXTRA_OPEN_IS_BG_VIDEO, isVideo)
+                putExtra(EXTRA_OPEN_MEDIA_PATH, mediaPath)
             }
             PendingIntent.getActivity(
                 context,
-                100,
+                if (isVideo) 101 else 100,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
         }
 
-        val shufflePending = buildActionPendingIntent(context, ACTION_MEDIA_SHUFFLE, 201)
+        val leftSlotPending = buildActionPendingIntent(context, leftSpec.actionId, 201)
         val prevPending = buildActionPendingIntent(context, ACTION_MEDIA_PREV, 202)
         val playPausePending = buildActionPendingIntent(context, ACTION_MEDIA_PLAY_PAUSE, 203)
         val nextPending = buildActionPendingIntent(context, ACTION_MEDIA_NEXT, 204)
-        val repeatPending = buildActionPendingIntent(context, ACTION_MEDIA_REPEAT, 205)
+        val rightSlotPending = buildActionPendingIntent(context, rightSpec.actionId, 205)
         val stopPending = buildActionPendingIntent(context, ACTION_MEDIA_STOP, 206)
+        val rewind10sPending = buildActionPendingIntent(context, ACTION_MEDIA_REWIND_10S, 207)
+        val ffwd10sPending = buildActionPendingIntent(context, ACTION_MEDIA_FFWD_10S, 208)
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(context, CHANNEL_ID)
@@ -615,13 +647,11 @@ object MediaNotificationHelper {
             Notification.Builder(context)
         }
 
-        val activeStyle = NotificationStyleStudio.getSavedStyle(context)
-
         builder
             .setSmallIcon(R.drawable.ic_notif_play)
             .setLargeIcon(artwork)
             .setContentTitle(title)
-            .setContentText("$subtitle • $shuffleLabel • $repeatLabel")
+            .setContentText("$subtitle • ${leftSpec.label} • ${rightSpec.label}")
             .setSubText(if (isVideo) "🎬 Video Background Audio" else "🎵 Hybrid Audio • ${activeStyle.titleEn}")
             .setColor(activeStyle.primaryColorHex.toInt())
             .setColorized(true)
@@ -632,12 +662,12 @@ object MediaNotificationHelper {
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setDeleteIntent(stopPending)
-            // 0 (Far Left): Shuffle (🔀)
+            // 0 (Far Left): User-selected live Left Slot
             .addAction(
                 Notification.Action.Builder(
-                    Icon.createWithResource(context, shuffleIconRes),
-                    shuffleLabel,
-                    shufflePending
+                    Icon.createWithResource(context, leftSpec.iconRes),
+                    leftSpec.label,
+                    leftSlotPending
                 ).build()
             )
             // 1: Previous Track (⏮)
@@ -667,12 +697,12 @@ object MediaNotificationHelper {
                     nextPending
                 ).build()
             )
-            // 4 (Far Right): Repeat (🔁 / 🔂)
+            // 4 (Far Right): User-selected live Right Slot
             .addAction(
                 Notification.Action.Builder(
-                    Icon.createWithResource(context, repeatIconRes),
-                    repeatLabel,
-                    repeatPending
+                    Icon.createWithResource(context, rightSpec.iconRes),
+                    rightSpec.label,
+                    rightSlotPending
                 ).build()
             )
 
@@ -688,14 +718,22 @@ object MediaNotificationHelper {
             isPlaying = isPlaying,
             positionMs = safePosition,
             durationMs = safeDuration,
+            playbackSpeed = playbackSpeed,
             isShuffle = isShuffle,
             repeatMode = repeatMode,
-            shufflePending = shufflePending,
+            isFavorite = isFavorite,
+            leftSlot = leftSlot,
+            rightSlot = rightSlot,
+            compactUse10sSeek = compactUse10s,
+            leftSlotPending = leftSlotPending,
             prevPending = prevPending,
             playPausePending = playPausePending,
             nextPending = nextPending,
-            repeatPending = repeatPending,
-            stopPending = stopPending
+            rightSlotPending = rightSlotPending,
+            rewind10sPending = rewind10sPending,
+            ffwd10sPending = ffwd10sPending,
+            stopPending = stopPending,
+            openAppPending = openAppIntent
         )
 
         if (openAppIntent != null) {
@@ -717,6 +755,7 @@ object MediaNotificationHelper {
         playbackSpeed: Float = 1.0f,
         isShuffle: Boolean = false,
         repeatMode: Int = 0,
+        isFavorite: Boolean = false,
         contentIntentActivity: Class<*>? = null
     ) {
         val notification = buildMediaNotification(
@@ -731,6 +770,7 @@ object MediaNotificationHelper {
             playbackSpeed = playbackSpeed,
             isShuffle = isShuffle,
             repeatMode = repeatMode,
+            isFavorite = isFavorite,
             contentIntentActivity = contentIntentActivity
         )
         lastNotification = notification

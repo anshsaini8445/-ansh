@@ -90,6 +90,7 @@ fun AudioLibraryScreen(
     onOpenStudioPlayer: () -> Unit = {},
     onOpenEqualizer: () -> Unit = {},
     onOpenTurboShare: () -> Unit = {},
+    onOpenSyncMusicParty: () -> Unit = {},
     onHybridShareItem: (MediaItem) -> Unit = { _ -> onOpenTurboShare() },
     onOpenFullMusicPlayer: () -> Unit = onOpenStudioPlayer,
     onOpenHybridShareForItem: (MediaItem) -> Unit = onHybridShareItem
@@ -101,6 +102,8 @@ fun AudioLibraryScreen(
     val playlists by viewModel.playlists.collectAsState()
     val nowPlaying by viewModel.nowPlaying.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
+    val syncPartyRole by com.example.helpers.HybridSyncMusicEngine.role.collectAsState()
+    val syncPartyGuests by com.example.helpers.HybridSyncMusicEngine.connectedGuests.collectAsState()
     val audioSortOrder by viewModel.audioSortOrder.collectAsState()
     val selectedLanguage by viewModel.selectedLanguage.collectAsState()
     val activeTheme by viewModel.activeTheme.collectAsState()
@@ -386,12 +389,26 @@ fun AudioLibraryScreen(
                     )
                 }
 
+                val isSyncPartyLive = syncPartyRole != com.example.helpers.SyncPartyRole.IDLE
                 if (isSimpleMode) {
                     // Clean MX/PLAYit Top Toolbar Icons (All features 1-tap accessible)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        IconButton(
+                            onClick = onOpenSyncMusicParty,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("audio_sync_party_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SpeakerGroup,
+                                contentDescription = if (isHindi) "सिंक पार्टी" else "Sync Music Party",
+                                tint = if (isSyncPartyLive) simpleAccent else simpleMuted,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
                         IconButton(
                             onClick = onOpenEqualizer,
                             modifier = Modifier
@@ -434,6 +451,44 @@ fun AudioLibraryScreen(
                                 modifier = Modifier.size(21.dp)
                             )
                         }
+                    }
+                } else {
+                    // 1-Tap Sync Party Pill in Full Hybrid Header
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (isSyncPartyLive) HybridEmerald.copy(alpha = 0.22f)
+                                else Color.White.copy(alpha = 0.08f)
+                            )
+                            .border(
+                                1.dp,
+                                if (isSyncPartyLive) HybridEmerald else HybridCyan.copy(alpha = 0.45f),
+                                RoundedCornerShape(50)
+                            )
+                            .clickable(onClick = onOpenSyncMusicParty)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("audio_sync_party_btn"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SpeakerGroup,
+                            contentDescription = "Sync Music Party",
+                            tint = if (isSyncPartyLive) HybridEmerald else HybridCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = when (syncPartyRole) {
+                                com.example.helpers.SyncPartyRole.HOST -> "LIVE ${syncPartyGuests.size}/5"
+                                com.example.helpers.SyncPartyRole.GUEST -> "SYNCED"
+                                com.example.helpers.SyncPartyRole.IDLE -> if (isHindi) "पार्टी" else "Party"
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
                     }
                 }
             }

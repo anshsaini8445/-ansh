@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.helpers.HybridNotificationStyle
+import com.example.helpers.NotificationSlotAction
 import com.example.ui.components.LiquidGlassBox
 import com.example.ui.components.LiquidGlassIconOrb
 import com.example.ui.i18n.WorldLanguageEngine
@@ -58,6 +59,9 @@ fun NotificationStyleStudioScreen(
     val selectedLanguage by viewModel.selectedLanguage.collectAsState()
     val isHindi = remember(selectedLanguage) { WorldLanguageEngine.isHindiActive(selectedLanguage) }
     val activeStyleId by viewModel.notificationStyleId.collectAsState()
+    val leftSlot by viewModel.notificationLeftSlot.collectAsState()
+    val rightSlot by viewModel.notificationRightSlot.collectAsState()
+    val compact10sSeek by viewModel.notificationCompact10sSeek.collectAsState()
     val nowPlaying by viewModel.nowPlaying.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
     val musicList by viewModel.musicItems.collectAsState()
@@ -76,7 +80,7 @@ fun NotificationStyleStudioScreen(
 
     var selectedCategory by remember { mutableStateOf("All") }
     val categories = remember {
-        listOf("All", "Neon", "DJ", "Glass", "Minimal", "Retro", "Luxury", "Classic")
+        listOf("All", "Flat", "10-Sec", "Neon", "DJ", "Glass", "Minimal", "Retro", "Luxury", "Classic")
     }
     val filteredStyles = remember(selectedCategory) {
         if (selectedCategory == "All") {
@@ -140,7 +144,7 @@ fun NotificationStyleStudioScreen(
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (isHindi) "नोटिफिकेशन विजेट्स (11)" else "Notification Widgets (11)",
+                    text = if (isHindi) "नोटिफिकेशन विजेट्स (${HybridNotificationStyle.entries.size})" else "Notification Widgets (${HybridNotificationStyle.entries.size})",
                     color = Color.White,
                     fontWeight = FontWeight.Black,
                     fontSize = 19.sp,
@@ -295,13 +299,40 @@ fun NotificationStyleStudioScreen(
             )
         }
 
-        // 11 Live Visual Notification Style Cards
+        // 13 Live Visual Notification Style Cards + Live A-to-Z Button Customizer
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            itemsIndexed(filteredStyles, key = { _, item -> item.id }) { index, style ->
+            item(key = "live_button_customizer") {
+                LiveNotificationButtonCustomizerCard(
+                    isHindi = isHindi,
+                    accent = activeStyle.primaryComposeColor,
+                    leftSlot = leftSlot,
+                    rightSlot = rightSlot,
+                    compact10sSeek = compact10sSeek,
+                    onSelectLeftSlot = { slot ->
+                        viewModel.setNotificationLeftSlot(slot, pushLivePreview = hasNotifPermission)
+                    },
+                    onSelectRightSlot = { slot ->
+                        viewModel.setNotificationRightSlot(slot, pushLivePreview = hasNotifPermission)
+                    },
+                    onToggleCompact10s = { enabled ->
+                        viewModel.setNotificationCompact10sSeek(enabled, pushLivePreview = hasNotifPermission)
+                    },
+                    onApplyPreset = { l, r, c10 ->
+                        viewModel.applyNotificationSlotPreset(l, r, c10, pushLivePreview = hasNotifPermission)
+                        Toast.makeText(
+                            context,
+                            if (isHindi) "✅ लाइव नोटिफिकेशन बटन अपडेट हो गए!" else "✅ Live notification controls updated!",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                )
+            }
+
+            itemsIndexed(filteredStyles, key = { _, item -> item.id }) { _, style ->
                 val isApplied = style.id == activeStyle.id
                 NotificationWidgetPreviewCard(
                     indexNumber = HybridNotificationStyle.entries.indexOf(style) + 1,
@@ -311,7 +342,17 @@ fun NotificationStyleStudioScreen(
                     trackTitle = previewTitle,
                     trackArtist = previewArtist,
                     isPlaying = isPlaying,
+                    leftSlot = leftSlot,
+                    rightSlot = rightSlot,
                     onApplyClick = {
+                        if (style == HybridNotificationStyle.SEEK_10S_CINEMA) {
+                            viewModel.applyNotificationSlotPreset(
+                                left = NotificationSlotAction.REWIND_10S,
+                                right = NotificationSlotAction.FFWD_10S,
+                                compact10s = true,
+                                pushLivePreview = false
+                            )
+                        }
                         if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             viewModel.selectNotificationStyle(style.id, pushLivePreview = false)
                             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -332,6 +373,216 @@ fun NotificationStyleStudioScreen(
 }
 
 @Composable
+private fun LiveNotificationButtonCustomizerCard(
+    isHindi: Boolean,
+    accent: Color,
+    leftSlot: NotificationSlotAction,
+    rightSlot: NotificationSlotAction,
+    compact10sSeek: Boolean,
+    onSelectLeftSlot: (NotificationSlotAction) -> Unit,
+    onSelectRightSlot: (NotificationSlotAction) -> Unit,
+    onToggleCompact10s: (Boolean) -> Unit,
+    onApplyPreset: (NotificationSlotAction, NotificationSlotAction, Boolean) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xFF101A28))
+            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+            .padding(12.dp)
+            .testTag("notif_live_customizer_card"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isHindi) "🎛️ लाइव नोटिफिकेशन बटन कस्टमाइज़र (A–Z)" else "🎛️ Live Notification Buttons (A–Z)",
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.5.sp
+                )
+                Text(
+                    text = if (isHindi) "स्लाइड करके रैंडम, रिपीट, -10s/+10s, फेवरेट या स्पीड लगाएं"
+                    else "Slide & pick Shuffle, Repeat, -10s/+10s, Favorite or Speed live",
+                    color = Color.White.copy(alpha = 0.65f),
+                    fontSize = 11.sp
+                )
+            }
+        }
+
+        // Quick 1-Tap Presets
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val presets = listOf(
+                Triple(
+                    if (isHindi) "🔀 रैंडम + 🔁 रिपीट" else "🔀 Shuffle + 🔁 Repeat",
+                    NotificationSlotAction.SHUFFLE to NotificationSlotAction.REPEAT,
+                    false
+                ),
+                Triple(
+                    if (isHindi) "⏪ -10s / +10s ⏩" else "⏪ -10s / +10s ⏩",
+                    NotificationSlotAction.REWIND_10S to NotificationSlotAction.FFWD_10S,
+                    true
+                ),
+                Triple(
+                    if (isHindi) "❤️ फेवरेट + ⚡ स्पीड" else "❤️ Fav + ⚡ Speed",
+                    NotificationSlotAction.FAVORITE to NotificationSlotAction.SPEED,
+                    false
+                ),
+                Triple(
+                    if (isHindi) "🔀 रैंडम + ❤️ फेवरेट" else "🔀 Shuffle + ❤️ Fav",
+                    NotificationSlotAction.SHUFFLE to NotificationSlotAction.FAVORITE,
+                    false
+                )
+            )
+            presets.forEach { (label, pair, c10) ->
+                val active = leftSlot == pair.first && rightSlot == pair.second && compact10sSeek == c10
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (active) accent else Color.White.copy(alpha = 0.08f))
+                        .border(1.dp, if (active) Color.White else Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
+                        .clickable { onApplyPreset(pair.first, pair.second, c10) }
+                        .padding(horizontal = 11.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = label,
+                        color = if (active) Color.Black else Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        // Left Slot Slide Picker
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                text = if (isHindi) "बायाँ बटन (Left Slot): ${leftSlot.labelHi}" else "Left Button Slot: ${leftSlot.labelEn}",
+                color = HybridCyan,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                NotificationSlotAction.entries.forEach { slot ->
+                    val selected = slot == leftSlot
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f))
+                            .border(
+                                1.dp,
+                                if (selected) accent else Color.White.copy(alpha = 0.14f),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable { onSelectLeftSlot(slot) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("notif_left_slot_${slot.id}")
+                    ) {
+                        Text(
+                            text = "${slot.shortTag} ${if (isHindi) slot.labelHi else slot.labelEn}",
+                            color = if (selected) accent else Color.White.copy(alpha = 0.85f),
+                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        // Right Slot Slide Picker
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                text = if (isHindi) "दायाँ बटन (Right Slot): ${rightSlot.labelHi}" else "Right Button Slot: ${rightSlot.labelEn}",
+                color = HybridEmerald,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                NotificationSlotAction.entries.forEach { slot ->
+                    val selected = slot == rightSlot
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f))
+                            .border(
+                                1.dp,
+                                if (selected) accent else Color.White.copy(alpha = 0.14f),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable { onSelectRightSlot(slot) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("notif_right_slot_${slot.id}")
+                    ) {
+                        Text(
+                            text = "${slot.shortTag} ${if (isHindi) slot.labelHi else slot.labelEn}",
+                            color = if (selected) accent else Color.White.copy(alpha = 0.85f),
+                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        // Compact Mode -10s / +10s Toggle
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.White.copy(alpha = 0.05f))
+                .clickable { onToggleCompact10s(!compact10sSeek) }
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .testTag("notif_compact_10s_toggle"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isHindi) "कॉम्पैक्ट बार में -10s / +10s लगाएं" else "Use -10s / +10s in Compact Notification",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.5.sp
+                )
+                Text(
+                    text = if (isHindi) "ऑन करने पर छोटे नोटिफिकेशन में भी 10 सेकंड स्किप चलेगा"
+                    else "Replaces Prev/Next with instant -10s / +10s jump in compact bar",
+                    color = Color.White.copy(alpha = 0.6f),
+                    fontSize = 10.sp
+                )
+            }
+            Switch(
+                checked = compact10sSeek,
+                onCheckedChange = onToggleCompact10s,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.Black,
+                    checkedTrackColor = accent
+                )
+            )
+        }
+    }
+}
+
+@Composable
 private fun NotificationWidgetPreviewCard(
     indexNumber: Int,
     style: HybridNotificationStyle,
@@ -340,6 +591,8 @@ private fun NotificationWidgetPreviewCard(
     trackTitle: String,
     trackArtist: String,
     isPlaying: Boolean,
+    leftSlot: NotificationSlotAction,
+    rightSlot: NotificationSlotAction,
     onApplyClick: () -> Unit
 ) {
     val primary = style.primaryComposeColor
@@ -522,6 +775,24 @@ private fun NotificationWidgetPreviewCard(
                             )
                         }
                     }
+                    HybridNotificationStyle.FLAT_CLEAN_MODERN -> {
+                        drawRoundRect(
+                            color = primary,
+                            topLeft = Offset(0f, h * 0.16f),
+                            size = Size(5f, h * 0.68f),
+                            cornerRadius = CornerRadius(4f, 4f)
+                        )
+                    }
+                    HybridNotificationStyle.SEEK_10S_CINEMA -> {
+                        var tx = 16f
+                        var i = 0
+                        while (tx < w - 16f) {
+                            val th = if (i % 5 == 0) 10f else 5f
+                            drawLine(primary.copy(alpha = 0.35f), Offset(tx, 4f), Offset(tx, 4f + th), 1.5f)
+                            tx += 14f
+                            i++
+                        }
+                    }
                     else -> Unit
                 }
             }
@@ -618,7 +889,9 @@ private fun NotificationWidgetPreviewCard(
                             primary = primary,
                             iconColor = iconColor,
                             mutedColor = subtitleColor,
-                            isPlaying = isPlaying
+                            isPlaying = isPlaying,
+                            leftSlot = leftSlot,
+                            rightSlot = rightSlot
                         )
                     }
                 }
@@ -707,12 +980,14 @@ private fun NotificationWidgetPreviewCard(
                         )
                     }
 
-                    // 5-button Pro Row: Shuffle | Prev | Play/Pause | Next | Repeat
+                    // 5-button Pro Row: Dynamic Left Slot | Prev | Play/Pause | Next | Dynamic Right Slot
                     PreviewFiveControlRow(
                         primary = primary,
                         iconColor = iconColor,
                         mutedColor = subtitleColor,
-                        isPlaying = isPlaying
+                        isPlaying = isPlaying,
+                        leftSlot = if (style == HybridNotificationStyle.SEEK_10S_CINEMA) NotificationSlotAction.REWIND_10S else leftSlot,
+                        rightSlot = if (style == HybridNotificationStyle.SEEK_10S_CINEMA) NotificationSlotAction.FFWD_10S else rightSlot
                     )
                 }
             }
@@ -725,14 +1000,25 @@ private fun PreviewFiveControlRow(
     primary: Color,
     iconColor: Color,
     mutedColor: Color,
-    isPlaying: Boolean
+    isPlaying: Boolean,
+    leftSlot: NotificationSlotAction,
+    rightSlot: NotificationSlotAction
 ) {
+    fun slotIcon(slot: NotificationSlotAction) = when (slot) {
+        NotificationSlotAction.SHUFFLE -> Icons.Default.Shuffle
+        NotificationSlotAction.REPEAT -> Icons.Default.Repeat
+        NotificationSlotAction.REWIND_10S -> Icons.Default.Replay10
+        NotificationSlotAction.FFWD_10S -> Icons.Default.Forward10
+        NotificationSlotAction.FAVORITE -> Icons.Default.Favorite
+        NotificationSlotAction.SPEED -> Icons.Default.Speed
+        NotificationSlotAction.CLOSE -> Icons.Default.Close
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Default.Shuffle, contentDescription = "Shuffle", tint = primary, modifier = Modifier.size(18.dp))
+        Icon(slotIcon(leftSlot), contentDescription = leftSlot.labelEn, tint = primary, modifier = Modifier.size(18.dp))
         Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = iconColor, modifier = Modifier.size(22.dp))
         Icon(
             imageVector = if (isPlaying) Icons.Default.PauseCircleFilled else Icons.Default.PlayCircleFilled,
@@ -741,6 +1027,6 @@ private fun PreviewFiveControlRow(
             modifier = Modifier.size(26.dp)
         )
         Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = iconColor, modifier = Modifier.size(22.dp))
-        Icon(Icons.Default.Repeat, contentDescription = "Repeat", tint = mutedColor, modifier = Modifier.size(18.dp))
+        Icon(slotIcon(rightSlot), contentDescription = rightSlot.labelEn, tint = primary.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
     }
 }

@@ -118,6 +118,8 @@
                 <action android:name="com.example.action.MEDIA_FFWD_10S" />
                 <action android:name="com.example.action.MEDIA_NEXT" />
                 <action android:name="com.example.action.MEDIA_REPEAT" />
+                <action android:name="com.example.action.MEDIA_FAVORITE" />
+                <action android:name="com.example.action.MEDIA_SPEED" />
                 <action android:name="com.example.action.MEDIA_STOP" />
             </intent-filter>
         </receiver>

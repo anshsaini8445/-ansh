@@ -58,13 +58,46 @@ enum class SyncPartyRole {
     GUEST
 }
 
+enum class SyncSpeakerChannel(val shortLabel: String, val displayLabel: String) {
+    STEREO("Stereo", "Full Stereo"),
+    LEFT("L", "Left Speaker"),
+    RIGHT("R", "Right Speaker"),
+    SUB_BASS("Bass+", "Sub Bass Boost");
+
+    fun next(): SyncSpeakerChannel {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+
+    companion object {
+        fun fromWireName(raw: String?): SyncSpeakerChannel {
+            return entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: STEREO
+        }
+    }
+}
+
+enum class SyncQualityLevel {
+    LOCKED,
+    GOOD,
+    ADJUSTING,
+    RECONNECTING
+}
+
+data class PartyReactionEvent(
+    val id: Long,
+    val senderName: String,
+    val emoji: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
 data class SyncGuestDevice(
     val id: String,
     val deviceName: String,
     val address: String,
     val transport: String, // "Hotspot / Wi-Fi" or "Bluetooth"
     val pingMs: Long = 12L,
-    val connectedAtMs: Long = System.currentTimeMillis()
+    val connectedAtMs: Long = System.currentTimeMillis(),
+    val speakerChannel: SyncSpeakerChannel = SyncSpeakerChannel.STEREO
 )
 
 data class DiscoveredSyncParty(
@@ -97,7 +130,8 @@ data class RemoteSyncTrackState(
     val speed: Float,
     val streamUrlOrLocalPath: String,
     val streamToken: String,
-    val estimatedLatencyMs: Long
+    val estimatedLatencyMs: Long,
+    val forceHardSync: Boolean = false
 )
 
 /**
@@ -126,6 +160,7 @@ object HybridSyncMusicEngine {
     interface GuestPlaybackListener {
         fun onRemoteSyncState(state: RemoteSyncTrackState)
         fun onDisconnectedFromHost(reason: String)
+        fun onSpeakerChannelChanged(channel: SyncSpeakerChannel) {}
     }
 
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -160,6 +195,24 @@ object HybridSyncMusicEngine {
     private val _guestManualOffsetMs = MutableStateFlow(0)
     val guestManualOffsetMs: StateFlow<Int> = _guestManualOffsetMs.asStateFlow()
 
+    private val _guestEstimatedDriftMs = MutableStateFlow(0L)
+    val guestEstimatedDriftMs: StateFlow<Long> = _guestEstimatedDriftMs.asStateFlow()
+
+    private val _guestSyncQuality = MutableStateFlow(SyncQualityLevel.GOOD)
+    val guestSyncQuality: StateFlow<SyncQualityLevel> = _guestSyncQuality.asStateFlow()
+
+    private val _isReconnecting = MutableStateFlow(false)
+    val isReconnecting: StateFlow<Boolean> = _isReconnecting.asStateFlow()
+
+    private val _hostSpeakerChannel = MutableStateFlow(SyncSpeakerChannel.STEREO)
+    val hostSpeakerChannel: StateFlow<SyncSpeakerChannel> = _hostSpeakerChannel.asStateFlow()
+
+    private val _guestSpeakerChannel = MutableStateFlow(SyncSpeakerChannel.STEREO)
+    val guestSpeakerChannel: StateFlow<SyncSpeakerChannel> = _guestSpeakerChannel.asStateFlow()
+
+    private val _latestReaction = MutableStateFlow<PartyReactionEvent?>(null)
+    val latestReaction: StateFlow<PartyReactionEvent?> = _latestReaction.asStateFlow()
+
     private val _isBluetoothHostActive = MutableStateFlow(false)
     val isBluetoothHostActive: StateFlow<Boolean> = _isBluetoothHostActive.asStateFlow()
 
@@ -171,6 +224,17 @@ object HybridSyncMusicEngine {
 
     @Volatile
     private var guestListener: GuestPlaybackListener? = null
+
+    // NTP-style sliding window clock offset calibration for Guest (HostClock - GuestClock)
+    private val rttSamples = ArrayDeque<Long>()
+    private val clockOffsetSamples = ArrayDeque<Long>()
+    @Volatile
+    private var calibratedClockOffsetMs: Long = 0L
+    @Volatile
+    private var hasClockCalibration: Boolean = false
+    @Volatile
+    private var activeGuestLineSender: ((String) -> Unit)? = null
+    private var reactionSequenceId: Long = 1L
 
     // Active Host Track Snapshot
     @Volatile
@@ -214,6 +278,162 @@ object HybridSyncMusicEngine {
 
     fun setGuestManualOffsetMs(offsetMs: Int) {
         _guestManualOffsetMs.value = offsetMs.coerceIn(-500, 500)
+    }
+
+    fun setHostSpeakerChannel(channel: SyncSpeakerChannel) {
+        _hostSpeakerChannel.value = channel
+        guestListener?.onSpeakerChannelChanged(channel)
+    }
+
+    fun setGuestSpeakerChannelLocal(channel: SyncSpeakerChannel) {
+        _guestSpeakerChannel.value = channel
+        guestListener?.onSpeakerChannelChanged(channel)
+    }
+
+    fun reportGuestMeasuredDriftMs(driftMs: Long) {
+        _guestEstimatedDriftMs.value = driftMs
+        updateGuestSyncQuality(abs(driftMs), _guestRttMs.value, _isReconnecting.value)
+    }
+
+    internal fun computeMedianLong(samples: List<Long>): Long {
+        if (samples.isEmpty()) return 0L
+        val sorted = samples.sorted()
+        return sorted[sorted.size / 2]
+    }
+
+    internal fun estimateClockOffsetMs(clientSentMs: Long, hostTimeMs: Long, clientRecvMs: Long): Pair<Long, Long> {
+        val rtt = (clientRecvMs - clientSentMs).coerceIn(2L, 1200L)
+        val midpoint = clientSentMs + (rtt / 2L)
+        val offset = hostTimeMs - midpoint
+        return rtt to offset
+    }
+
+    internal fun computeSyncQuality(absDriftMs: Long, rttMs: Long, isReconnecting: Boolean): SyncQualityLevel {
+        return when {
+            isReconnecting -> SyncQualityLevel.RECONNECTING
+            absDriftMs <= 35L && rttMs <= 65L -> SyncQualityLevel.LOCKED
+            absDriftMs <= 110L && rttMs <= 150L -> SyncQualityLevel.GOOD
+            else -> SyncQualityLevel.ADJUSTING
+        }
+    }
+
+    private fun updateGuestSyncQuality(absDriftMs: Long, rttMs: Long, isReconnecting: Boolean) {
+        _guestSyncQuality.value = computeSyncQuality(absDriftMs, rttMs, isReconnecting)
+    }
+
+    private fun recordGuestClockSample(sentAtMs: Long, hostTimeMs: Long?, receivedAtMs: Long) {
+        val rtt = (receivedAtMs - sentAtMs).coerceIn(2L, 1200L)
+        synchronized(rttSamples) {
+            rttSamples.addLast(rtt)
+            while (rttSamples.size > 7) rttSamples.removeFirst()
+            _guestRttMs.value = computeMedianLong(rttSamples.toList())
+        }
+        if (hostTimeMs != null && hostTimeMs > 0L) {
+            val (_, offset) = estimateClockOffsetMs(sentAtMs, hostTimeMs, receivedAtMs)
+            synchronized(clockOffsetSamples) {
+                clockOffsetSamples.addLast(offset)
+                while (clockOffsetSamples.size > 7) clockOffsetSamples.removeFirst()
+                calibratedClockOffsetMs = computeMedianLong(clockOffsetSamples.toList())
+                hasClockCalibration = true
+            }
+        }
+        updateGuestSyncQuality(abs(_guestEstimatedDriftMs.value), _guestRttMs.value, _isReconnecting.value)
+    }
+
+    private fun emitReactionLocally(senderName: String, emoji: String) {
+        val cleanEmoji = emoji.trim().take(8)
+        if (cleanEmoji.isEmpty()) return
+        val cleanSender = senderName.trim().ifBlank { "Hybrid Phone" }.take(24)
+        _latestReaction.value = PartyReactionEvent(
+            id = reactionSequenceId++,
+            senderName = cleanSender,
+            emoji = cleanEmoji
+        )
+    }
+
+    fun sendPartyReaction(emoji: String) {
+        val cleanEmoji = emoji.replace("|", "").replace("\n", "").trim().take(8)
+        if (cleanEmoji.isEmpty()) return
+        val sender = getLocalDeviceName().replace("|", "").take(20)
+        emitReactionLocally(sender, cleanEmoji)
+        val wire = "REACT|$sender|$cleanEmoji"
+        when (_role.value) {
+            SyncPartyRole.HOST -> {
+                engineScope.launch { broadcastRawLineToAllGuests(wire) }
+            }
+            SyncPartyRole.GUEST -> {
+                engineScope.launch { runCatching { activeGuestLineSender?.invoke(wire) } }
+            }
+            SyncPartyRole.IDLE -> Unit
+        }
+    }
+
+    fun forceResyncAllGuests() {
+        if (_role.value != SyncPartyRole.HOST) return
+        engineScope.launch {
+            broadcastCurrentStateToAllGuests(isHeartbeat = false, forceHardSync = true)
+            _statusMessage.value = if (activeHostClients.isEmpty()) {
+                "Host Ready • Waiting for Hybrid Player phones"
+            } else {
+                "Beat Locked across ${activeHostClients.size}/$MAX_GUEST_DEVICES phones!"
+            }
+        }
+    }
+
+    fun requestInstantResync() {
+        if (_role.value != SyncPartyRole.GUEST) return
+        engineScope.launch {
+            runCatching {
+                activeGuestLineSender?.invoke("SYNC_REQ")
+            }
+        }
+    }
+
+    fun setGuestSpeakerChannel(guestId: String, channel: SyncSpeakerChannel) {
+        if (_role.value != SyncPartyRole.HOST) return
+        val idx = activeHostClients.indexOfFirst { it.guest.id == guestId }
+        if (idx < 0) return
+        val current = activeHostClients[idx]
+        val updatedGuest = current.guest.copy(speakerChannel = channel)
+        val replacement = HostClientSession(
+            guest = updatedGuest,
+            writeLock = current.writeLock,
+            writer = current.writer,
+            btOutput = current.btOutput,
+            closeAction = current.closeAction,
+            lastSentBtToken = current.lastSentBtToken
+        )
+        activeHostClients[idx] = replacement
+        refreshConnectedGuestsFlow()
+        engineScope.launch {
+            runCatching {
+                synchronized(replacement.writeLock) {
+                    replacement.writer("CHANNEL|${channel.name}")
+                }
+            }
+        }
+    }
+
+    fun applyPartyStereoSplitPreset() {
+        if (_role.value != SyncPartyRole.HOST) return
+        val guests = activeHostClients.toList()
+        if (guests.isEmpty()) {
+            setHostSpeakerChannel(SyncSpeakerChannel.STEREO)
+            return
+        }
+        setHostSpeakerChannel(SyncSpeakerChannel.LEFT)
+        val guestPattern = listOf(
+            SyncSpeakerChannel.RIGHT,
+            SyncSpeakerChannel.STEREO,
+            SyncSpeakerChannel.SUB_BASS,
+            SyncSpeakerChannel.LEFT,
+            SyncSpeakerChannel.RIGHT
+        )
+        guests.forEachIndexed { index, session ->
+            val assigned = guestPattern[index % guestPattern.size]
+            setGuestSpeakerChannel(session.guest.id, assigned)
+        }
+        _statusMessage.value = "Surround Split Active • Host (L) + ${guests.size} Guest Speakers!"
     }
 
     fun getLocalDeviceName(): String {
@@ -321,10 +541,10 @@ object HybridSyncMusicEngine {
         // 4. Start Bluetooth RFCOMM Host Server (if Bluetooth radio & permission are available)
         hostJobs += engineScope.launch { runBluetoothHostServer(context.applicationContext) }
 
-        // 5. Periodic Heartbeat + IP Refresh every 2.2s for drift-free multi-phone sync
+        // 5. Precision Heartbeat + IP Refresh every 1.5s for zero-drift multi-phone sync
         hostJobs += engineScope.launch {
             while (isActive && _role.value == SyncPartyRole.HOST) {
-                delay(2200L)
+                delay(1500L)
                 val latestIp = WifiDirectTransferEngine.getLocalWifiIpAddress(context.applicationContext)
                 if (latestIp.isNotBlank() && latestIp != _hostIpAddress.value) {
                     _hostIpAddress.value = latestIp
@@ -386,19 +606,20 @@ object HybridSyncMusicEngine {
         }
     }
 
-    private fun buildSyncLine(): String? {
+    private fun buildSyncLine(forceHardSync: Boolean = false): String? {
         val track = hostCurrentTrack ?: return null
         val livePos = computeLiveHostPositionMs()
         val safeTitle = track.cleanTitle.replace("|", " ").replace("\n", " ")
         val safeArtist = track.artist.ifBlank { "Hybrid Sync Party" }.replace("|", " ").replace("\n", " ")
         val safeId = track.id.replace("|", "_")
-        return "SYNC|$safeId|$safeTitle|$safeArtist|${track.duration}|$livePos|$hostIsPlaying|$hostSpeed|$hostCurrentToken|${System.currentTimeMillis()}"
+        val flag = if (forceHardSync) "FORCE" else "NORM"
+        return "SYNC|$safeId|$safeTitle|$safeArtist|${track.duration}|$livePos|$hostIsPlaying|$hostSpeed|$hostCurrentToken|${System.currentTimeMillis()}|$flag"
     }
 
-    private fun broadcastCurrentStateToAllGuests(isHeartbeat: Boolean) {
-        val line = buildSyncLine() ?: return
+    private fun broadcastRawLineToAllGuests(line: String, excludeSession: HostClientSession? = null) {
         val deadSessions = mutableListOf<HostClientSession>()
         for (session in activeHostClients) {
+            if (excludeSession != null && session.guest.id == excludeSession.guest.id) continue
             try {
                 synchronized(session.writeLock) {
                     session.writer(line)
@@ -409,7 +630,14 @@ object HybridSyncMusicEngine {
         }
         if (deadSessions.isNotEmpty()) {
             deadSessions.forEach { removeHostClient(it) }
-        } else if (!isHeartbeat && activeHostClients.isNotEmpty()) {
+        }
+    }
+
+    private fun broadcastCurrentStateToAllGuests(isHeartbeat: Boolean, forceHardSync: Boolean = false) {
+        val line = buildSyncLine(forceHardSync = forceHardSync) ?: return
+        val beforeCount = activeHostClients.size
+        broadcastRawLineToAllGuests(line)
+        if (!isHeartbeat && activeHostClients.isNotEmpty() && activeHostClients.size == beforeCount) {
             _statusMessage.value = "Synced ${activeHostClients.size}/$MAX_GUEST_DEVICES phones • ${hostCurrentTrack?.cleanTitle.orEmpty()}"
         }
     }
@@ -546,17 +774,35 @@ object HybridSyncMusicEngine {
                     line.startsWith("RTT|") -> {
                         val rtt = line.substringAfter("RTT|", "12").toLongOrNull() ?: 12L
                         val updated = currentSession.guest.copy(pingMs = rtt.coerceIn(1L, 999L))
-                        val idx = activeHostClients.indexOf(currentSession)
+                        val idx = activeHostClients.indexOfFirst { it.guest.id == currentSession.guest.id }
                         if (idx >= 0) {
                             val replacement = HostClientSession(
                                 guest = updated,
                                 writeLock = currentSession.writeLock,
                                 writer = currentSession.writer,
-                                closeAction = currentSession.closeAction
+                                btOutput = currentSession.btOutput,
+                                closeAction = currentSession.closeAction,
+                                lastSentBtToken = currentSession.lastSentBtToken
                             )
                             activeHostClients[idx] = replacement
                             session = replacement
                             refreshConnectedGuestsFlow()
+                        }
+                    }
+                    line == "SYNC_REQ" -> {
+                        buildSyncLine(forceHardSync = true)?.let { syncLine ->
+                            synchronized(currentSession.writeLock) {
+                                sendLine(syncLine)
+                            }
+                        }
+                    }
+                    line.startsWith("REACT|") -> {
+                        val rp = line.split("|")
+                        val sender = rp.getOrNull(1)?.ifBlank { currentSession.guest.deviceName } ?: currentSession.guest.deviceName
+                        val emoji = rp.getOrNull(2).orEmpty()
+                        if (emoji.isNotBlank()) {
+                            emitReactionLocally(sender, emoji)
+                            broadcastRawLineToAllGuests("REACT|$sender|$emoji", excludeSession = currentSession)
                         }
                     }
                     line == "BYE" -> break
@@ -722,10 +968,13 @@ object HybridSyncMusicEngine {
         val ext = path.substringAfterLast('.', format).lowercase()
         return when (ext) {
             "mp3" -> "audio/mpeg"
-            "m4a", "aac", "mp4" -> "audio/mp4"
+            "m4a", "aac", "mp4", "3gp" -> "audio/mp4"
             "wav" -> "audio/wav"
             "ogg", "opus" -> "audio/ogg"
             "flac" -> "audio/flac"
+            "webm" -> "audio/webm"
+            "mkv" -> "video/x-matroska"
+            "amr" -> "audio/amr"
             else -> "audio/mpeg"
         }
     }
@@ -859,13 +1108,30 @@ object HybridSyncMusicEngine {
                 val type = dataIn.readByte().toInt()
                 if (type == 1) {
                     val line = dataIn.readUTF()
-                    if (line.startsWith("PING|")) {
-                        val ts = line.substringAfter("PING|", "0")
-                        synchronized(session.writeLock) {
-                            sendBtText("PONG|$ts|${System.currentTimeMillis()}")
+                    when {
+                        line.startsWith("PING|") -> {
+                            val ts = line.substringAfter("PING|", "0")
+                            synchronized(session.writeLock) {
+                                sendBtText("PONG|$ts|${System.currentTimeMillis()}")
+                            }
                         }
-                    } else if (line == "BYE") {
-                        break
+                        line == "SYNC_REQ" -> {
+                            buildSyncLine(forceHardSync = true)?.let { syncLine ->
+                                synchronized(session.writeLock) {
+                                    sendBtText(syncLine)
+                                }
+                            }
+                        }
+                        line.startsWith("REACT|") -> {
+                            val rp = line.split("|")
+                            val sender = rp.getOrNull(1)?.ifBlank { session.guest.deviceName } ?: session.guest.deviceName
+                            val emoji = rp.getOrNull(2).orEmpty()
+                            if (emoji.isNotBlank()) {
+                                emitReactionLocally(sender, emoji)
+                                broadcastRawLineToAllGuests("REACT|$sender|$emoji", excludeSession = session)
+                            }
+                        }
+                        line == "BYE" -> break
                     }
                 }
             }
@@ -1071,93 +1337,155 @@ object HybridSyncMusicEngine {
         _role.value = SyncPartyRole.GUEST
         _guestTransportMode.value = "Hotspot / Wi-Fi"
         _guestConnectedHostName.value = expectedHostName
+        _guestSpeakerChannel.value = SyncSpeakerChannel.STEREO
+        _isReconnecting.value = false
+        synchronized(rttSamples) { rttSamples.clear() }
+        synchronized(clockOffsetSamples) { clockOffsetSamples.clear() }
+        calibratedClockOffsetMs = 0L
+        hasClockCalibration = false
         _statusMessage.value = "Connecting to $expectedHostName ($hostIp)..."
 
         guestSessionJob = engineScope.launch {
-            var socket: Socket? = null
-            try {
-                socket = Socket()
-                socket.tcpNoDelay = true
-                socket.connect(InetSocketAddress(hostIp, ctrlPort), 5000)
-                guestTcpSocket = socket
+            var hasEverConnected = false
+            var reconnectAttempt = 0
+            val backoffDelaysMs = longArrayOf(1200L, 2400L, 3800L, 5000L)
 
-                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-                val out = BufferedOutputStream(socket.getOutputStream())
-                val writeLock = Any()
+            while (isActive && _role.value == SyncPartyRole.GUEST) {
+                var socket: Socket? = null
+                var kickedOrRejected = false
+                try {
+                    socket = Socket()
+                    socket.tcpNoDelay = true
+                    socket.connect(InetSocketAddress(hostIp, ctrlPort), 5000)
+                    guestTcpSocket = socket
 
-                fun sendLine(msg: String) {
-                    synchronized(writeLock) {
-                        out.write((msg + "\n").toByteArray(Charsets.UTF_8))
-                        out.flush()
-                    }
-                }
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                    val out = BufferedOutputStream(socket.getOutputStream())
+                    val writeLock = Any()
 
-                sendLine("HELLO|$APP_SIGNATURE|${getLocalDeviceName().replace("|", "")}")
-                val welcome = reader.readLine() ?: throw IllegalStateException("Host did not respond")
-                val wp = welcome.split("|")
-                if (wp.firstOrNull() == "REJECT") {
-                    throw IllegalStateException(wp.getOrNull(1) ?: "Rejected by Host")
-                }
-                if (wp.firstOrNull() != "WELCOME" || wp.getOrNull(1) != APP_SIGNATURE) {
-                    throw IllegalStateException("Not a Hybrid Player Host")
-                }
-
-                val realHostName = wp.getOrNull(2)?.ifBlank { expectedHostName } ?: expectedHostName
-                val resolvedStreamPort = wp.getOrNull(3)?.toIntOrNull() ?: streamPort
-                val room = wp.getOrNull(4).orEmpty()
-                _guestConnectedHostName.value = realHostName
-                _roomCode.value = room
-                _hostIpAddress.value = hostIp
-                _statusMessage.value = "Synced with $realHostName • Ready for Live Audio!"
-
-                // Periodic RTT ping loop for tight millisecond beat alignment
-                val pingJob = launch {
-                    while (isActive && _role.value == SyncPartyRole.GUEST) {
-                        runCatching { sendLine("PING|${System.currentTimeMillis()}") }
-                        delay(3000L)
-                    }
-                }
-
-                while (isActive && _role.value == SyncPartyRole.GUEST && !socket.isClosed) {
-                    val line = reader.readLine() ?: break
-                    when {
-                        line.startsWith("PONG|") -> {
-                            val parts = line.split("|")
-                            val sentAt = parts.getOrNull(1)?.toLongOrNull() ?: continue
-                            val rtt = (System.currentTimeMillis() - sentAt).coerceIn(2L, 800L)
-                            _guestRttMs.value = rtt
-                            runCatching { sendLine("RTT|$rtt") }
+                    fun sendLine(msg: String) {
+                        synchronized(writeLock) {
+                            out.write((msg + "\n").toByteArray(Charsets.UTF_8))
+                            out.flush()
                         }
-                        line.startsWith("SYNC|") -> {
-                            val state = parseSyncLine(line, streamUrl = { token ->
-                                "http://$hostIp:$resolvedStreamPort/track/$token"
-                            })
-                            if (state != null) {
-                                _statusMessage.value = "Live Synced • ${state.title}"
-                                guestListener?.onRemoteSyncState(state)
+                    }
+
+                    activeGuestLineSender = { line -> sendLine(line) }
+                    sendLine("HELLO|$APP_SIGNATURE|${getLocalDeviceName().replace("|", "")}")
+                    val welcome = reader.readLine() ?: throw IllegalStateException("Host did not respond")
+                    val wp = welcome.split("|")
+                    if (wp.firstOrNull() == "REJECT") {
+                        kickedOrRejected = true
+                        throw IllegalStateException(wp.getOrNull(1) ?: "Rejected by Host")
+                    }
+                    if (wp.firstOrNull() != "WELCOME" || wp.getOrNull(1) != APP_SIGNATURE) {
+                        kickedOrRejected = true
+                        throw IllegalStateException("Not a Hybrid Player Host")
+                    }
+
+                    hasEverConnected = true
+                    reconnectAttempt = 0
+                    _isReconnecting.value = false
+                    val realHostName = wp.getOrNull(2)?.ifBlank { expectedHostName } ?: expectedHostName
+                    val resolvedStreamPort = wp.getOrNull(3)?.toIntOrNull() ?: streamPort
+                    val room = wp.getOrNull(4).orEmpty()
+                    _guestConnectedHostName.value = realHostName
+                    _roomCode.value = room
+                    _hostIpAddress.value = hostIp
+                    _statusMessage.value = "Synced with $realHostName • Ready for Live Audio!"
+
+                    // Fast initial 3-burst NTP calibration + steady 2.2s RTT ping loop
+                    val pingJob = launch {
+                        repeat(3) {
+                            if (!isActive || _role.value != SyncPartyRole.GUEST) return@launch
+                            runCatching { sendLine("PING|${System.currentTimeMillis()}") }
+                            delay(280L)
+                        }
+                        while (isActive && _role.value == SyncPartyRole.GUEST) {
+                            delay(2200L)
+                            runCatching { sendLine("PING|${System.currentTimeMillis()}") }
+                        }
+                    }
+
+                    while (isActive && _role.value == SyncPartyRole.GUEST && !socket.isClosed) {
+                        val line = reader.readLine() ?: break
+                        when {
+                            line.startsWith("PONG|") -> {
+                                val parts = line.split("|")
+                                val sentAt = parts.getOrNull(1)?.toLongOrNull() ?: continue
+                                val hostTs = parts.getOrNull(2)?.toLongOrNull()
+                                val now = System.currentTimeMillis()
+                                recordGuestClockSample(sentAt, hostTs, now)
+                                runCatching { sendLine("RTT|${_guestRttMs.value}") }
+                            }
+                            line.startsWith("SYNC|") -> {
+                                val state = parseSyncLine(line, streamUrl = { token ->
+                                    "http://$hostIp:$resolvedStreamPort/track/$token"
+                                })
+                                if (state != null) {
+                                    _statusMessage.value = "Live Synced • ${state.title}"
+                                    guestListener?.onRemoteSyncState(state)
+                                }
+                            }
+                            line.startsWith("CHANNEL|") -> {
+                                val ch = SyncSpeakerChannel.fromWireName(line.substringAfter("CHANNEL|", "STEREO"))
+                                _guestSpeakerChannel.value = ch
+                                guestListener?.onSpeakerChannelChanged(ch)
+                                _statusMessage.value = "Speaker Role set to ${ch.displayLabel}"
+                            }
+                            line.startsWith("REACT|") -> {
+                                val rp = line.split("|")
+                                val sender = rp.getOrNull(1).orEmpty()
+                                val emoji = rp.getOrNull(2).orEmpty()
+                                if (emoji.isNotBlank()) emitReactionLocally(sender, emoji)
+                            }
+                            line.startsWith("KICK|") -> {
+                                kickedOrRejected = true
+                                val reason = line.substringAfter("KICK|", "Disconnected by Host")
+                                _statusMessage.value = reason
+                                guestListener?.onDisconnectedFromHost(reason)
+                                break
                             }
                         }
-                        line.startsWith("KICK|") -> {
-                            val reason = line.substringAfter("KICK|", "Disconnected by Host")
-                            _statusMessage.value = reason
-                            guestListener?.onDisconnectedFromHost(reason)
-                            break
-                        }
                     }
+                    pingJob.cancel()
+                } catch (e: Exception) {
+                    if (kickedOrRejected || !hasEverConnected || reconnectAttempt >= backoffDelaysMs.size) {
+                        if (_role.value == SyncPartyRole.GUEST) {
+                            val reason = e.message ?: "Connection lost"
+                            _isReconnecting.value = false
+                            _statusMessage.value = "Could not connect: $reason"
+                            _role.value = SyncPartyRole.IDLE
+                            guestListener?.onDisconnectedFromHost(reason)
+                        }
+                        break
+                    }
+                } finally {
+                    activeGuestLineSender = null
+                    runCatching { socket?.close() }
                 }
-                pingJob.cancel()
-            } catch (e: Exception) {
-                if (_role.value == SyncPartyRole.GUEST) {
-                    val reason = e.message ?: "Connection lost"
-                    _statusMessage.value = "Could not connect: $reason"
+
+                if (kickedOrRejected || _role.value != SyncPartyRole.GUEST || !hasEverConnected) {
+                    break
+                }
+                if (reconnectAttempt < backoffDelaysMs.size) {
+                    _isReconnecting.value = true
+                    updateGuestSyncQuality(abs(_guestEstimatedDriftMs.value), _guestRttMs.value, true)
+                    val waitMs = backoffDelaysMs[reconnectAttempt]
+                    reconnectAttempt++
+                    _statusMessage.value = "Reconnecting to ${_guestConnectedHostName.value} ($reconnectAttempt/${backoffDelaysMs.size})..."
+                    delay(waitMs)
+                } else {
+                    _isReconnecting.value = false
+                    _statusMessage.value = "Connection lost with ${_guestConnectedHostName.value}"
                     _role.value = SyncPartyRole.IDLE
-                    guestListener?.onDisconnectedFromHost(reason)
+                    guestListener?.onDisconnectedFromHost("Connection lost")
+                    break
                 }
-            } finally {
-                runCatching { socket?.close() }
-                if (_role.value == SyncPartyRole.GUEST) {
-                    _role.value = SyncPartyRole.IDLE
-                }
+            }
+            _isReconnecting.value = false
+            if (_role.value == SyncPartyRole.GUEST) {
+                _role.value = SyncPartyRole.IDLE
             }
         }
     }
@@ -1170,6 +1498,12 @@ object HybridSyncMusicEngine {
         _role.value = SyncPartyRole.GUEST
         _guestTransportMode.value = "Bluetooth"
         _guestConnectedHostName.value = deviceName
+        _guestSpeakerChannel.value = SyncSpeakerChannel.STEREO
+        _isReconnecting.value = false
+        synchronized(rttSamples) { rttSamples.clear() }
+        synchronized(clockOffsetSamples) { clockOffsetSamples.clear() }
+        calibratedClockOffsetMs = 0L
+        hasClockCalibration = false
         _statusMessage.value = "Connecting over Bluetooth to $deviceName..."
 
         guestSessionJob = engineScope.launch {
@@ -1192,6 +1526,7 @@ object HybridSyncMusicEngine {
                     }
                 }
 
+                activeGuestLineSender = { line -> sendBtText(line) }
                 sendBtText("HELLO|$APP_SIGNATURE|${getLocalDeviceName().replace("|", "")}")
                 val type0 = dataIn.readByte().toInt()
                 if (type0 != 1) throw IllegalStateException("Unexpected Bluetooth response")
@@ -1208,12 +1543,25 @@ object HybridSyncMusicEngine {
                 _guestConnectedHostName.value = realHostName
                 _statusMessage.value = "Bluetooth Synced with $realHostName!"
 
+                val btPingJob = launch {
+                    while (isActive && _role.value == SyncPartyRole.GUEST) {
+                        delay(3000L)
+                        runCatching { sendBtText("PING|${System.currentTimeMillis()}") }
+                    }
+                }
+
                 while (isActive && _role.value == SyncPartyRole.GUEST && btSocket.isConnected) {
                     val frameType = dataIn.readByte().toInt()
                     when (frameType) {
                         1 -> {
                             val line = dataIn.readUTF()
                             when {
+                                line.startsWith("PONG|") -> {
+                                    val parts = line.split("|")
+                                    val sentAt = parts.getOrNull(1)?.toLongOrNull() ?: continue
+                                    val hostTs = parts.getOrNull(2)?.toLongOrNull()
+                                    recordGuestClockSample(sentAt, hostTs, System.currentTimeMillis())
+                                }
                                 line.startsWith("SYNC|") -> {
                                     val state = parseSyncLine(line, streamUrl = { token ->
                                         btCachedTracks[token].orEmpty()
@@ -1222,6 +1570,17 @@ object HybridSyncMusicEngine {
                                         _statusMessage.value = "Bluetooth Sync • ${state.title}"
                                         guestListener?.onRemoteSyncState(state)
                                     }
+                                }
+                                line.startsWith("CHANNEL|") -> {
+                                    val ch = SyncSpeakerChannel.fromWireName(line.substringAfter("CHANNEL|", "STEREO"))
+                                    _guestSpeakerChannel.value = ch
+                                    guestListener?.onSpeakerChannelChanged(ch)
+                                }
+                                line.startsWith("REACT|") -> {
+                                    val rp = line.split("|")
+                                    val sender = rp.getOrNull(1).orEmpty()
+                                    val emoji = rp.getOrNull(2).orEmpty()
+                                    if (emoji.isNotBlank()) emitReactionLocally(sender, emoji)
                                 }
                                 line.startsWith("KICK|") -> {
                                     val reason = line.substringAfter("KICK|", "Removed by Host")
@@ -1252,6 +1611,7 @@ object HybridSyncMusicEngine {
                         }
                     }
                 }
+                btPingJob.cancel()
             } catch (e: Exception) {
                 if (_role.value == SyncPartyRole.GUEST) {
                     val reason = e.message ?: "Bluetooth link closed"
@@ -1260,6 +1620,7 @@ object HybridSyncMusicEngine {
                     guestListener?.onDisconnectedFromHost(reason)
                 }
             } finally {
+                activeGuestLineSender = null
                 runCatching { btSocket?.close() }
                 if (_role.value == SyncPartyRole.GUEST) {
                     _role.value = SyncPartyRole.IDLE
@@ -1268,7 +1629,7 @@ object HybridSyncMusicEngine {
         }
     }
 
-    private fun parseSyncLine(
+    internal fun parseSyncLine(
         line: String,
         streamUrl: (token: String) -> String
     ): RemoteSyncTrackState? {
@@ -1282,8 +1643,17 @@ object HybridSyncMusicEngine {
         val isPlaying = p[6].equals("true", ignoreCase = true)
         val speed = p[7].toFloatOrNull() ?: 1.0f
         val token = p[8]
-        val oneWayLatency = (_guestRttMs.value / 2L) + _guestManualOffsetMs.value
-        val compensatedPos = if (isPlaying) (posMs + oneWayLatency).coerceAtLeast(0L) else posMs
+        val hostSentAtMs = p.getOrNull(9)?.toLongOrNull()
+        val forceHardSync = p.getOrNull(10).equals("FORCE", ignoreCase = true)
+
+        val networkDelayMs = if (hasClockCalibration && hostSentAtMs != null && hostSentAtMs > 0L) {
+            val estimatedHostNow = System.currentTimeMillis() + calibratedClockOffsetMs
+            (estimatedHostNow - hostSentAtMs).coerceIn(0L, 1200L)
+        } else {
+            (_guestRttMs.value / 2L).coerceIn(0L, 600L)
+        }
+        val totalCompensationMs = ((networkDelayMs * speed).toLong() + _guestManualOffsetMs.value)
+        val compensatedPos = if (isPlaying) (posMs + totalCompensationMs).coerceAtLeast(0L) else posMs
         return RemoteSyncTrackState(
             trackId = trackId,
             title = title,
@@ -1294,7 +1664,8 @@ object HybridSyncMusicEngine {
             speed = speed,
             streamUrlOrLocalPath = streamUrl(token),
             streamToken = token,
-            estimatedLatencyMs = _guestRttMs.value
+            estimatedLatencyMs = _guestRttMs.value,
+            forceHardSync = forceHardSync
         )
     }
 
@@ -1302,6 +1673,18 @@ object HybridSyncMusicEngine {
         stopDiscovery()
         _role.value = SyncPartyRole.IDLE
         _isBluetoothHostActive.value = false
+        _isReconnecting.value = false
+        _hostSpeakerChannel.value = SyncSpeakerChannel.STEREO
+        _guestSpeakerChannel.value = SyncSpeakerChannel.STEREO
+        _guestEstimatedDriftMs.value = 0L
+        _guestSyncQuality.value = SyncQualityLevel.GOOD
+        _latestReaction.value = null
+        activeGuestLineSender = null
+        hasClockCalibration = false
+        calibratedClockOffsetMs = 0L
+        synchronized(rttSamples) { rttSamples.clear() }
+        synchronized(clockOffsetSamples) { clockOffsetSamples.clear() }
+        guestListener?.onSpeakerChannelChanged(SyncSpeakerChannel.STEREO)
 
         hostJobs.forEach { it.cancel() }
         hostJobs.clear()

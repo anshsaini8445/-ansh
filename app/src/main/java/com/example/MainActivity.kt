@@ -80,7 +80,14 @@ class MainActivity : ComponentActivity() {
             androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(application)
         )[PlayerViewModel::class.java]
     }
+    private data class NotificationLaunchTarget(
+        val nonce: Long,
+        val isBgVideo: Boolean,
+        val mediaPath: String
+    )
+
     private var shouldAutoEnterPipOnLeave: Boolean = false
+    private val pendingNotificationTarget = mutableStateOf<NotificationLaunchTarget?>(null)
 
     private val permissionsLauncher = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
@@ -88,8 +95,38 @@ class MainActivity : ComponentActivity() {
         viewModel.loadMedia()
     }
 
+    private fun handleNotificationLaunchIntent(launchIntent: android.content.Intent?) {
+        if (launchIntent == null) return
+        val fromNotification = launchIntent.getBooleanExtra(
+            MediaNotificationHelper.EXTRA_OPEN_FROM_NOTIFICATION,
+            false
+        )
+        if (!fromNotification) return
+        val isBgVideo = launchIntent.getBooleanExtra(
+            MediaNotificationHelper.EXTRA_OPEN_IS_BG_VIDEO,
+            false
+        )
+        val mediaPath = launchIntent.getStringExtra(
+            MediaNotificationHelper.EXTRA_OPEN_MEDIA_PATH
+        ).orEmpty()
+        // Clear flag so configuration changes never replay an old notification tap
+        launchIntent.removeExtra(MediaNotificationHelper.EXTRA_OPEN_FROM_NOTIFICATION)
+        pendingNotificationTarget.value = NotificationLaunchTarget(
+            nonce = System.nanoTime(),
+            isBgVideo = isBgVideo,
+            mediaPath = mediaPath
+        )
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationLaunchIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleNotificationLaunchIntent(intent)
         try {
             enableEdgeToEdge()
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
@@ -196,6 +233,59 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // Direct Notification Tap Deep-Linker:
+                // - Music playing -> Opens ActiveScreen.MusicPlayer directly (or Music tab if idle)
+                // - Background Video Audio playing -> Opens exact Full Background Video Audio screen directly
+                // - Foreground VideoPlayer already active -> Stays right on VideoPlayer
+                val notifTarget = pendingNotificationTarget.value
+                LaunchedEffect(notifTarget) {
+                    if (notifTarget != null) {
+                        pendingNotificationTarget.value = null
+                        val activeTrack = viewModel.nowPlaying.value
+                        val isForegroundVideoOpen =
+                            navigationStack.lastOrNull() == ActiveScreen.VideoPlayer && activeVideoItem != null
+
+                        when {
+                            notifTarget.isBgVideo && isForegroundVideoOpen && activeTrack?.isVideo != true -> {
+                                // Already watching this foreground video — stay right here without disruption
+                            }
+                            activeTrack?.isVideo == true || (notifTarget.isBgVideo && activeTrack != null) -> {
+                                // Route straight to the exact Background Video Full Audio screen
+                                isFloatingMiniVideoActive = false
+                                isFullVideoActivelyPlaying = false
+                                isMiniVideoActivelyPlaying = false
+                                activeVideoItem = null
+                                while (navigationStack.size > 1) {
+                                    val popped = navigationStack.removeAt(navigationStack.lastIndex)
+                                    if (popped == ActiveScreen.PrivateFolder) {
+                                        viewModel.lockVault()
+                                    }
+                                }
+                                selectedTab = MainBottomTab.VIDEO
+                                showBgVideoFullScreen = true
+                            }
+                            else -> {
+                                // Route straight to Music Player screen (or Music tab if no track loaded yet)
+                                showBgVideoFullScreen = false
+                                isFloatingMiniVideoActive = false
+                                isFullVideoActivelyPlaying = false
+                                isMiniVideoActivelyPlaying = false
+                                activeVideoItem = null
+                                while (navigationStack.size > 1) {
+                                    val popped = navigationStack.removeAt(navigationStack.lastIndex)
+                                    if (popped == ActiveScreen.PrivateFolder) {
+                                        viewModel.lockVault()
+                                    }
+                                }
+                                selectedTab = MainBottomTab.MUSIC
+                                if (activeTrack != null) {
+                                    navigationStack.add(ActiveScreen.MusicPlayer)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 val watchedVideoIds = remember(history) {
                     history.map { it.first.id }.toSet()
                 }
@@ -275,6 +365,74 @@ class MainActivity : ComponentActivity() {
                                     contentWindowInsets = WindowInsets.safeDrawing,
                                     bottomBar = {
                                         if (!isPipMicroWindow) {
+                                            val liveSyncRole by com.example.helpers.HybridSyncMusicEngine.role.collectAsState()
+                                            val liveSyncGuests by com.example.helpers.HybridSyncMusicEngine.connectedGuests.collectAsState()
+                                            val liveSyncRtt by com.example.helpers.HybridSyncMusicEngine.guestRttMs.collectAsState()
+                                            val liveSyncReconnecting by com.example.helpers.HybridSyncMusicEngine.isReconnecting.collectAsState()
+                                            val isHindiBar = remember(selectedLanguage) {
+                                                com.example.ui.i18n.WorldLanguageEngine.isHindiActive(selectedLanguage)
+                                            }
+                                            Column(modifier = Modifier.fillMaxWidth()) {
+                                                // Persistent Live Sync Party Bar when active (Host or Guest) so users can return in 1 tap!
+                                                if (liveSyncRole != com.example.helpers.SyncPartyRole.IDLE) {
+                                                    val barAccent = when {
+                                                        liveSyncReconnecting -> HybridGold
+                                                        liveSyncRole == com.example.helpers.SyncPartyRole.HOST -> HybridEmerald
+                                                        else -> HybridCyan
+                                                    }
+                                                    val barLabel = when {
+                                                        liveSyncReconnecting -> if (isHindiBar) "सिंक पार्टी री-कनेक्ट हो रही है..." else "Sync Party Reconnecting..."
+                                                        liveSyncRole == com.example.helpers.SyncPartyRole.HOST ->
+                                                            if (isHindiBar) "लाइव होस्ट • ${liveSyncGuests.size}/5 फ़ोन जुड़े • खोलें"
+                                                            else "PARTY HOST LIVE • ${liveSyncGuests.size}/5 Phones • Tap to Open"
+                                                        else ->
+                                                            if (isHindiBar) "लाइव सिंक • ${liveSyncRtt}ms • पार्टी खोलें"
+                                                            else "SYNCED LIVE • ${liveSyncRtt}ms • Tap to Open Party"
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                                                            .clip(RoundedCornerShape(14.dp))
+                                                            .background(
+                                                                if (simpleModeEnabled) com.example.ui.components.SimpleModeUiState.surfaceColor()
+                                                                else Color(0xFF0A1926).copy(alpha = 0.94f)
+                                                            )
+                                                            .border(1.dp, barAccent.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                                                            .clickable { navigationStack.add(ActiveScreen.SyncMusicParty) }
+                                                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                                                            .testTag("main_live_sync_banner"),
+                                                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                            modifier = Modifier.weight(1f)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.SpeakerGroup,
+                                                                contentDescription = null,
+                                                                tint = barAccent,
+                                                                modifier = Modifier.size(17.dp)
+                                                            )
+                                                            Text(
+                                                                text = barLabel,
+                                                                color = Color.White,
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                fontSize = 11.5.sp,
+                                                                maxLines = 1,
+                                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                        Icon(
+                                                            imageVector = Icons.Default.ChevronRight,
+                                                            contentDescription = "Open Sync Party",
+                                                            tint = barAccent,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
                                             if (simpleModeEnabled) {
                                                 // Classic PLAYit / MX Player Full-Width Flat Docked Bottom Navigation Bar
                                                 val simpleAccent = com.example.ui.components.SimpleModeUiState.accentColor()
@@ -428,6 +586,7 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 }
                                             }
+                                            }
                                         }
                                     }
                                 ) { innerPadding ->
@@ -481,6 +640,9 @@ class MainActivity : ComponentActivity() {
                                                     onOpenTurboShare = {
                                                         preselectedShareItem = null
                                                         navigationStack.add(ActiveScreen.TurboShare)
+                                                    },
+                                                    onOpenSyncMusicParty = {
+                                                        navigationStack.add(ActiveScreen.SyncMusicParty)
                                                     },
                                                     onHybridShareItem = { item ->
                                                         preselectedShareItem = item
@@ -563,6 +725,7 @@ class MainActivity : ComponentActivity() {
                                     onBackClick = { navigationStack.removeAt(navigationStack.lastIndex) },
                                     onOpenEqualizer = { navigationStack.add(ActiveScreen.Equalizer) },
                                     onOpenTurboShare = { navigationStack.add(ActiveScreen.TurboShare) },
+                                    onOpenSyncMusicParty = { navigationStack.add(ActiveScreen.SyncMusicParty) },
                                     accentColor = accentColor
                                 )
                             }
