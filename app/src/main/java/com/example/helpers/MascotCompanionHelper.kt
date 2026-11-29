@@ -209,12 +209,101 @@ object MascotAssetScanner {
         }
     }
 
+    private val greenScreenStartMsCache = ConcurrentHashMap<String, Long>()
+
     fun resolveMascotAsset(context: Context, requestedAssetPath: String? = null): String {
         if (!requestedAssetPath.isNullOrBlank() && isAssetValidMp4(context, requestedAssetPath)) {
             return requestedAssetPath
         }
         val discovered = scanValidMascotVideos(context)
         return discovered.firstOrNull() ?: DEFAULT_MASCOT_ASSET
+    }
+
+    /**
+     * Probes the first few seconds of an MP4 mascot asset and returns the first timestamp (ms)
+     * whose frame corners are bright green-screen (`#00FF00`).
+     * Prevents paused/standing frames from landing on a white-background intro frame (frame 0).
+     */
+    fun findFirstGreenScreenTimeMs(context: Context, assetPath: String): Long {
+        greenScreenStartMsCache[assetPath]?.let { return it }
+        if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true) ||
+            !isAssetValidMp4(context, assetPath)
+        ) {
+            return 0L
+        }
+        val retriever = MediaMetadataRetriever()
+        var afd: AssetFileDescriptor? = null
+        val detectedMs = try {
+            afd = context.assets.openFd(assetPath)
+            retriever.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?.coerceAtLeast(500L) ?: 10_000L
+            val probeTimesMs = longArrayOf(0L, 160L, 350L, 600L, 900L, 1250L, 1650L, 2100L, 2700L, 3400L, 4200L)
+            var foundMs = 0L
+            for (tMs in probeTimesMs) {
+                if (tMs >= durationMs - 200L) break
+                val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(
+                        tMs * 1000L,
+                        MediaMetadataRetriever.OPTION_CLOSEST,
+                        72,
+                        128
+                    )
+                } else {
+                    retriever.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                }
+                if (bmp != null) {
+                    val isGreen = isFrameBorderGreenScreen(bmp)
+                    bmp.recycle()
+                    if (isGreen) {
+                        // Add tiny settle margin past white->green fade-in when intro wasn't green at t=0
+                        foundMs = if (tMs == 0L) 0L else min(durationMs - 300L, tMs + 180L).coerceAtLeast(tMs)
+                        break
+                    }
+                }
+            }
+            foundMs
+        } catch (t: Throwable) {
+            Log.w(TAG_MASCOT_GL, "Green-screen intro probe skipped for $assetPath: ${t.message}")
+            0L
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                afd?.close()
+            } catch (_: Throwable) {
+            }
+        }
+        greenScreenStartMsCache[assetPath] = detectedMs
+        return detectedMs
+    }
+
+    private fun isFrameBorderGreenScreen(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        if (w < 8 || h < 8) return false
+        val sampleCoords = arrayOf(
+            (w * 0.08f).toInt() to (h * 0.08f).toInt(),
+            (w * 0.92f).toInt() to (h * 0.08f).toInt(),
+            (w * 0.08f).toInt() to (h * 0.50f).toInt(),
+            (w * 0.92f).toInt() to (h * 0.50f).toInt(),
+            (w * 0.08f).toInt() to (h * 0.92f).toInt(),
+            (w * 0.92f).toInt() to (h * 0.92f).toInt()
+        )
+        var greenHits = 0
+        for ((sx, sy) in sampleCoords) {
+            val px = bmp.getPixel(sx.coerceIn(0, w - 1), sy.coerceIn(0, h - 1))
+            val r = ((px ushr 16) and 0xFF) / 255f
+            val g = ((px ushr 8) and 0xFF) / 255f
+            val b = (px and 0xFF) / 255f
+            if (g - max(r, b) > 0.14f && g > 0.35f) {
+                greenHits++
+            }
+        }
+        return greenHits >= 4
     }
 
     fun displayNameForAsset(assetPath: String): String {
@@ -529,6 +618,8 @@ class ChromaKeyVideoView @JvmOverloads constructor(
         private var decoderSurface: Surface? = null
         private var isPrepared: Boolean = false
         private var pauseAfterFirstFrame: Boolean = false
+        private var awaitingStandingSeek: Boolean = false
+        private var standingGreenFrameMs: Long = 0L
         private var hasRenderedFirstFrame: Boolean = false
         private var frameAvailable: Boolean = false
 
@@ -831,13 +922,20 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                 return
             }
 
+            // Detect first clean green-screen timestamp so paused/standing pose never lands on a white intro frame
+            val greenStartMs = MascotAssetScanner.findFirstGreenScreenTimeMs(appContext, assetToLoad)
+            synchronized(stateLock) {
+                standingGreenFrameMs = greenStartMs
+            }
+
             var afd: AssetFileDescriptor? = null
             try {
                 afd = appContext.assets.openFd(assetToLoad)
                 val mp = MediaPlayer()
                 mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
                 mp.setSurface(surface)
-                mp.isLooping = true
+                // If video has a white-background intro before greenStartMs, loop manually to greenStartMs
+                mp.isLooping = (greenStartMs <= 0L)
                 mp.setVolume(0f, 0f)
 
                 mp.setOnVideoSizeChangedListener { _, vw, vh ->
@@ -846,6 +944,47 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                         videoHeight = vh
                         recomputeCenterCrop()
                         requestFrame()
+                    }
+                }
+
+                mp.setOnSeekCompleteListener { seekedMp ->
+                    synchronized(stateLock) {
+                        if (seekedMp !== mediaPlayer || !isPrepared || isHostPaused) return@synchronized
+                        if (awaitingStandingSeek) {
+                            awaitingStandingSeek = false
+                            try {
+                                if (desiredPlaying) {
+                                    pauseAfterFirstFrame = false
+                                    applyPlaybackSpeedLocked(seekedMp, desiredSpeed)
+                                    if (!seekedMp.isPlaying) {
+                                        seekedMp.start()
+                                    }
+                                } else {
+                                    // Latch 1 crisp green-screen frame and then pause cleanly on it
+                                    pauseAfterFirstFrame = true
+                                    if (!seekedMp.isPlaying) {
+                                        seekedMp.start()
+                                    }
+                                }
+                            } catch (e: Throwable) {
+                                Log.w(TAG_MASCOT_GL, "onSeekComplete start failed: ${e.message}")
+                            }
+                        }
+                    }
+                    requestFrame()
+                }
+
+                mp.setOnCompletionListener { completedMp ->
+                    synchronized(stateLock) {
+                        if (completedMp !== mediaPlayer || !isPrepared || isHostPaused || !desiredPlaying) {
+                            return@synchronized
+                        }
+                        try {
+                            awaitingStandingSeek = true
+                            seekToGreenStandingFrameLocked(completedMp)
+                        } catch (e: Throwable) {
+                            Log.w(TAG_MASCOT_GL, "loop restart failed: ${e.message}")
+                        }
                     }
                 }
 
@@ -859,9 +998,13 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                             recomputeCenterCrop()
                         }
                         preparedMp.setVolume(0f, 0f)
-                        preparedMp.isLooping = true
+                        preparedMp.isLooping = (standingGreenFrameMs <= 0L)
                         if (!isHostPaused) {
-                            if (desiredPlaying) {
+                            if (standingGreenFrameMs > 0L) {
+                                awaitingStandingSeek = true
+                                pauseAfterFirstFrame = !desiredPlaying
+                                seekToGreenStandingFrameLocked(preparedMp)
+                            } else if (desiredPlaying) {
                                 pauseAfterFirstFrame = false
                                 applyPlaybackSpeedLocked(preparedMp, desiredSpeed)
                                 try {
@@ -870,10 +1013,9 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                                     Log.w(TAG_MASCOT_GL, "start() failed: ${e.message}")
                                 }
                             } else {
-                                // Decode and latch frame 0 cleanly so the standing mascot is never blank
+                                // Video is green-screen from 0ms: latch frame 0 cleanly
                                 pauseAfterFirstFrame = true
                                 try {
-                                    preparedMp.seekTo(0)
                                     preparedMp.start()
                                 } catch (e: Throwable) {
                                     Log.w(TAG_MASCOT_GL, "first-frame latch failed: ${e.message}")
@@ -888,6 +1030,7 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                     Log.w(TAG_MASCOT_GL, "MediaPlayer error ($what, $extra) on $assetToLoad")
                     synchronized(stateLock) {
                         isPrepared = false
+                        awaitingStandingSeek = false
                     }
                     true
                 }
@@ -909,15 +1052,27 @@ class ChromaKeyVideoView @JvmOverloads constructor(
             }
         }
 
+        private fun seekToGreenStandingFrameLocked(mp: MediaPlayer) {
+            val targetMs = standingGreenFrameMs.coerceAtLeast(0L)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    mp.seekTo(targetMs, MediaPlayer.SEEK_CLOSEST)
+                } else {
+                    mp.seekTo(targetMs.toInt())
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
         private fun pauseOnCleanStandingFrame() {
             synchronized(stateLock) {
                 val mp = mediaPlayer ?: return
                 if (!isPrepared || desiredPlaying) return
                 try {
+                    // Stay cleanly paused on the latched green-screen frame (NEVER jump back to white frame 0)
                     if (mp.isPlaying) {
                         mp.pause()
                     }
-                    mp.seekTo(0)
                 } catch (_: Throwable) {
                 }
             }
@@ -928,17 +1083,23 @@ class ChromaKeyVideoView @JvmOverloads constructor(
             try {
                 if (desiredPlaying) {
                     pauseAfterFirstFrame = false
+                    awaitingStandingSeek = false
                     applyPlaybackSpeedLocked(mp, desiredSpeed)
-                    if (!mp.isPlaying) {
+                    if (standingGreenFrameMs > 0L && mp.currentPosition < standingGreenFrameMs) {
+                        awaitingStandingSeek = true
+                        seekToGreenStandingFrameLocked(mp)
+                    } else if (!mp.isPlaying) {
                         mp.start()
                     }
                 } else {
                     if (mp.isPlaying) {
                         mp.pause()
                     }
-                    try {
-                        mp.seekTo(0)
-                    } catch (_: Throwable) {
+                    // Keep the rabbit calmly posed on a verified green-screen frame (never seek to white 0ms)
+                    if (standingGreenFrameMs > 0L) {
+                        awaitingStandingSeek = true
+                        pauseAfterFirstFrame = true
+                        seekToGreenStandingFrameLocked(mp)
                     }
                 }
             } catch (t: Throwable) {
@@ -1005,6 +1166,7 @@ class ChromaKeyVideoView @JvmOverloads constructor(
             mediaPlayer = null
             isPrepared = false
             pauseAfterFirstFrame = false
+            awaitingStandingSeek = false
             if (mp != null) {
                 try {
                     if (mp.isPlaying) {
@@ -1115,6 +1277,15 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                 uniform vec2 uPivotAndFlip;
                 varying vec2 vTexCoord;
                 varying vec2 vRawUv;
+                varying vec2 vCornerTL;
+                varying vec2 vCornerTR;
+                varying vec2 vCornerBL;
+                varying vec2 vCornerBR;
+
+                vec2 mapUv(vec2 uv) {
+                    vec2 centered = (uv - vec2(0.5, 0.5)) * uCropScale + vec2(0.5, 0.5);
+                    return (uSTMatrix * vec4(centered, 0.0, 1.0)).xy;
+                }
 
                 void main() {
                     // Apply GPU squash-and-stretch, horizontal peek flip, and pendulum rotation around dynamic pivot
@@ -1136,6 +1307,12 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                     vec2 centeredUv = (aTexCoord - vec2(0.5, 0.5)) * uCropScale + vec2(0.5, 0.5);
                     vRawUv = centeredUv;
                     vTexCoord = (uSTMatrix * vec4(centeredUv, 0.0, 1.0)).xy;
+
+                    // Pre-compute 4 interior corner UV samples for automatic green/white background detection
+                    vCornerTL = mapUv(vec2(0.07, 0.07));
+                    vCornerTR = mapUv(vec2(0.93, 0.07));
+                    vCornerBL = mapUv(vec2(0.07, 0.93));
+                    vCornerBR = mapUv(vec2(0.93, 0.93));
                 }
             """
 
@@ -1145,6 +1322,10 @@ class ChromaKeyVideoView @JvmOverloads constructor(
 
                 varying vec2 vTexCoord;
                 varying vec2 vRawUv;
+                varying vec2 vCornerTL;
+                varying vec2 vCornerTR;
+                varying vec2 vCornerBL;
+                varying vec2 vCornerBR;
                 uniform samplerExternalOES sTexture;
                 uniform vec3 uKeyColor;
                 uniform float uSimilarity;
@@ -1170,21 +1351,56 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                     vec4 tex = texture2D(sTexture, vTexCoord);
                     vec3 rgb = tex.rgb;
 
-                    // Compute chroma distance to bright green (#00FF00) in YCbCr chroma space
-                    vec2 keyCbCr = rgbToCbCr(uKeyColor);
-                    vec2 pixCbCr = rgbToCbCr(rgb);
-                    float chromaDist = distance(pixCbCr, keyCbCr);
+                    // Inspect the 4 frame corners to detect whether this frame has a green screen
+                    // or a solid white studio backdrop (e.g. frame 0 intro before green screen starts)
+                    vec3 cTL = texture2D(sTexture, vCornerTL).rgb;
+                    vec3 cTR = texture2D(sTexture, vCornerTR).rgb;
+                    vec3 cBL = texture2D(sTexture, vCornerBL).rgb;
+                    vec3 cBR = texture2D(sTexture, vCornerBR).rgb;
+                    vec3 avgCorner = (cTL + cTR + cBL + cBR) * 0.25;
+                    float cornerMin = min(avgCorner.r, min(avgCorner.g, avgCorner.b));
+                    float cornerMax = max(avgCorner.r, max(avgCorner.g, avgCorner.b));
+                    float cornerSat = cornerMax - cornerMin;
+                    float cornerGreen = avgCorner.g - max(avgCorner.r, avgCorner.b);
+                    bool isWhiteStudioFrame = (cornerMin > 0.84 && cornerSat < 0.10 && cornerGreen < 0.08);
 
-                    // Guard neutral white fur and dark headphones via green-channel excess
                     float maxRB = max(rgb.r, rgb.b);
                     float greenExcess = rgb.g - maxRB;
+                    float alpha = 1.0;
 
-                    float maskChroma = smoothstep(uSimilarity, uSimilarity + uSmoothness, chromaDist);
-                    float maskGreen = 1.0 - smoothstep(0.055, 0.23, greenExcess);
-                    float alpha = clamp(max(maskChroma, maskGreen * 0.86), 0.0, 1.0);
+                    if (isWhiteStudioFrame) {
+                        // Auto-remove pure white studio background while protecting warm shaded rabbit fur & eyes
+                        float pixMin = min(rgb.r, min(rgb.g, rgb.b));
+                        float pixMax = max(rgb.r, max(rgb.g, rgb.b));
+                        float pixSat = pixMax - pixMin;
+                        float distToWhite = length(rgb - avgCorner);
 
-                    if (greenExcess > 0.20 && chromaDist < uSimilarity + uSmoothness * 0.70) {
-                        alpha = min(alpha, smoothstep(uSimilarity * 0.85, uSimilarity + uSmoothness, chromaDist));
+                        // Elliptical core guard protects bright white eye catchlights inside the mascot body
+                        vec2 coreVec = (vRawUv - vec2(0.50, 0.52)) / vec2(0.24, 0.34);
+                        float coreGuard = 1.0 - smoothstep(0.60, 0.96, length(coreVec));
+
+                        float whiteThreshold = mix(0.115, 0.028, coreGuard);
+                        float minLumaCutoff = mix(0.905, 0.975, coreGuard);
+                        float satCutoff = mix(0.068, 0.024, coreGuard);
+
+                        float isBgDist = 1.0 - smoothstep(whiteThreshold * 0.45, whiteThreshold, distToWhite);
+                        float isBgBright = smoothstep(minLumaCutoff - 0.03, minLumaCutoff + 0.015, pixMin);
+                        float isBgNeutral = 1.0 - smoothstep(satCutoff * 0.65, satCutoff * 1.25, pixSat);
+                        float whiteBgMask = isBgDist * isBgBright * isBgNeutral;
+                        alpha = clamp(1.0 - whiteBgMask, 0.0, 1.0);
+                    } else {
+                        // Standard #00FF00 green-screen chroma key in YCbCr chroma space
+                        vec2 keyCbCr = rgbToCbCr(uKeyColor);
+                        vec2 pixCbCr = rgbToCbCr(rgb);
+                        float chromaDist = distance(pixCbCr, keyCbCr);
+
+                        float maskChroma = smoothstep(uSimilarity, uSimilarity + uSmoothness, chromaDist);
+                        float maskGreen = 1.0 - smoothstep(0.055, 0.23, greenExcess);
+                        alpha = clamp(max(maskChroma, maskGreen * 0.86), 0.0, 1.0);
+
+                        if (greenExcess > 0.20 && chromaDist < uSimilarity + uSmoothness * 0.70) {
+                            alpha = min(alpha, smoothstep(uSimilarity * 0.85, uSimilarity + uSmoothness, chromaDist));
+                        }
                     }
 
                     // Soft feather on the inner 0.015 margin next to clipped border so edges stay razor-clean
@@ -1197,7 +1413,7 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                     }
 
                     // Automatic green-spill desaturation on fur edges for zero green halo
-                    float spillAmount = smoothstep(0.0, 0.26, greenExcess) * uSpill;
+                    float spillAmount = isWhiteStudioFrame ? 0.0 : (smoothstep(0.0, 0.26, greenExcess) * uSpill);
                     float luma = dot(rgb, vec3(0.299, 0.587, 0.114));
                     float neutralGreen = min(rgb.g, maxRB * 1.01 + 0.012);
                     vec3 cleanRgb = vec3(
@@ -1503,6 +1719,8 @@ internal class SoftwareChromaKeyVideoView @JvmOverloads constructor(
 
     private fun decodeStandingFrameZero(assetPath: String): Bitmap? {
         if (!MascotAssetScanner.isAssetValidMp4(appContext, assetPath)) return null
+        val greenStartMs = MascotAssetScanner.findFirstGreenScreenTimeMs(appContext, assetPath)
+        val targetUs = greenStartMs * 1000L
         val retriever = MediaMetadataRetriever()
         var afd: AssetFileDescriptor? = null
         return try {
@@ -1510,13 +1728,13 @@ internal class SoftwareChromaKeyVideoView @JvmOverloads constructor(
             retriever.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
             val rawFrame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 retriever.getScaledFrameAtTime(
-                    0L,
-                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    targetUs,
+                    MediaMetadataRetriever.OPTION_CLOSEST,
                     216,
                     384
                 )
             } else {
-                retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { src ->
+                retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST)?.let { src ->
                     val scaled = Bitmap.createScaledBitmap(src, 180, 320, true)
                     if (scaled !== src) src.recycle()
                     scaled
@@ -1533,7 +1751,7 @@ internal class SoftwareChromaKeyVideoView @JvmOverloads constructor(
                 setPixels(pixels, 0, w, 0, 0, w, h)
             }
         } catch (t: Throwable) {
-            Log.w(TAG_MASCOT_GL, "Software frame-0 decode skipped for $assetPath: ${t.message}")
+            Log.w(TAG_MASCOT_GL, "Software standing-frame decode skipped for $assetPath: ${t.message}")
             null
         } finally {
             try {
@@ -1855,6 +2073,7 @@ internal class SoftwareChromaKeyVideoView @JvmOverloads constructor(
         internal fun chromaKeyRgbBufferInPlace(pixels: IntArray, width: Int, height: Int) {
             val invW = 1f / max(1, width - 1)
             val invH = 1f / max(1, height - 1)
+            val hasWhiteCorners = detectWhiteStudioCorners(pixels, width, height)
             var idx = 0
             for (y in 0 until height) {
                 val v = y * invH
@@ -1867,10 +2086,125 @@ internal class SoftwareChromaKeyVideoView @JvmOverloads constructor(
                 for (x in 0 until width) {
                     val u = x * invW
                     val px = pixels[idx]
-                    val r = ((px ushr 16) and 0xFF) / 255f
-                    val g = ((px ushr 8) and 0xFF) / 255f
-                    val b = (px and 0xFF) / 255f
-                    pixels[idx++] = chromaKeyRgbPixel(r, g, b, u, v)
+                    if (u < 0.035f || u > 0.965f) {
+                        pixels[idx++] = 0
+                    } else if (hasWhiteCorners) {
+                        // Preserve RGB pixels cleanly first; border-connected flood fill removes studio white below
+                        pixels[idx++] = (0xFF shl 24) or (px and 0x00FFFFFF)
+                    } else {
+                        val r = ((px ushr 16) and 0xFF) / 255f
+                        val g = ((px ushr 8) and 0xFF) / 255f
+                        val b = (px and 0xFF) / 255f
+                        pixels[idx++] = chromaKeyRgbPixel(r, g, b, u, v)
+                    }
+                }
+            }
+            if (hasWhiteCorners) {
+                removeConnectedWhiteBackgroundInPlace(pixels, width, height)
+            }
+        }
+
+        private fun detectWhiteStudioCorners(pixels: IntArray, width: Int, height: Int): Boolean {
+            if (width < 12 || height < 12) return false
+            val pts = arrayOf(
+                (width * 0.07f).toInt() to (height * 0.07f).toInt(),
+                (width * 0.93f).toInt() to (height * 0.07f).toInt(),
+                (width * 0.07f).toInt() to (height * 0.93f).toInt(),
+                (width * 0.93f).toInt() to (height * 0.93f).toInt()
+            )
+            var whiteCount = 0
+            for ((cx, cy) in pts) {
+                val px = pixels[cy.coerceIn(0, height - 1) * width + cx.coerceIn(0, width - 1)]
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                val minC = min(r, min(g, b))
+                val maxC = max(r, max(g, b))
+                if (minC >= 216 && (maxC - minC) <= 24) {
+                    whiteCount++
+                }
+            }
+            return whiteCount >= 3
+        }
+
+        /**
+         * Fast 4-connected BFS flood-fill starting from the cropped frame borders that removes 100%
+         * of exterior solid white studio background pixels while leaving interior rabbit fur and
+         * white eye highlights completely intact.
+         */
+        private fun removeConnectedWhiteBackgroundInPlace(pixels: IntArray, width: Int, height: Int) {
+            val total = width * height
+            val visited = BooleanArray(total)
+            val queue = IntArray(total)
+            var head = 0
+            var tail = 0
+
+            val minX = (width * 0.036f).toInt().coerceIn(0, width - 1)
+            val maxX = (width * 0.964f).toInt().coerceIn(0, width - 1)
+            val minY = (height * 0.022f).toInt().coerceIn(0, height - 1)
+            val maxY = (height * 0.978f).toInt().coerceIn(0, height - 1)
+
+            fun isStudioWhite(px: Int): Boolean {
+                if ((px ushr 24) == 0) return true
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                val minC = min(r, min(g, b))
+                val maxC = max(r, max(g, b))
+                return minC >= 224 && (maxC - minC) <= 22
+            }
+
+            fun enqueueIfWhite(x: Int, y: Int) {
+                if (x < minX || x > maxX || y < minY || y > maxY) return
+                val i = y * width + x
+                if (visited[i]) return
+                if (isStudioWhite(pixels[i])) {
+                    visited[i] = true
+                    queue[tail++] = i
+                }
+            }
+
+            for (x in minX..maxX) {
+                enqueueIfWhite(x, minY)
+                enqueueIfWhite(x, maxY)
+            }
+            for (y in minY..maxY) {
+                enqueueIfWhite(minX, y)
+                enqueueIfWhite(maxX, y)
+            }
+
+            while (head < tail) {
+                val cur = queue[head++]
+                pixels[cur] = 0
+                val cx = cur % width
+                val cy = cur / width
+                if (cx > minX) enqueueIfWhite(cx - 1, cy)
+                if (cx < maxX) enqueueIfWhite(cx + 1, cy)
+                if (cy > minY) enqueueIfWhite(cx, cy - 1)
+                if (cy < maxY) enqueueIfWhite(cx, cy + 1)
+            }
+
+            // Soft 1-pixel anti-alias feather on boundary pixels touching cleared background
+            for (y in (minY + 1) until maxY) {
+                val rowOff = y * width
+                for (x in (minX + 1) until maxX) {
+                    val i = rowOff + x
+                    val px = pixels[i]
+                    if ((px ushr 24) == 0) continue
+                    val touchesTransparent =
+                        (pixels[i - 1] ushr 24) == 0 ||
+                        (pixels[i + 1] ushr 24) == 0 ||
+                        (pixels[i - width] ushr 24) == 0 ||
+                        (pixels[i + width] ushr 24) == 0
+                    if (touchesTransparent) {
+                        val r = (px ushr 16) and 0xFF
+                        val g = (px ushr 8) and 0xFF
+                        val b = px and 0xFF
+                        val minC = min(r, min(g, b))
+                        if (minC >= 205) {
+                            pixels[i] = (0x88 shl 24) or (px and 0x00FFFFFF)
+                        }
+                    }
                 }
             }
         }

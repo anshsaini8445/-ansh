@@ -530,5 +530,23 @@ class HybridCoreEngineTests {
         assertTrue(Color.alpha(pixels[50 * w + 50]) >= 245)
         // Robolectric runs under emulator-safe software path
         assertTrue(com.example.helpers.MascotEglCompatibility.isEmulatorOrSoftwareEgl())
+
+        // Verify white-studio intro frame (like frame 0 before green screen) becomes 100% transparent around mascot
+        val whiteBgFrame = IntArray(w * h) { Color.WHITE }
+        // Draw warm shaded plush rabbit body in the center (with bright white eye highlight inside)
+        for (y in 30..75) {
+            for (x in 30..70) {
+                whiteBgFrame[y * w + x] = Color.rgb(225, 212, 198)
+            }
+        }
+        whiteBgFrame[45 * w + 45] = Color.WHITE // Eye highlight inside body must stay opaque!
+
+        com.example.helpers.SoftwareChromaKeyVideoView.chromaKeyRgbBufferInPlace(whiteBgFrame, w, h)
+        // Exterior studio white background removed to alpha 0
+        assertEquals(0, Color.alpha(whiteBgFrame[10 * w + 10]))
+        assertEquals(0, Color.alpha(whiteBgFrame[85 * w + 85]))
+        // Plush rabbit body and interior white eye highlight preserved opaque
+        assertEquals(255, Color.alpha(whiteBgFrame[50 * w + 50]))
+        assertEquals(255, Color.alpha(whiteBgFrame[45 * w + 45]))
     }
 }
