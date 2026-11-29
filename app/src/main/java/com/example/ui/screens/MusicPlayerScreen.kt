@@ -269,9 +269,19 @@ fun MusicPlayerScreen(
                 )
             }
     ) {
-        // 1. When 3D Visualizer is ON, render the 15-theme 3D Animated Visualizer Backdrop;
-        //    When OFF, render the user's Scenic Theme / Custom Gallery Wallpaper with zero 3D CPU overhead!
-        if (visualizer3DEnabled) {
+        val isSimpleMode = com.example.ui.components.SimpleModeUiState.isEnabled
+        val simpleAccent = com.example.ui.components.SimpleModeUiState.accentColor()
+        val simpleMuted = com.example.ui.components.SimpleModeUiState.secondaryTextColor()
+
+        // 1. In Simple Mode render a clean flat MX/PLAYit dark backdrop (zero 3D visualizer/scenic clutter).
+        //    In Full Hybrid Mode render the 15-theme 3D Animated Visualizer OR Scenic Theme / Custom Wallpaper.
+        if (isSimpleMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(com.example.ui.components.SimpleModeUiState.bgColor())
+            )
+        } else if (visualizer3DEnabled) {
             Music3DBackdropLiveHost(
                 viewModel = viewModel,
                 themeSpec = themeSpec,
@@ -344,19 +354,29 @@ fun MusicPlayerScreen(
                         }
                     }
 
-                    // Compact Cover / 3D Jumping Gudda / Lyrics Switcher Pill
+                    // Compact Cover / Lyrics Switcher (hides 3D Mascot tab in Simple Mode)
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(if (isSimpleMode) 12.dp else 18.dp))
+                            .background(
+                                if (isSimpleMode) com.example.ui.components.SimpleModeUiState.surfaceColor()
+                                else Color.White.copy(alpha = 0.08f)
+                            )
+                            .border(
+                                width = if (isSimpleMode) 0.7.dp else 1.dp,
+                                color = if (isSimpleMode) com.example.ui.components.SimpleModeUiState.dividerColor()
+                                else Color.White.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(if (isSimpleMode) 12.dp else 18.dp)
+                            )
                             .padding(3.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val activePillColor = if (isSimpleMode) simpleAccent else HybridEmerald
+                        val coverSelected = centerMode == CenterDisplayMode.TURNTABLE || (isSimpleMode && centerMode == CenterDisplayMode.MASCOT_STAGE)
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(15.dp))
-                                .background(if (centerMode == CenterDisplayMode.TURNTABLE) HybridEmerald else Color.Transparent)
+                                .clip(RoundedCornerShape(if (isSimpleMode) 9.dp else 15.dp))
+                                .background(if (coverSelected) activePillColor else Color.Transparent)
                                 .clickable { centerMode = CenterDisplayMode.TURNTABLE }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             contentAlignment = Alignment.Center
@@ -364,29 +384,31 @@ fun MusicPlayerScreen(
                             Icon(
                                 imageVector = Icons.Default.Album,
                                 contentDescription = "Album Disc",
-                                tint = if (centerMode == CenterDisplayMode.TURNTABLE) Color.Black else Color.White,
+                                tint = if (coverSelected) Color.Black else Color.White,
                                 modifier = Modifier.size(17.dp)
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(15.dp))
-                                .background(if (centerMode == CenterDisplayMode.MASCOT_STAGE) HybridEmerald else Color.Transparent)
-                                .clickable { centerMode = CenterDisplayMode.MASCOT_STAGE }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "🧸 3D",
-                                color = if (centerMode == CenterDisplayMode.MASCOT_STAGE) Color.Black else Color.White,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 11.sp
-                            )
+                        if (!isSimpleMode) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(if (centerMode == CenterDisplayMode.MASCOT_STAGE) HybridEmerald else Color.Transparent)
+                                    .clickable { centerMode = CenterDisplayMode.MASCOT_STAGE }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "🧸 3D",
+                                    color = if (centerMode == CenterDisplayMode.MASCOT_STAGE) Color.Black else Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(15.dp))
-                                .background(if (centerMode == CenterDisplayMode.LYRICS) HybridEmerald else Color.Transparent)
+                                .clip(RoundedCornerShape(if (isSimpleMode) 9.dp else 15.dp))
+                                .background(if (centerMode == CenterDisplayMode.LYRICS) activePillColor else Color.Transparent)
                                 .clickable { centerMode = CenterDisplayMode.LYRICS }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             contentAlignment = Alignment.Center
@@ -407,23 +429,53 @@ fun MusicPlayerScreen(
                     modifier = stageModifier,
                     contentAlignment = Alignment.Center
                 ) {
-                    when (centerMode) {
+                    val effectiveCenterMode = if (isSimpleMode && centerMode == CenterDisplayMode.MASCOT_STAGE) {
+                        CenterDisplayMode.TURNTABLE
+                    } else {
+                        centerMode
+                    }
+                    when (effectiveCenterMode) {
                         CenterDisplayMode.TURNTABLE -> {
                             val discSize: Dp = when {
                                 useTwoPaneLandscape -> (containerMaxHeight - 88.dp).coerceIn(140.dp, 220.dp)
                                 isCompactSplit -> 112.dp
                                 isLandscape -> 170.dp
                                 isTablet -> 290.dp
-                                else -> 240.dp
+                                else -> if (isSimpleMode) 256.dp else 240.dp
                             }
-                            VinylTurntableCenterpiece(
-                                viewModel = viewModel,
-                                track = currentTrack,
-                                theme = themeSpec,
-                                isPlaying = isPlaying,
-                                visualizerEnabled = visualizer3DEnabled,
-                                discSize = discSize
-                            )
+                            if (isSimpleMode) {
+                                // Clean PLAYit / MX Player Flat Rounded-Square Album Art
+                                Box(
+                                    modifier = Modifier
+                                        .size(discSize)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(com.example.ui.components.SimpleModeUiState.surfaceColor())
+                                        .border(
+                                            0.8.dp,
+                                            com.example.ui.components.SimpleModeUiState.dividerColor(),
+                                            RoundedCornerShape(14.dp)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    GuaranteedAlbumArt(
+                                        mediaPath = currentTrack?.path ?: "",
+                                        title = currentTrack?.cleanTitle ?: "Now Playing",
+                                        isVideo = currentTrack?.isVideo ?: false,
+                                        modifier = Modifier.fillMaxSize(),
+                                        cornerRadius = 14.dp,
+                                        accentColor = simpleAccent
+                                    )
+                                }
+                            } else {
+                                VinylTurntableCenterpiece(
+                                    viewModel = viewModel,
+                                    track = currentTrack,
+                                    theme = themeSpec,
+                                    isPlaying = isPlaying,
+                                    visualizerEnabled = visualizer3DEnabled,
+                                    discSize = discSize
+                                )
+                            }
                         }
                         CenterDisplayMode.MASCOT_STAGE -> {
                             val activeStageBreed = remember(companionBreedName) {
@@ -462,7 +514,11 @@ fun MusicPlayerScreen(
                             SyncedLyricsLiveHost(
                                 viewModel = viewModel,
                                 lyrics = syncedLyrics,
-                                accentColor = if (visualizer3DEnabled) themeSpec.primaryColor else accentColor,
+                                accentColor = when {
+                                    isSimpleMode -> simpleAccent
+                                    visualizer3DEnabled -> themeSpec.primaryColor
+                                    else -> accentColor
+                                },
                                 onSeekToLine = { timestampMs -> viewModel.seekTo(timestampMs) },
                                 onOpenEditLyrics = { showEditLyricsDialog = true }
                             )
@@ -652,13 +708,21 @@ fun MusicPlayerScreen(
                     MusicSeekBarLiveSection(
                         viewModel = viewModel,
                         durationMs = durationMs,
-                        accentColor = if (visualizer3DEnabled) themeSpec.primaryColor else accentColor,
-                        secondaryAccent = if (visualizer3DEnabled) themeSpec.secondaryColor else HybridCyan
+                        accentColor = when {
+                            isSimpleMode -> simpleAccent
+                            visualizer3DEnabled -> themeSpec.primaryColor
+                            else -> accentColor
+                        },
+                        secondaryAccent = when {
+                            isSimpleMode -> Color.White.copy(alpha = 0.55f)
+                            visualizer3DEnabled -> themeSpec.secondaryColor
+                            else -> HybridCyan
+                        }
                     )
 
                     // Bottom Transport Row:
                     // Left: Shuffle (🔀) vs Straight Line-by-Line Order (➡️ 1→2) | Center: Prev, Play/Pause, Next | Right: Repeat
-                    val playBtnSize = if (useTwoPaneLandscape) 56.dp else 68.dp
+                    val playBtnSize = if (useTwoPaneLandscape) 56.dp else if (isSimpleMode) 64.dp else 68.dp
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -669,13 +733,22 @@ fun MusicPlayerScreen(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    if (isShuffleMode) HybridEmerald.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.10f)
-                                )
-                                .border(
-                                    1.2.dp,
-                                    if (isShuffleMode) HybridEmerald else HybridCyan.copy(alpha = 0.55f),
-                                    CircleShape
+                                .then(
+                                    if (isSimpleMode) {
+                                        Modifier.background(
+                                            if (isShuffleMode) simpleAccent.copy(alpha = 0.16f) else Color.Transparent
+                                        )
+                                    } else {
+                                        Modifier
+                                            .background(
+                                                if (isShuffleMode) HybridEmerald.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.10f)
+                                            )
+                                            .border(
+                                                1.2.dp,
+                                                if (isShuffleMode) HybridEmerald else HybridCyan.copy(alpha = 0.55f),
+                                                CircleShape
+                                            )
+                                    }
                                 )
                                 .clickable {
                                     viewModel.toggleShuffleMode()
@@ -693,8 +766,15 @@ fun MusicPlayerScreen(
                                 Icon(
                                     imageVector = Icons.Default.Shuffle,
                                     contentDescription = "Shuffle ON",
-                                    tint = HybridEmerald,
+                                    tint = if (isSimpleMode) simpleAccent else HybridEmerald,
                                     modifier = Modifier.size(23.dp)
+                                )
+                            } else if (isSimpleMode) {
+                                Icon(
+                                    imageVector = Icons.Default.Shuffle,
+                                    contentDescription = "Straight Line Order",
+                                    tint = simpleMuted,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             } else {
                                 // Straight Line-by-Line Sequential Icon + "1→2" Badge
@@ -739,7 +819,11 @@ fun MusicPlayerScreen(
                                 .size(playBtnSize)
                                 .clip(CircleShape)
                                 .background(
-                                    if (visualizer3DEnabled) themeSpec.primaryColor else accentColor
+                                    when {
+                                        isSimpleMode -> simpleAccent
+                                        visualizer3DEnabled -> themeSpec.primaryColor
+                                        else -> accentColor
+                                    }
                                 )
                                 .clickable {
                                     if (nowPlaying == null && currentTrack != null) {
@@ -790,7 +874,9 @@ fun MusicPlayerScreen(
                                 .size(48.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (repeatMode > 0) HybridCyan.copy(alpha = 0.22f) else Color.Transparent
+                                    if (repeatMode > 0) {
+                                        if (isSimpleMode) simpleAccent.copy(alpha = 0.16f) else HybridCyan.copy(alpha = 0.22f)
+                                    } else Color.Transparent
                                 )
                                 .testTag("music_repeat_btn")
                         ) {
@@ -800,9 +886,11 @@ fun MusicPlayerScreen(
                                     else -> Icons.Default.Repeat
                                 },
                                 contentDescription = "Repeat Mode",
-                                tint = when (repeatMode) {
-                                    2 -> HybridGold
-                                    1 -> HybridCyan
+                                tint = when {
+                                    isSimpleMode && repeatMode > 0 -> simpleAccent
+                                    isSimpleMode -> simpleMuted
+                                    repeatMode == 2 -> HybridGold
+                                    repeatMode == 1 -> HybridCyan
                                     else -> Color.White.copy(alpha = 0.7f)
                                 },
                                 modifier = Modifier.size(24.dp)

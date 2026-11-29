@@ -18,8 +18,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -162,20 +166,28 @@ fun GuaranteedAlbumArt(
         }
     }
 
-    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val simpleMode = SimpleModeUiState.isEnabled
+    val shape = remember(cornerRadius, simpleMode) { RoundedCornerShape(if (simpleMode) cornerRadius.coerceAtMost(8.dp) else cornerRadius) }
     Box(
         modifier = modifier
             .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        Color(0xFF0D1B1E),
-                        accentColor.copy(alpha = 0.24f),
-                        Color(0xFF09101D)
-                    )
-                )
-            )
-            .border(1.dp, accentColor.copy(alpha = 0.42f), shape),
+            .then(
+                if (simpleMode) {
+                    Modifier.background(SimpleModeUiState.elevatedSurfaceColor())
+                } else {
+                    Modifier
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    Color(0xFF0D1B1E),
+                                    accentColor.copy(alpha = 0.24f),
+                                    Color(0xFF09101D)
+                                )
+                            )
+                        )
+                        .border(1.dp, accentColor.copy(alpha = 0.42f), shape)
+                }
+            ),
         contentAlignment = Alignment.Center
     ) {
         val bmp = imageBitmap
@@ -185,6 +197,13 @@ fun GuaranteedAlbumArt(
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
+            )
+        } else if (simpleMode) {
+            Icon(
+                imageVector = if (isVideo) Icons.Default.Movie else Icons.Default.MusicNote,
+                contentDescription = title,
+                tint = SimpleModeUiState.secondaryTextColor(),
+                modifier = Modifier.fillMaxSize(0.50f)
             )
         } else {
             Box(
@@ -211,6 +230,38 @@ object SimpleModeUiState {
     var stylePreset by mutableStateOf("Classic Dark")
     var hideHistory by mutableStateOf(false)
     var compactRows by mutableStateOf(true)
+
+    fun bgColor(): Color = when (stylePreset) {
+        "AMOLED Pitch Black", "AMOLED Pure Black" -> Color(0xFF000000)
+        "Soft Slate", "MX Slate Blue" -> Color(0xFF0F172A)
+        else -> Color(0xFF12151B)
+    }
+
+    fun surfaceColor(): Color = when (stylePreset) {
+        "AMOLED Pitch Black", "AMOLED Pure Black" -> Color(0xFF0E1015)
+        "Soft Slate", "MX Slate Blue" -> Color(0xFF172235)
+        else -> Color(0xFF1A1F28)
+    }
+
+    fun elevatedSurfaceColor(): Color = when (stylePreset) {
+        "AMOLED Pitch Black", "AMOLED Pure Black" -> Color(0xFF171A22)
+        "Soft Slate", "MX Slate Blue" -> Color(0xFF1F2D45)
+        else -> Color(0xFF232936)
+    }
+
+    fun navBarColor(): Color = when (stylePreset) {
+        "AMOLED Pitch Black", "AMOLED Pure Black" -> Color(0xFF07080B)
+        "Soft Slate", "MX Slate Blue" -> Color(0xFF111A2B)
+        else -> Color(0xFF161A22)
+    }
+
+    fun dividerColor(): Color = Color(0x1CFFFFFF)
+
+    fun accentColor(): Color = Color(0xFF38BDF8) // Clean MX Player Blue
+
+    fun folderIconTint(): Color = Color(0xFF38BDF8)
+
+    fun secondaryTextColor(): Color = Color(0xFF9AA4B2)
 }
 
 /**
@@ -268,16 +319,13 @@ fun LiquidGlassBox(
             val strokeW = if (isActive) 1.5.dp.toPx() else 1.dp.toPx()
 
             if (simpleMode) {
-                val cardSurface = when (simplePreset) {
-                    "AMOLED Pitch Black" -> if (isActive) Color(0xFF171B24) else Color(0xFF0F1218)
-                    "Soft Slate" -> if (isActive) Color(0xFF1E293B) else Color(0xFF151E2E)
-                    else -> if (isActive) Color(0xFF1E2430) else Color(0xFF161A22)
-                }
-                val borderCol = if (isActive) Color(0xFF38BDF8) else Color(0xFF28303F)
-                val simpleStroke = Stroke(width = if (isActive) 1.3.dp.toPx() else 1.dp.toPx())
+                val simpleCorner = CornerRadius(rPx.coerceAtMost(12.dp.toPx()), rPx.coerceAtMost(12.dp.toPx()))
+                val cardSurface = if (isActive) SimpleModeUiState.elevatedSurfaceColor() else SimpleModeUiState.surfaceColor()
+                val borderCol = if (isActive) SimpleModeUiState.accentColor().copy(alpha = 0.72f) else SimpleModeUiState.dividerColor()
+                val simpleStroke = Stroke(width = if (isActive) 1.2.dp.toPx() else 0.7.dp.toPx())
                 onDrawBehind {
-                    drawRoundRect(color = cardSurface, cornerRadius = cr)
-                    drawRoundRect(color = borderCol, cornerRadius = cr, style = simpleStroke)
+                    drawRoundRect(color = cardSurface, cornerRadius = simpleCorner)
+                    drawRoundRect(color = borderCol, cornerRadius = simpleCorner, style = simpleStroke)
                 }
             } else {
                 val baseAlpha = glassAlpha.coerceIn(0.08f, 0.85f)
@@ -382,15 +430,12 @@ fun LiquidGlassIconOrb(
                 val center = Offset(this.size.width / 2f, this.size.height / 2f)
 
                 if (simpleMode) {
-                    drawCircle(
-                        color = if (isActive) Color(0xFF1E293B) else Color(0xFF181D26),
-                        radius = r
-                    )
-                    drawCircle(
-                        color = if (isActive) Color(0xFF38BDF8) else Color(0xFF2D3646),
-                        radius = r - 1.dp.toPx(),
-                        style = Stroke(width = 1.dp.toPx())
-                    )
+                    if (isActive) {
+                        drawCircle(
+                            color = SimpleModeUiState.accentColor().copy(alpha = 0.18f),
+                            radius = r
+                        )
+                    }
                 } else {
                     drawCircle(
                         brush = Brush.radialGradient(
@@ -449,6 +494,20 @@ fun LiquidGlassEqualizerWidget(
     size: Dp = 40.dp,
     isActive: Boolean = true
 ) {
+    if (SimpleModeUiState.isEnabled) {
+        LiquidGlassIconOrb(
+            icon = Icons.Default.Equalizer,
+            contentDescription = "Equalizer",
+            onClick = onClick,
+            modifier = modifier,
+            size = size,
+            iconSize = 22.dp,
+            isActive = isActive,
+            iconTint = Color.White
+        )
+        return
+    }
+
     val phase = if (isPlaying) {
         val infiniteTransition = rememberInfiniteTransition(label = "eq_liquid_bars")
         val animated by infiniteTransition.animateFloat(
@@ -584,6 +643,20 @@ fun LiquidGlassVolumeBoosterWidget(
     modifier: Modifier = Modifier,
     size: Dp = 42.dp
 ) {
+    if (SimpleModeUiState.isEnabled) {
+        LiquidGlassIconOrb(
+            icon = Icons.Default.VolumeUp,
+            contentDescription = "Volume Boost",
+            onClick = onClick,
+            modifier = modifier,
+            size = size,
+            iconSize = 21.dp,
+            isActive = isBoostActive || volumePercent > 100,
+            iconTint = Color.White
+        )
+        return
+    }
+
     val activeGlow = if (isBoostActive || volumePercent > 100) Color(0xFFFFD700) else Color(0xFF00E5FF)
     val secondaryGlow = if (isBoostActive || volumePercent > 100) Color(0xFFFF2A85) else Color(0xFF00E676)
 
@@ -661,6 +734,20 @@ fun LiquidGlassShakeOrbWidget(
     modifier: Modifier = Modifier,
     size: Dp = 40.dp
 ) {
+    if (SimpleModeUiState.isEnabled) {
+        LiquidGlassIconOrb(
+            icon = Icons.Default.Vibration,
+            contentDescription = "Shake to Skip",
+            onClick = onClick,
+            modifier = modifier,
+            size = size,
+            iconSize = 21.dp,
+            isActive = enabled,
+            iconTint = Color.White.copy(alpha = 0.78f)
+        )
+        return
+    }
+
     val glow = if (enabled) Color(0xFF00E5FF) else Color(0xFF64748B)
     val secondary = if (enabled) Color(0xFF00E676) else Color(0xFF475569)
 
@@ -723,6 +810,20 @@ fun LiquidGlassSpeedDialOrb(
     modifier: Modifier = Modifier,
     size: Dp = 42.dp
 ) {
+    if (SimpleModeUiState.isEnabled) {
+        LiquidGlassIconOrb(
+            icon = Icons.Default.Speed,
+            contentDescription = "Playback Speed",
+            onClick = onClick,
+            modifier = modifier,
+            size = size,
+            iconSize = 21.dp,
+            isActive = speed != 1.0f,
+            iconTint = Color.White
+        )
+        return
+    }
+
     val isModified = speed != 1.0f
     val glow = if (isModified) Color(0xFF00E5FF) else Color(0xFFB388FF)
 

@@ -327,15 +327,20 @@ fun VideoSectionScreen(
         }
     }
 
+    val isSimpleMode = SimpleModeUiState.isEnabled
+    val simpleAccent = SimpleModeUiState.accentColor()
+    val simpleDivider = SimpleModeUiState.dividerColor()
+    val simpleMuted = SimpleModeUiState.secondaryTextColor()
+
     Box(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
-                    if (customWallpaperUri != null) {
-                        Color(0x66050B14)
-                    } else {
-                        Color(0x33050B14)
+                    when {
+                        isSimpleMode -> Color.Transparent
+                        customWallpaperUri != null -> Color(0x66050B14)
+                        else -> Color(0x33050B14)
                     }
                 )
         ) {
@@ -395,26 +400,28 @@ fun VideoSectionScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_app_custom_logo),
-                            contentDescription = "Hybrid Player",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(
-                                    1.5.dp,
-                                    Brush.linearGradient(listOf(Color(0xFFFF2A4B), HybridEmerald)),
-                                    RoundedCornerShape(12.dp)
-                                )
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        if (!isSimpleMode) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_app_custom_logo),
+                                contentDescription = "Hybrid Player",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .border(
+                                        1.5.dp,
+                                        Brush.linearGradient(listOf(Color(0xFFFF2A4B), HybridEmerald)),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                        }
                         Text(
                             text = if (isHindi) "हाइब्रिड प्लेयर" else "Hybrid Player",
                             color = Color.White,
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 0.2.sp,
+                            fontSize = if (isSimpleMode) 20.sp else 21.sp,
+                            fontWeight = if (isSimpleMode) FontWeight.Bold else FontWeight.Black,
+                            letterSpacing = if (isSimpleMode) 0.sp else 0.2.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -638,11 +645,12 @@ fun VideoSectionScreen(
 
                 tabs.forEach { (tabKey, tabLabel, tabIcon) ->
                     val isSelected = activeSubTab == tabKey
+                    val activeTabColor = if (isSimpleMode) simpleAccent else personaMode.primaryAccent
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(if (isSimpleMode) 4.dp else 10.dp))
                             .clickable {
                                 switchSubTab(tabKey)
                                 openedFolderName = null
@@ -651,38 +659,43 @@ fun VideoSectionScreen(
                                     initialStatusReelIndex = 0
                                 }
                             }
-                            .padding(vertical = 4.dp)
+                            .padding(vertical = if (isSimpleMode) 6.dp else 4.dp)
                             .testTag("video_subtab_${tabKey.lowercase()}")
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                imageVector = tabIcon,
-                                contentDescription = tabLabel,
-                                tint = if (isSelected) personaMode.primaryAccent else HybridTextSecondary,
-                                modifier = Modifier.size(15.dp)
-                            )
+                            if (!isSimpleMode) {
+                                Icon(
+                                    imageVector = tabIcon,
+                                    contentDescription = tabLabel,
+                                    tint = if (isSelected) activeTabColor else HybridTextSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
                             Text(
                                 text = tabLabel,
-                                color = if (isSelected) Color.White else HybridTextSecondary,
-                                fontSize = 12.5.sp,
-                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (isSelected) (if (isSimpleMode) activeTabColor else Color.White) else (if (isSimpleMode) simpleMuted else HybridTextSecondary),
+                                fontSize = if (isSimpleMode) 13.5.sp else 12.5.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(if (isSimpleMode) 6.dp else 4.dp))
                         Box(
                             modifier = Modifier
-                                .width(28.dp)
+                                .width(if (isSimpleMode) 36.dp else 28.dp)
                                 .height(2.5.dp)
                                 .clip(RoundedCornerShape(2.dp))
-                                .background(if (isSelected) personaMode.primaryAccent else Color.Transparent)
+                                .background(if (isSelected) activeTabColor else Color.Transparent)
                         )
                     }
                 }
+            }
+            if (isSimpleMode) {
+                HorizontalDivider(thickness = 0.7.dp, color = simpleDivider)
             }
 
             // Folder / Favourite Back Header when inside a specific folder
@@ -822,8 +835,12 @@ fun VideoSectionScreen(
                             }
                         } else {
                             LazyColumn(
-                                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 160.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                contentPadding = if (isSimpleMode) {
+                                    PaddingValues(start = 0.dp, end = 0.dp, top = 2.dp, bottom = 96.dp)
+                                } else {
+                                    PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 160.dp)
+                                },
+                                verticalArrangement = Arrangement.spacedBy(if (isSimpleMode) 0.dp else 10.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(sortedVideos, key = { it.id }) { video ->
@@ -860,8 +877,12 @@ fun VideoSectionScreen(
                             videos.groupBy { it.folderName }
                         }
                         LazyColumn(
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 160.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            contentPadding = if (isSimpleMode) {
+                                PaddingValues(start = 0.dp, end = 0.dp, top = 4.dp, bottom = 96.dp)
+                            } else {
+                                PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 160.dp)
+                            },
+                            verticalArrangement = Arrangement.spacedBy(if (isSimpleMode) 0.dp else 14.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             // 1. FIRST FOLDER: STATUS (Reels <= 100s vertical swipe player)
@@ -1053,8 +1074,12 @@ fun VideoSectionScreen(
                             }
                         } else {
                             LazyColumn(
-                                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 160.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                contentPadding = if (isSimpleMode) {
+                                    PaddingValues(start = 0.dp, end = 0.dp, top = 4.dp, bottom = 96.dp)
+                                } else {
+                                    PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 160.dp)
+                                },
+                                verticalArrangement = Arrangement.spacedBy(if (isSimpleMode) 0.dp else 10.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 items(favoriteVideos, key = { "fav_${it.id}" }) { video ->
@@ -3333,6 +3358,64 @@ private fun SpecialFolderCard(
     previewVideos: List<MediaItem>,
     onClick: () -> Unit
 ) {
+    if (SimpleModeUiState.isEnabled) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onClick() }
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SimpleModeUiState.surfaceColor()),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = SimpleModeUiState.accentColor(),
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        color = SimpleModeUiState.secondaryTextColor(),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = SimpleModeUiState.secondaryTextColor(),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 74.dp),
+                thickness = 0.6.dp,
+                color = SimpleModeUiState.dividerColor()
+            )
+        }
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -3503,13 +3586,139 @@ private fun VideoDetailedRowItem(
     onLongClick: () -> Unit,
     onMoreClick: () -> Unit
 ) {
-    val simpleFlat = SimpleModeUiState.isEnabled && SimpleModeUiState.compactRows
-    val cornerRad = if (simpleFlat) 12.dp else if (personaMode == DemographicMode.KIDS_MAGIC) 20.dp else 14.dp
+    val isSimpleMode = SimpleModeUiState.isEnabled
     val displayTitle = if (video.isPartialDownload) {
         if (isHindi) "पेंडिंग (Pending) • ${video.cleanTitle}" else "Pending • ${video.cleanTitle}"
     } else {
         video.cleanTitle
     }
+
+    if (isSimpleMode) {
+        // Classic MX Player / PLAYit Flat Video List Row (No card box, crisp thumbnail + metadata + hairline divider)
+        val simpleAccent = SimpleModeUiState.accentColor()
+        val simpleMuted = SimpleModeUiState.secondaryTextColor()
+        val cleanRes = if (video.resolution.contains("8K", ignoreCase = true)) "HD" else video.resolution
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(if (isSelected) simpleAccent.copy(alpha = 0.14f) else Color.Transparent)
+                    .mascotSongDropTarget(video)
+                    .timedMediaTouchHold(
+                        onClick = onClick,
+                        onHold2sPlay = onLongClick,
+                        onHold4sMenu = onMoreClick,
+                        hasLeadingCheckbox = isMultiSelectMode || isSelected
+                    )
+                    .padding(start = 14.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isMultiSelectMode || isSelected) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                        contentDescription = if (isSelected) "Selected" else "Unselected",
+                        tint = if (isSelected) simpleAccent else simpleMuted,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clickable { onLongClick() }
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                }
+
+                // Clean 16:9 MX Player / PLAYit Thumbnail
+                Box(
+                    modifier = Modifier
+                        .size(width = 114.dp, height = 66.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(SimpleModeUiState.surfaceColor())
+                ) {
+                    GuaranteedVideoThumbnail(
+                        video = video,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 4.dp, bottom = 4.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color(0xC8000000))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = video.formattedDuration,
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    if (progressFraction > 0.02f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.5.dp)
+                                .align(Alignment.BottomCenter)
+                                .background(Color(0x44FFFFFF))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(progressFraction)
+                                    .fillMaxHeight()
+                                    .background(simpleAccent)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = displayTitle,
+                        color = if (video.isPartialDownload) Color(0xFFFFD180) else Color.White,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 19.sp
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (video.isPartialDownload) {
+                            if (isHindi) "पेंडिंग • ${video.formattedSize}" else "Pending • ${video.formattedSize}"
+                        } else {
+                            "$cleanRes • ${video.formattedSize} • ${video.folderName}"
+                        },
+                        color = simpleMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                IconButton(
+                    onClick = onMoreClick,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("video_row_more_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = if (isHindi) "विकल्प" else "Video Options",
+                        tint = simpleMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 140.dp),
+                thickness = 0.6.dp,
+                color = SimpleModeUiState.dividerColor()
+            )
+        }
+        return
+    }
+
+    val cornerRad = if (personaMode == DemographicMode.KIDS_MAGIC) 20.dp else 14.dp
 
     Row(
         modifier = Modifier
@@ -3517,17 +3726,15 @@ private fun VideoDetailedRowItem(
             .clip(RoundedCornerShape(cornerRad))
             .background(
                 when {
-                    isSelected -> (if (simpleFlat) Color(0xFF1E293B) else HybridEmerald.copy(alpha = 0.20f))
-                    simpleFlat -> Color(0xFF151922)
+                    isSelected -> HybridEmerald.copy(alpha = 0.20f)
                     else -> HybridCardBg
                 }
             )
             .border(
                 width = if (isSelected) 1.6.dp else if (video.isPartialDownload) 1.4.dp else 1.dp,
                 color = when {
-                    isSelected -> if (simpleFlat) Color(0xFF38BDF8) else HybridEmerald
+                    isSelected -> HybridEmerald
                     video.isPartialDownload -> Color(0xFFFF9100)
-                    simpleFlat -> Color(0xFF28303F)
                     else -> HybridCardBorder
                 },
                 shape = RoundedCornerShape(cornerRad)
@@ -3927,6 +4134,55 @@ private fun FolderFourThumbnailCard(
     onOpenFolder: () -> Unit,
     onPlayDirectVideo: (MediaItem) -> Unit
 ) {
+    if (SimpleModeUiState.isEnabled) {
+        // Classic MX Player / PLAYit Flat Folder Row
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenFolder() }
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Folder,
+                    contentDescription = folderName,
+                    tint = SimpleModeUiState.folderIconTint(),
+                    modifier = Modifier.size(38.dp)
+                )
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = folderName,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (isHindi) "${folderVideos.size} वीडियो" else "${folderVideos.size} Videos",
+                        color = SimpleModeUiState.secondaryTextColor(),
+                        fontSize = 12.sp
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = if (isHindi) "फ़ोल्डर खोलें" else "Open Folder",
+                    tint = SimpleModeUiState.secondaryTextColor(),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 68.dp),
+                thickness = 0.6.dp,
+                color = SimpleModeUiState.dividerColor()
+            )
+        }
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()

@@ -334,6 +334,287 @@ fun MeToolkitScreen(
                     }
                 }
 
+                if (simpleModeEnabled) {
+                    val simpleAccent = com.example.ui.components.SimpleModeUiState.accentColor()
+                    val simpleMuted = com.example.ui.components.SimpleModeUiState.secondaryTextColor()
+                    val simpleDivider = com.example.ui.components.SimpleModeUiState.dividerColor()
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)
+                    ) {
+                        // Clean Compact Top Title
+                        item(key = "simple_me_header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = if (isHindi) "मी (सेटिंग्स व टूल्स)" else "Me",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 21.sp
+                                )
+                                Text(
+                                    text = simpleModeStyle,
+                                    color = simpleAccent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { subScreen = MeSubScreen.SIMPLE_MODE_FOLDER }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            HorizontalDivider(thickness = 0.7.dp, color = simpleDivider)
+                        }
+
+                        // Simple Mode Quick Toggle Row
+                        item(key = "me_top_simple_mode_card") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.Tune,
+                                title = if (isHindi) "सरल मोड (Simple Mode)" else "Simple Mode",
+                                subtitle = if (isHindi) "बंद करने पर फुल हाइब्रिड मोड वापस आएगा" else "Turn off to restore Full Hybrid Pro UI",
+                                iconTint = simpleAccent,
+                                testTag = "me_top_simple_mode_card",
+                                onClick = { subScreen = MeSubScreen.SIMPLE_MODE_FOLDER },
+                                trailing = {
+                                    Switch(
+                                        checked = simpleModeEnabled,
+                                        onCheckedChange = { enabled ->
+                                            viewModel.setSimpleModeEnabled(enabled)
+                                            Toast.makeText(
+                                                context,
+                                                if (enabled) {
+                                                    if (isHindi) "✅ सरल मोड चालू हो गया" else "✅ Simple Mode Enabled"
+                                                } else {
+                                                    if (isHindi) "✨ फुल हाइब्रिड मोड वापस चालू" else "✨ Full Hybrid Mode Restored"
+                                                },
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.Black,
+                                            checkedTrackColor = simpleAccent
+                                        ),
+                                        modifier = Modifier.testTag("me_top_simple_mode_switch")
+                                    )
+                                }
+                            )
+                        }
+
+                        // SECTION 1: MEDIA TOOLS (PLAYit / MX Player Core Tools)
+                        item(key = "simple_sec_tools") {
+                            SimpleMeSectionHeader(if (isHindi) "मीडिया टूल्स" else "Media Tools")
+                        }
+                        item(key = "simple_vault") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.Lock,
+                                title = if (isHindi) "प्राइवेट वॉल्ट" else "Private Vault",
+                                subtitle = if (isHindi) "PIN सुरक्षित फ़ोल्डर" else "PIN locked private videos & audio",
+                                iconTint = simpleAccent,
+                                testTag = "me_box_private_vault",
+                                onClick = onOpenPrivacyVault
+                            )
+                        }
+                        item(key = "simple_share") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.Share,
+                                title = if (isHindi) "हाइब्रिड शेयर" else "Hybrid Share",
+                                subtitle = if (isHindi) "ऑफ़लाइन तेज़ फ़ाइल शेयर" else "Fast offline file transfer",
+                                iconTint = simpleAccent,
+                                testTag = "me_box_hybrid_share",
+                                onClick = onOpenTurboShare
+                            )
+                        }
+                        item(key = "simple_mp3") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.GraphicEq,
+                                title = if (isHindi) "वीडियो से ऑडियो (MP3)" else "Video to Audio (MP3)",
+                                subtitle = if (isHindi) "वीडियो से MP3/M4A निकालें" else "Extract MP3/M4A from videos",
+                                iconTint = simpleAccent,
+                                testTag = "me_box_mp3_converter",
+                                onClick = onOpenMp3Converter
+                            )
+                        }
+                        item(key = "simple_stream") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.Link,
+                                title = if (isHindi) "नेटवर्क स्ट्रीम" else "Network Stream",
+                                subtitle = if (isHindi) "4K/HD URL चलाएं" else "Play 4K/HD stream URLs",
+                                iconTint = simpleAccent,
+                                testTag = "me_box_stream_url",
+                                onClick = { subScreen = MeSubScreen.NETWORK_STREAM_STUDIO }
+                            )
+                        }
+                        item(key = "simple_status_saver") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.DownloadForOffline,
+                                title = if (isHindi) "स्टेटस सेवर" else "Status Saver",
+                                subtitle = if (isHindi) "रील्स और स्टेटस सेव करें" else "Save WhatsApp status & reels",
+                                iconTint = simpleAccent,
+                                testTag = "me_box_status_saver",
+                                onClick = onOpenStatusSaver
+                            )
+                        }
+                        item(key = "simple_cleaner") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.CleaningServices,
+                                title = if (isHindi) "स्टोरेज क्लीनर" else "Storage Cleaner",
+                                subtitle = if (isHindi) "बड़ी और डुप्लीकेट फ़ाइलें साफ़ करें" else "Clean large & duplicate files",
+                                iconTint = simpleAccent,
+                                testTag = "me_box_cleaner",
+                                onClick = onOpenCleanerHub
+                            )
+                        }
+                        item(key = "simple_pdf") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.PictureAsPdf,
+                                title = if (isHindi) "पीडीएफ रीडर" else "PDF Reader",
+                                subtitle = if (isHindi) "फ़ोन की PDF फ़ाइलें पढ़ें" else "Read device PDF documents",
+                                iconTint = simpleAccent,
+                                testTag = "me_box_pdf_reader",
+                                onClick = onOpenPdfReader
+                            )
+                        }
+                        item(key = "simple_recycle") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.DeleteSweep,
+                                title = if (isHindi) "रीसायकल बिन" else "Recycle Bin",
+                                subtitle = if (isHindi) "$recycledCount आइटम • 30 दिन" else "$recycledCount items • 30 days",
+                                iconTint = simpleAccent,
+                                testTag = "me_box_recycle_bin",
+                                onClick = { subScreen = MeSubScreen.RECYCLE_BIN }
+                            )
+                        }
+
+                        // SECTION 2: PLAYBACK & EXTRA FEATURES
+                        item(key = "simple_sec_playback") {
+                            SimpleMeSectionHeader(if (isHindi) "प्लेबैक और फीचर्स" else "Playback & Features")
+                        }
+                        item(key = "simple_sync_party") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.SpeakerGroup,
+                                title = if (isHindi) "सिंक म्यूज़िक पार्टी" else "Sync Music Party",
+                                subtitle = when (syncPartyRole) {
+                                    com.example.helpers.SyncPartyRole.HOST -> "LIVE HOST • ${syncPartyGuests.size}/5 Phones"
+                                    com.example.helpers.SyncPartyRole.GUEST -> "LIVE SYNCED"
+                                    else -> if (isHindi) "5 फ़ोन तक एक साथ म्यूज़िक" else "Sync music across up to 5 phones"
+                                },
+                                iconTint = simpleMuted,
+                                testTag = "me_box_sync_music_party",
+                                onClick = onOpenSyncMusicParty
+                            )
+                        }
+                        item(key = "simple_notif_styles") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.NotificationsActive,
+                                title = if (isHindi) "नोटिफिकेशन स्टाइल" else "Notification Style",
+                                subtitle = if (isHindi) activeNotifStyle.titleHi else activeNotifStyle.titleEn,
+                                iconTint = simpleMuted,
+                                testTag = "me_box_notification_styles",
+                                onClick = onOpenNotificationStudio
+                            )
+                        }
+                        item(key = "simple_shake") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.Vibration,
+                                title = if (isHindi) "2x शेक स्किप" else "2x Shake to Skip",
+                                subtitle = if (shakeToSkipEnabled) {
+                                    if (isHindi) "चालू" else "Enabled"
+                                } else {
+                                    if (isHindi) "बंद" else "Off"
+                                },
+                                iconTint = simpleMuted,
+                                onClick = { viewModel.toggleDoubleShakeEnabled() },
+                                trailing = {
+                                    Switch(
+                                        checked = shakeToSkipEnabled,
+                                        onCheckedChange = { viewModel.setDoubleShakeEnabled(it) },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.Black,
+                                            checkedTrackColor = simpleAccent
+                                        )
+                                    )
+                                }
+                            )
+                        }
+
+                        // SECTION 3: APPEARANCE & SETTINGS
+                        item(key = "simple_sec_settings") {
+                            SimpleMeSectionHeader(if (isHindi) "सेटिंग्स" else "Settings")
+                        }
+                        item(key = "simple_folder_settings") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.FolderSpecial,
+                                title = if (isHindi) "सरल मोड सेटिंग्स" else "Simple Mode Settings",
+                                subtitle = simpleModeStyle,
+                                iconTint = simpleMuted,
+                                testTag = "me_simple_mode_folder_card",
+                                onClick = { subScreen = MeSubScreen.SIMPLE_MODE_FOLDER }
+                            )
+                        }
+                        item(key = "simple_language") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.Language,
+                                title = if (isHindi) "भाषा (Language)" else "Language",
+                                subtitle = selectedLanguage,
+                                iconTint = simpleMuted,
+                                testTag = "me_box_language",
+                                onClick = { subScreen = MeSubScreen.LANGUAGE_PICKER }
+                            )
+                        }
+                        item(key = "simple_themes") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.ColorLens,
+                                title = if (isHindi) "थीम्स (${StudioThemes.size})" else "Themes (${StudioThemes.size})",
+                                subtitle = currentThemeName,
+                                iconTint = simpleMuted,
+                                testTag = "me_box_themes",
+                                onClick = { subScreen = MeSubScreen.THEMES_GALLERY }
+                            )
+                        }
+                        item(key = "simple_rate") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.StarRate,
+                                title = if (isHindi) "रेट करें" else "Rate Us",
+                                subtitle = null,
+                                iconTint = simpleMuted,
+                                onClick = { activeBottomModal = "rate_us" }
+                            )
+                        }
+                        item(key = "simple_report") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.BugReport,
+                                title = if (isHindi) "रिपोर्ट" else "Report Issue",
+                                subtitle = null,
+                                iconTint = simpleMuted,
+                                onClick = { activeBottomModal = "report" }
+                            )
+                        }
+                        item(key = "simple_latest") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.NewReleases,
+                                title = if (isHindi) "नवीनतम वर्शन" else "What's New",
+                                subtitle = null,
+                                iconTint = simpleMuted,
+                                onClick = { activeBottomModal = "latest" }
+                            )
+                        }
+                        item(key = "simple_privacy") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.Policy,
+                                title = if (isHindi) "गोपनीयता नीति" else "Privacy Policy",
+                                subtitle = null,
+                                iconTint = simpleMuted,
+                                showDivider = false,
+                                onClick = { activeBottomModal = "privacy_policy" }
+                            )
+                        }
+                    }
+                } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1170,6 +1451,7 @@ fun MeToolkitScreen(
                             )
                         }
                     }
+                }
                 }
             }
 
@@ -2876,6 +3158,90 @@ private fun CompactFooterActionBox(
                 fontSize = 10.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun SimpleMeSectionHeader(title: String) {
+    Text(
+        text = title.uppercase(),
+        color = com.example.ui.components.SimpleModeUiState.accentColor(),
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.8.sp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, end = 4.dp, top = 18.dp, bottom = 6.dp)
+    )
+}
+
+@Composable
+private fun SimpleMeListRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String?,
+    iconTint: Color,
+    testTag: String? = null,
+    showDivider: Boolean = true,
+    onClick: () -> Unit,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    val simpleMuted = com.example.ui.components.SimpleModeUiState.secondaryTextColor()
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 4.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = iconTint,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(modifier = Modifier.width(16.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        color = simpleMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (trailing != null) {
+                Spacer(modifier = Modifier.width(8.dp))
+                trailing()
+            } else {
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = simpleMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 42.dp),
+                thickness = 0.6.dp,
+                color = com.example.ui.components.SimpleModeUiState.dividerColor()
             )
         }
     }

@@ -336,39 +336,106 @@ fun AudioLibraryScreen(
                 )
             }
     ) {
+        val isSimpleMode = com.example.ui.components.SimpleModeUiState.isEnabled
+        val simpleAccent = com.example.ui.components.SimpleModeUiState.accentColor()
+        val simpleMuted = com.example.ui.components.SimpleModeUiState.secondaryTextColor()
+        val simpleDivider = com.example.ui.components.SimpleModeUiState.dividerColor()
+
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. Clean Top Header Bar — App Icon + "Hybrid Player" (matching Video section)
+            // 1. Clean Top Header Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(if (isCompactSplit) 46.dp else 56.dp)
                     .padding(horizontal = if (isTablet) 22.dp else 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Start
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_app_custom_logo),
-                    contentDescription = "Hybrid Player",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(if (isCompactSplit) 34.dp else 42.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(
-                            1.5.dp,
-                            Brush.linearGradient(listOf(HybridEmerald, HybridCyan)),
-                            RoundedCornerShape(12.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (!isSimpleMode) {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_app_custom_logo),
+                            contentDescription = "Hybrid Player",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(if (isCompactSplit) 34.dp else 42.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    1.5.dp,
+                                    Brush.linearGradient(listOf(HybridEmerald, HybridCyan)),
+                                    RoundedCornerShape(12.dp)
+                                )
                         )
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = if (isHindi) "हाइब्रिड प्लेयर" else "Hybrid Player",
-                    color = Color.White,
-                    fontWeight = FontWeight.Black,
-                    fontSize = if (isCompactSplit) 19.sp else 24.sp,
-                    letterSpacing = 0.2.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                        Spacer(modifier = Modifier.width(10.dp))
+                    }
+                    Text(
+                        text = if (isSimpleMode) {
+                            if (isHindi) "म्यूज़िक" else "Music"
+                        } else {
+                            if (isHindi) "हाइब्रिड प्लेयर" else "Hybrid Player"
+                        },
+                        color = Color.White,
+                        fontWeight = if (isSimpleMode) FontWeight.Bold else FontWeight.Black,
+                        fontSize = if (isSimpleMode) 20.sp else if (isCompactSplit) 19.sp else 24.sp,
+                        letterSpacing = if (isSimpleMode) 0.sp else 0.2.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (isSimpleMode) {
+                    // Clean MX/PLAYit Top Toolbar Icons (All features 1-tap accessible)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(
+                            onClick = onOpenEqualizer,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("audio_quick_eq_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Equalizer,
+                                contentDescription = if (isHindi) "इक्वलाइज़र" else "Equalizer",
+                                tint = simpleMuted,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                multiSelectMode = !multiSelectMode
+                                if (!multiSelectMode) selectedTrackIds.clear()
+                            },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("audio_multiselect_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Checklist,
+                                contentDescription = if (isHindi) "कई गाने चुनें" else "Multi-Select Songs",
+                                tint = if (multiSelectMode) simpleAccent else simpleMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { showSortDialog = true },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("audio_sort_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Sort,
+                                contentDescription = if (isHindi) "क्रम बदलें" else "Sort Songs",
+                                tint = simpleMuted,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             // Multi-Select Action Bar (Select All + Permanent Batch Delete for 1 to 1000+ songs)
@@ -530,113 +597,198 @@ fun AudioLibraryScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
+                if (!isSimpleMode) {
+                    Spacer(modifier = Modifier.width(6.dp))
 
-                // Multi-Select Checklist Button
-                LiquidGlassIconOrb(
-                    icon = Icons.Default.Checklist,
-                    contentDescription = if (isHindi) "कई गाने चुनें" else "Multi-Select Songs",
-                    tintColor = if (multiSelectMode) HybridCoralRed else HybridCyan,
-                    size = 36.dp,
-                    iconSize = 18.dp,
-                    testTag = "audio_multiselect_btn",
-                    onClick = {
-                        multiSelectMode = !multiSelectMode
-                        if (!multiSelectMode) selectedTrackIds.clear()
-                    }
-                )
+                    // Multi-Select Checklist Button
+                    LiquidGlassIconOrb(
+                        icon = Icons.Default.Checklist,
+                        contentDescription = if (isHindi) "कई गाने चुनें" else "Multi-Select Songs",
+                        tintColor = if (multiSelectMode) HybridCoralRed else HybridCyan,
+                        size = 36.dp,
+                        iconSize = 18.dp,
+                        testTag = "audio_multiselect_btn",
+                        onClick = {
+                            multiSelectMode = !multiSelectMode
+                            if (!multiSelectMode) selectedTrackIds.clear()
+                        }
+                    )
 
-                Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
 
-                // Compact Sort Button on Right
-                LiquidGlassIconOrb(
-                    icon = Icons.AutoMirrored.Filled.Sort,
-                    contentDescription = if (isHindi) "क्रम बदलें" else "Sort Songs",
-                    tintColor = HybridGold,
-                    size = 36.dp,
-                    iconSize = 18.dp,
-                    testTag = "audio_sort_btn",
-                    onClick = { showSortDialog = true }
-                )
+                    // Compact Sort Button on Right
+                    LiquidGlassIconOrb(
+                        icon = Icons.AutoMirrored.Filled.Sort,
+                        contentDescription = if (isHindi) "क्रम बदलें" else "Sort Songs",
+                        tintColor = HybridGold,
+                        size = 36.dp,
+                        iconSize = 18.dp,
+                        testTag = "audio_sort_btn",
+                        onClick = { showSortDialog = true }
+                    )
+                }
+            }
+            if (isSimpleMode) {
+                HorizontalDivider(thickness = 0.7.dp, color = simpleDivider)
             }
 
             // 2B. Clean Compact Audio Action Row (Shuffle Play + EQ + Full Player + Share)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = if (isTablet) 20.dp else 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    onClick = {
-                        viewModel.shufflePlayMusic()
-                        Toast.makeText(
-                            context,
-                            if (isHindi) "शफल प्ले चालू" else "Shuffle Play Started",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    },
-                    color = HybridEmerald.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(14.dp),
+            if (isSimpleMode) {
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp)
-                        .border(1.dp, HybridEmerald.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                        .testTag("audio_quick_shuffle_btn")
+                        .fillMaxWidth()
+                        .clickable {
+                            viewModel.shufflePlayMusic()
+                            Toast.makeText(
+                                context,
+                                if (isHindi) "शफल प्ले चालू" else "Shuffle Play Started",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .testTag("audio_quick_shuffle_btn"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(Icons.Default.Shuffle, contentDescription = null, tint = HybridEmerald, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(simpleAccent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.Black,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
                         Text(
-                            text = if (isHindi) "शफल प्ले (${currentDisplayedTracks.size})" else "Shuffle Play (${currentDisplayedTracks.size})",
+                            text = if (isHindi) "सभी शफल प्ले करें (${currentDisplayedTracks.size})" else "Shuffle All (${currentDisplayedTracks.size})",
                             color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
                         )
                     }
-                }
-
-                LiquidGlassIconOrb(
-                    icon = Icons.Default.Equalizer,
-                    contentDescription = if (isHindi) "इक्वलाइज़र" else "Equalizer",
-                    tintColor = HybridGold,
-                    size = 38.dp,
-                    iconSize = 18.dp,
-                    testTag = "audio_quick_eq_btn",
-                    onClick = onOpenEqualizer
-                )
-                LiquidGlassIconOrb(
-                    icon = Icons.Default.Headphones,
-                    contentDescription = if (isHindi) "फुल प्लेयर" else "Full Player",
-                    tintColor = HybridCyan,
-                    size = 38.dp,
-                    iconSize = 18.dp,
-                    testTag = "audio_quick_studio_btn",
-                    onClick = {
-                        if (nowPlaying == null) {
-                            currentDisplayedTracks.firstOrNull()?.let { viewModel.playMusic(it) }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                if (nowPlaying == null) {
+                                    currentDisplayedTracks.firstOrNull()?.let { viewModel.playMusic(it) }
+                                }
+                                onOpenFullMusicPlayer()
+                            },
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("audio_quick_studio_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Headphones,
+                                contentDescription = if (isHindi) "फुल प्लेयर" else "Full Player",
+                                tint = simpleMuted,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
-                        onOpenFullMusicPlayer()
+                        IconButton(
+                            onClick = onOpenTurboShare,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("audio_quick_share_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = if (isHindi) "हाइब्रिड शेयर" else "Hybrid Share",
+                                tint = simpleMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
-                )
-                LiquidGlassIconOrb(
-                    icon = Icons.Default.WifiTethering,
-                    contentDescription = if (isHindi) "हाइब्रिड शेयर" else "Hybrid Share",
-                    tintColor = HybridEmerald,
-                    size = 38.dp,
-                    iconSize = 18.dp,
-                    testTag = "audio_quick_share_btn",
-                    onClick = onOpenTurboShare
-                )
+                }
+                HorizontalDivider(thickness = 0.6.dp, color = simpleDivider)
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = if (isTablet) 20.dp else 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = {
+                            viewModel.shufflePlayMusic()
+                            Toast.makeText(
+                                context,
+                                if (isHindi) "शफल प्ले चालू" else "Shuffle Play Started",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        color = HybridEmerald.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .border(1.dp, HybridEmerald.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .testTag("audio_quick_shuffle_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Default.Shuffle, contentDescription = null, tint = HybridEmerald, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isHindi) "शफल प्ले (${currentDisplayedTracks.size})" else "Shuffle Play (${currentDisplayedTracks.size})",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    LiquidGlassIconOrb(
+                        icon = Icons.Default.Equalizer,
+                        contentDescription = if (isHindi) "इक्वलाइज़र" else "Equalizer",
+                        tintColor = HybridGold,
+                        size = 38.dp,
+                        iconSize = 18.dp,
+                        testTag = "audio_quick_eq_btn",
+                        onClick = onOpenEqualizer
+                    )
+                    LiquidGlassIconOrb(
+                        icon = Icons.Default.Headphones,
+                        contentDescription = if (isHindi) "फुल प्लेयर" else "Full Player",
+                        tintColor = HybridCyan,
+                        size = 38.dp,
+                        iconSize = 18.dp,
+                        testTag = "audio_quick_studio_btn",
+                        onClick = {
+                            if (nowPlaying == null) {
+                                currentDisplayedTracks.firstOrNull()?.let { viewModel.playMusic(it) }
+                            }
+                            onOpenFullMusicPlayer()
+                        }
+                    )
+                    LiquidGlassIconOrb(
+                        icon = Icons.Default.WifiTethering,
+                        contentDescription = if (isHindi) "हाइब्रिड शेयर" else "Hybrid Share",
+                        tintColor = HybridEmerald,
+                        size = 38.dp,
+                        iconSize = 18.dp,
+                        testTag = "audio_quick_share_btn",
+                        onClick = onOpenTurboShare
+                    )
+                }
             }
 
             // Optional Breadcrumb Back Bar when inside a specific Folder or Playlist
@@ -688,14 +840,18 @@ fun AudioLibraryScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
-                        contentPadding = PaddingValues(
-                            start = if (isTablet) 20.dp else 12.dp,
-                            end = if (isTablet) 20.dp else 12.dp,
-                            top = 6.dp,
-                            bottom = 160.dp
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        contentPadding = if (isSimpleMode) {
+                            PaddingValues(start = 0.dp, end = 0.dp, top = 2.dp, bottom = 92.dp)
+                        } else {
+                            PaddingValues(
+                                start = if (isTablet) 20.dp else 12.dp,
+                                end = if (isTablet) 20.dp else 12.dp,
+                                top = 6.dp,
+                                bottom = 160.dp
+                            )
+                        },
+                        horizontalArrangement = Arrangement.spacedBy(if (isSimpleMode) 0.dp else 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isSimpleMode) 0.dp else 8.dp)
                     ) {
                         // 1st Special Folder: Video Songs (Play Device Videos as Audio!)
                         item {
@@ -740,14 +896,18 @@ fun AudioLibraryScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
-                        contentPadding = PaddingValues(
-                            start = if (isTablet) 20.dp else 12.dp,
-                            end = if (isTablet) 20.dp else 12.dp,
-                            top = 6.dp,
-                            bottom = 160.dp
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        contentPadding = if (isSimpleMode) {
+                            PaddingValues(start = 0.dp, end = 0.dp, top = 2.dp, bottom = 92.dp)
+                        } else {
+                            PaddingValues(
+                                start = if (isTablet) 20.dp else 12.dp,
+                                end = if (isTablet) 20.dp else 12.dp,
+                                top = 6.dp,
+                                bottom = 160.dp
+                            )
+                        },
+                        horizontalArrangement = Arrangement.spacedBy(if (isSimpleMode) 0.dp else 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isSimpleMode) 0.dp else 8.dp)
                     ) {
                         item {
                             AudioFolderRowCard(
@@ -797,14 +957,18 @@ fun AudioLibraryScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
-                        contentPadding = PaddingValues(
-                            start = if (isTablet) 20.dp else 12.dp,
-                            end = if (isTablet) 20.dp else 12.dp,
-                            top = 6.dp,
-                            bottom = 160.dp
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        contentPadding = if (isSimpleMode) {
+                            PaddingValues(start = 0.dp, end = 0.dp, top = 2.dp, bottom = 92.dp)
+                        } else {
+                            PaddingValues(
+                                start = if (isTablet) 20.dp else 12.dp,
+                                end = if (isTablet) 20.dp else 12.dp,
+                                top = 6.dp,
+                                bottom = 160.dp
+                            )
+                        },
+                        horizontalArrangement = Arrangement.spacedBy(if (isSimpleMode) 0.dp else 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isSimpleMode) 0.dp else 8.dp)
                     ) {
                         if (playlistTracks.isEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
@@ -856,14 +1020,18 @@ fun AudioLibraryScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
-                        contentPadding = PaddingValues(
-                            start = if (isTablet) 20.dp else 12.dp,
-                            end = if (isTablet) 20.dp else 12.dp,
-                            top = 6.dp,
-                            bottom = 160.dp
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        contentPadding = if (isSimpleMode) {
+                            PaddingValues(start = 0.dp, end = 0.dp, top = 2.dp, bottom = 92.dp)
+                        } else {
+                            PaddingValues(
+                                start = if (isTablet) 20.dp else 12.dp,
+                                end = if (isTablet) 20.dp else 12.dp,
+                                top = 6.dp,
+                                bottom = 160.dp
+                            )
+                        },
+                        horizontalArrangement = Arrangement.spacedBy(if (isSimpleMode) 0.dp else 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isSimpleMode) 0.dp else 8.dp)
                     ) {
                         if (currentDisplayedTracks.isEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
@@ -1003,108 +1171,185 @@ fun AudioLibraryScreen(
         } else {
             val activeTrack = nowPlaying?.takeIf { !it.isVideo }
             if (activeTrack != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = if (isTablet) 24.dp else 12.dp)
-                        .padding(bottom = 8.dp)
-                        .fillMaxWidth()
-                ) {
-                    LiquidGlassBox(
+                if (isSimpleMode) {
+                    // Clean Full-Width Docked PLAYit / MX Mini-Player Bar
+                    Surface(
+                        color = com.example.ui.components.SimpleModeUiState.surfaceColor(),
                         modifier = Modifier
+                            .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .testTag("open_full_music_player_bar"),
-                        cornerRadius = 22.dp,
-                        tintColor = HybridEmerald,
-                        glassAlpha = 0.34f,
-                        onClick = onOpenFullMusicPlayer
+                            .clickable(onClick = onOpenFullMusicPlayer)
+                            .testTag("open_full_music_player_bar")
                     ) {
-                        Row(
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            HorizontalDivider(thickness = 0.7.dp, color = simpleDivider)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                GuaranteedAlbumArt(
+                                    mediaPath = activeTrack.path,
+                                    title = activeTrack.cleanTitle,
+                                    isVideo = activeTrack.isVideo,
+                                    modifier = Modifier.size(42.dp),
+                                    cornerRadius = 6.dp,
+                                    accentColor = simpleAccent
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = activeTrack.cleanTitle,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = activeTrack.artist.ifBlank { if (activeTrack.isVideo) "Video Song" else "Local Artist" },
+                                        color = simpleMuted,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.playPrevious() },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = Color.White)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (nowPlaying == null) viewModel.playMusic(activeTrack) else viewModel.togglePlayPause()
+                                    },
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(simpleAccent)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = "Play/Pause",
+                                        tint = Color.Black,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.playNext() },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = Color.White)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = if (isTablet) 24.dp else 12.dp)
+                            .padding(bottom = 8.dp)
+                            .fillMaxWidth()
+                    ) {
+                        LiquidGlassBox(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .testTag("open_full_music_player_bar"),
+                            cornerRadius = 22.dp,
+                            tintColor = HybridEmerald,
+                            glassAlpha = 0.34f,
+                            onClick = onOpenFullMusicPlayer
                         ) {
-                            GuaranteedAlbumArt(
-                                mediaPath = activeTrack.path,
-                                title = activeTrack.cleanTitle,
-                                isVideo = activeTrack.isVideo,
-                                modifier = Modifier.size(44.dp),
-                                cornerRadius = 12.dp,
-                                accentColor = HybridEmerald
-                            )
-
-                            Spacer(modifier = Modifier.width(10.dp))
-
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = activeTrack.cleanTitle,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${activeTrack.artist.ifBlank { if (activeTrack.isVideo) "Video Song" else "Local Artist" }} • ${activeTrack.format}",
-                                    color = HybridEmerald,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            IconButton(
-                                onClick = { viewModel.playPrevious() },
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.SkipPrevious,
-                                    contentDescription = "Previous",
-                                    tint = Color.White
-                                )
-                            }
-
-                            IconButton(
-                                onClick = {
-                                    if (nowPlaying == null) {
-                                        viewModel.playMusic(activeTrack)
-                                    } else {
-                                        viewModel.togglePlayPause()
-                                    }
-                                },
+                            Row(
                                 modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(HybridEmerald)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = "Play/Pause",
-                                    tint = Color.Black
+                                GuaranteedAlbumArt(
+                                    mediaPath = activeTrack.path,
+                                    title = activeTrack.cleanTitle,
+                                    isVideo = activeTrack.isVideo,
+                                    modifier = Modifier.size(44.dp),
+                                    cornerRadius = 12.dp,
+                                    accentColor = HybridEmerald
                                 )
-                            }
 
-                            IconButton(
-                                onClick = { viewModel.playNext() },
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.SkipNext,
-                                    contentDescription = "Next",
-                                    tint = Color.White
-                                )
-                            }
+                                Spacer(modifier = Modifier.width(10.dp))
 
-                            IconButton(
-                                onClick = { sevenMenuTargetItem = activeTrack },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.MoreVert,
-                                    contentDescription = "More",
-                                    tint = HybridTextSecondary
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = activeTrack.cleanTitle,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${activeTrack.artist.ifBlank { if (activeTrack.isVideo) "Video Song" else "Local Artist" }} • ${activeTrack.format}",
+                                        color = HybridEmerald,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = { viewModel.playPrevious() },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.SkipPrevious,
+                                        contentDescription = "Previous",
+                                        tint = Color.White
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = {
+                                        if (nowPlaying == null) {
+                                            viewModel.playMusic(activeTrack)
+                                        } else {
+                                            viewModel.togglePlayPause()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(HybridEmerald)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = "Play/Pause",
+                                        tint = Color.Black
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = { viewModel.playNext() },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.SkipNext,
+                                        contentDescription = "Next",
+                                        tint = Color.White
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = { sevenMenuTargetItem = activeTrack },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.MoreVert,
+                                        contentDescription = "More",
+                                        tint = HybridTextSecondary
+                                    )
+                                }
                             }
                         }
                     }
@@ -1704,6 +1949,35 @@ private fun AudioLabeledTabChip(
     testTag: String,
     onClick: () -> Unit
 ) {
+    if (com.example.ui.components.SimpleModeUiState.isEnabled) {
+        val simpleAccent = com.example.ui.components.SimpleModeUiState.accentColor()
+        val simpleMuted = com.example.ui.components.SimpleModeUiState.secondaryTextColor()
+        Column(
+            modifier = Modifier
+                .clickable(onClick = onClick)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .testTag(testTag),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = label,
+                color = if (selected) simpleAccent else simpleMuted,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontSize = 13.5.sp,
+                maxLines = 1
+            )
+            Spacer(modifier = Modifier.height(5.dp))
+            Box(
+                modifier = Modifier
+                    .width(28.dp)
+                    .height(2.5.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (selected) simpleAccent else Color.Transparent)
+            )
+        }
+        return
+    }
+
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(14.dp))
@@ -1747,6 +2021,75 @@ private fun AudioFolderRowCard(
     onClick: () -> Unit,
     onDeletePlaylist: (() -> Unit)? = null
 ) {
+    if (com.example.ui.components.SimpleModeUiState.isEnabled) {
+        val simpleAccent = com.example.ui.components.SimpleModeUiState.accentColor()
+        val simpleMuted = com.example.ui.components.SimpleModeUiState.secondaryTextColor()
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onClick)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(com.example.ui.components.SimpleModeUiState.surfaceColor()),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = folderTitle,
+                        tint = simpleAccent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = folderTitle,
+                        color = Color.White,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subtitle,
+                        color = simpleMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (onDeletePlaylist != null) {
+                    IconButton(onClick = onDeletePlaylist, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "Delete Playlist",
+                            tint = simpleMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = simpleMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 72.dp),
+                thickness = 0.6.dp,
+                color = com.example.ui.components.SimpleModeUiState.dividerColor()
+            )
+        }
+        return
+    }
+
     LiquidGlassBox(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = 16.dp,
@@ -1846,6 +2189,123 @@ private fun CleanAudioTrackRow(
             }
         }
     }
+    if (com.example.ui.components.SimpleModeUiState.isEnabled) {
+        val simpleAccent = com.example.ui.components.SimpleModeUiState.accentColor()
+        val simpleMuted = com.example.ui.components.SimpleModeUiState.secondaryTextColor()
+        val artistLabel = track.artist.ifBlank {
+            if (track.isVideo) {
+                if (isHindi) "वीडियो गाना • ${track.folderName}" else "Video Song • ${track.folderName}"
+            } else {
+                track.folderName.ifBlank { "Local Artist" }
+            }
+        }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        when {
+                            isSelected -> simpleAccent.copy(alpha = 0.14f)
+                            isCurrent -> simpleAccent.copy(alpha = 0.08f)
+                            else -> Color.Transparent
+                        }
+                    )
+                    .timedMediaTouchHold(
+                        onClick = onPlay,
+                        onHold2sPlay = { onLongClick() },
+                        onHold4sMenu = {
+                            onLongClick()
+                            onOpenMenu()
+                        },
+                        hasLeadingCheckbox = multiSelectMode
+                    )
+                    .padding(start = 14.dp, end = 6.dp, top = 9.dp, bottom = 9.dp)
+                    .testTag("audio_track_row_${track.id}"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (multiSelectMode) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onPlay() },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = simpleAccent,
+                            checkmarkColor = Color.Black
+                        )
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
+
+                Box(contentAlignment = Alignment.Center) {
+                    GuaranteedAlbumArt(
+                        mediaPath = track.path,
+                        title = track.cleanTitle,
+                        isVideo = track.isVideo,
+                        modifier = Modifier.size(46.dp),
+                        cornerRadius = 6.dp,
+                        accentColor = simpleAccent
+                    )
+                    if (isPlaying) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color.Black.copy(alpha = 0.55f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.GraphicEq,
+                                contentDescription = "Playing",
+                                tint = simpleAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.cleanTitle,
+                        color = if (isCurrent) simpleAccent else Color.White,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "$artistLabel • ${track.formattedDuration}",
+                        color = simpleMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                IconButton(
+                    onClick = onOpenMenu,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("audio_3dot_${track.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Track Options",
+                        tint = simpleMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 72.dp),
+                thickness = 0.6.dp,
+                color = com.example.ui.components.SimpleModeUiState.dividerColor()
+            )
+        }
+        return
+    }
+
     val rowShape = remember { RoundedCornerShape(16.dp) }
     val rowBgColor = when {
         isMascotHovered -> HybridGold.copy(alpha = 0.24f)

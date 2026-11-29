@@ -232,16 +232,11 @@ class MainActivity : ComponentActivity() {
                     val isCompactSplitScreen = !isPipMicroWindow && maxHeight < 430.dp
 
                     if (simpleModeEnabled) {
-                        // Simple Mode Clean Flat Backdrop
-                        val simpleBgColor = when (simpleModeStyle) {
-                            "AMOLED Pitch Black", "AMOLED Pure Black" -> Color(0xFF05070A)
-                            "Soft Slate" -> Color(0xFF0D131F)
-                            else -> Color(0xFF0E1117)
-                        }
+                        // Simple Mode Clean Flat MX/PLAYit Backdrop
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(simpleBgColor)
+                                .background(com.example.ui.components.SimpleModeUiState.bgColor())
                         )
                     } else {
                         // 1. Default Scenic Picture Theme Backdrop (eliminates plain black background behind songs & videos)
@@ -280,88 +275,153 @@ class MainActivity : ComponentActivity() {
                                     contentWindowInsets = WindowInsets.safeDrawing,
                                     bottomBar = {
                                         if (!isPipMicroWindow) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .navigationBarsPadding()
-                                                    .padding(
-                                                        horizontal = if (isCompactSplitScreen) 10.dp else 16.dp,
-                                                        vertical = if (isCompactSplitScreen) 3.dp else 8.dp
-                                                    )
-                                            ) {
-                                                LiquidGlassBox(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    cornerRadius = if (isCompactSplitScreen) 22.dp else 28.dp,
-                                                    tintColor = accentColor,
-                                                    glassAlpha = 0.24f
+                                            if (simpleModeEnabled) {
+                                                // Classic PLAYit / MX Player Full-Width Flat Docked Bottom Navigation Bar
+                                                val simpleAccent = com.example.ui.components.SimpleModeUiState.accentColor()
+                                                val simpleMuted = com.example.ui.components.SimpleModeUiState.secondaryTextColor()
+                                                val isHindiNav = remember(selectedLanguage) {
+                                                    com.example.ui.i18n.WorldLanguageEngine.isHindiActive(selectedLanguage)
+                                                }
+                                                Surface(
+                                                    color = com.example.ui.components.SimpleModeUiState.navBarColor(),
+                                                    modifier = Modifier.fillMaxWidth()
                                                 ) {
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(
-                                                                horizontal = 10.dp,
-                                                                vertical = if (isCompactSplitScreen) 4.dp else 7.dp
-                                                            ),
-                                                        horizontalArrangement = Arrangement.SpaceEvenly,
-                                                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                                        HorizontalDivider(
+                                                            thickness = 0.7.dp,
+                                                            color = com.example.ui.components.SimpleModeUiState.dividerColor()
+                                                        )
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .navigationBarsPadding()
+                                                                .height(if (isCompactSplitScreen) 50.dp else 60.dp)
+                                                                .padding(horizontal = 4.dp),
+                                                            horizontalArrangement = Arrangement.SpaceAround,
+                                                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                                                        ) {
+                                                            MainBottomTab.entries.forEach { tab ->
+                                                                val selected = selectedTab == tab
+                                                                val icon = when (tab) {
+                                                                    MainBottomTab.VIDEO -> if (selected) Icons.Filled.VideoLibrary else Icons.Outlined.VideoLibrary
+                                                                    MainBottomTab.MUSIC -> if (selected) Icons.Filled.MusicNote else Icons.Outlined.MusicNote
+                                                                    MainBottomTab.SEARCH -> if (selected) Icons.Filled.Search else Icons.Outlined.Search
+                                                                    MainBottomTab.ME -> if (selected) Icons.Filled.Person else Icons.Outlined.Person
+                                                                }
+                                                                val tabTitle = when (tab) {
+                                                                    MainBottomTab.VIDEO -> if (isHindiNav) "वीडियो" else "Video"
+                                                                    MainBottomTab.MUSIC -> if (isHindiNav) "म्यूज़िक" else "Music"
+                                                                    MainBottomTab.SEARCH -> if (isHindiNav) "खोजें" else "Search"
+                                                                    MainBottomTab.ME -> if (isHindiNav) "मी" else "Me"
+                                                                }
+                                                                Column(
+                                                                    modifier = Modifier
+                                                                        .weight(1f)
+                                                                        .fillMaxHeight()
+                                                                        .clickable { selectedTab = tab }
+                                                                        .testTag("nav_tab_${tab.name.lowercase()}"),
+                                                                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                                                                    verticalArrangement = Arrangement.Center
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = icon,
+                                                                        contentDescription = tab.label,
+                                                                        tint = if (selected) simpleAccent else simpleMuted,
+                                                                        modifier = Modifier.size(if (isCompactSplitScreen) 20.dp else 23.dp)
+                                                                    )
+                                                                    Spacer(modifier = Modifier.height(2.dp))
+                                                                    Text(
+                                                                        text = tabTitle,
+                                                                        color = if (selected) simpleAccent else simpleMuted,
+                                                                        fontSize = 11.sp,
+                                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                                        maxLines = 1
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .navigationBarsPadding()
+                                                        .padding(
+                                                            horizontal = if (isCompactSplitScreen) 10.dp else 16.dp,
+                                                            vertical = if (isCompactSplitScreen) 3.dp else 8.dp
+                                                        )
+                                                ) {
+                                                    LiquidGlassBox(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        cornerRadius = if (isCompactSplitScreen) 22.dp else 28.dp,
+                                                        tintColor = accentColor,
+                                                        glassAlpha = 0.24f
                                                     ) {
-                                                        MainBottomTab.entries.forEach { tab ->
-                                                            val selected = selectedTab == tab
-                                                            val tabTint = if (simpleModeEnabled) {
-                                                                Color(0xFF38BDF8)
-                                                            } else {
-                                                                when (tab) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(
+                                                                    horizontal = 10.dp,
+                                                                    vertical = if (isCompactSplitScreen) 4.dp else 7.dp
+                                                                ),
+                                                            horizontalArrangement = Arrangement.SpaceEvenly,
+                                                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                                                        ) {
+                                                            MainBottomTab.entries.forEach { tab ->
+                                                                val selected = selectedTab == tab
+                                                                val tabTint = when (tab) {
                                                                     MainBottomTab.VIDEO -> Color(0xFF00E676)
                                                                     MainBottomTab.MUSIC -> Color(0xFF00E5FF)
                                                                     MainBottomTab.SEARCH -> Color(0xFFFFD54F)
                                                                     MainBottomTab.ME -> Color(0xFFFF4081)
                                                                 }
-                                                            }
-                                                            val icon = when (tab) {
-                                                                MainBottomTab.VIDEO -> if (selected) Icons.Filled.VideoLibrary else Icons.Outlined.VideoLibrary
-                                                                MainBottomTab.MUSIC -> if (selected) Icons.Filled.GraphicEq else Icons.Outlined.MusicNote
-                                                                MainBottomTab.SEARCH -> if (selected) Icons.Filled.ManageSearch else Icons.Outlined.Search
-                                                                MainBottomTab.ME -> if (selected) Icons.Filled.AutoAwesomeMosaic else Icons.Outlined.DashboardCustomize
-                                                            }
-                                                            LiquidGlassBox(
-                                                                modifier = Modifier
-                                                                    .weight(1f)
-                                                                    .padding(horizontal = 5.dp)
-                                                                    .testTag("nav_tab_${tab.name.lowercase()}"),
-                                                                cornerRadius = if (isCompactSplitScreen) 16.dp else 22.dp,
-                                                                tintColor = if (selected) tabTint else Color.White,
-                                                                glassAlpha = if (selected) 0.34f else 0.06f,
-                                                                isActive = simpleModeEnabled && selected,
-                                                                onClick = { selectedTab = tab }
-                                                            ) {
-                                                                Column(
+                                                                val icon = when (tab) {
+                                                                    MainBottomTab.VIDEO -> if (selected) Icons.Filled.VideoLibrary else Icons.Outlined.VideoLibrary
+                                                                    MainBottomTab.MUSIC -> if (selected) Icons.Filled.GraphicEq else Icons.Outlined.MusicNote
+                                                                    MainBottomTab.SEARCH -> if (selected) Icons.Filled.ManageSearch else Icons.Outlined.Search
+                                                                    MainBottomTab.ME -> if (selected) Icons.Filled.AutoAwesomeMosaic else Icons.Outlined.DashboardCustomize
+                                                                }
+                                                                LiquidGlassBox(
                                                                     modifier = Modifier
-                                                                        .fillMaxWidth()
-                                                                        .padding(vertical = if (isCompactSplitScreen) 5.dp else 9.dp),
-                                                                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
+                                                                        .weight(1f)
+                                                                        .padding(horizontal = 5.dp)
+                                                                        .testTag("nav_tab_${tab.name.lowercase()}"),
+                                                                    cornerRadius = if (isCompactSplitScreen) 16.dp else 22.dp,
+                                                                    tintColor = if (selected) tabTint else Color.White,
+                                                                    glassAlpha = if (selected) 0.34f else 0.06f,
+                                                                    isActive = false,
+                                                                    onClick = { selectedTab = tab }
                                                                 ) {
-                                                                    Icon(
-                                                                        imageVector = icon,
-                                                                        contentDescription = tab.label,
-                                                                        tint = if (selected) tabTint else Color.White.copy(alpha = 0.72f),
-                                                                        modifier = Modifier.size(
-                                                                            if (isCompactSplitScreen) {
-                                                                                if (selected) 20.dp else 18.dp
-                                                                            } else {
-                                                                                if (selected) 25.dp else 22.dp
-                                                                            }
-                                                                        )
-                                                                    )
-                                                                    Spacer(modifier = Modifier.height(if (isCompactSplitScreen) 2.dp else 4.dp))
-                                                                    Box(
+                                                                    Column(
                                                                         modifier = Modifier
-                                                                            .width(if (selected) 22.dp else 6.dp)
-                                                                            .height(3.dp)
-                                                                            .clip(RoundedCornerShape(50))
-                                                                            .background(
-                                                                                if (selected) tabTint else Color.White.copy(alpha = 0.22f)
+                                                                            .fillMaxWidth()
+                                                                            .padding(vertical = if (isCompactSplitScreen) 5.dp else 9.dp),
+                                                                        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
+                                                                    ) {
+                                                                        Icon(
+                                                                            imageVector = icon,
+                                                                            contentDescription = tab.label,
+                                                                            tint = if (selected) tabTint else Color.White.copy(alpha = 0.72f),
+                                                                            modifier = Modifier.size(
+                                                                                if (isCompactSplitScreen) {
+                                                                                    if (selected) 20.dp else 18.dp
+                                                                                } else {
+                                                                                    if (selected) 25.dp else 22.dp
+                                                                                }
                                                                             )
-                                                                    )
+                                                                        )
+                                                                        Spacer(modifier = Modifier.height(if (isCompactSplitScreen) 2.dp else 4.dp))
+                                                                        Box(
+                                                                            modifier = Modifier
+                                                                                .width(if (selected) 22.dp else 6.dp)
+                                                                                .height(3.dp)
+                                                                                .clip(RoundedCornerShape(50))
+                                                                                .background(
+                                                                                    if (selected) tabTint else Color.White.copy(alpha = 0.22f)
+                                                                                )
+                                                                        )
+                                                                    }
                                                                 }
                                                             }
                                                         }
