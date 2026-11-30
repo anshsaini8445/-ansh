@@ -1096,6 +1096,13 @@ object WifiDirectTransferEngine {
                 }
             }
 
+            // Notify sender immediately when a phone scans the QR and opens the portal (excluding favicon)
+            if (path == "/" || path.startsWith("/?")) {
+                withContext(Dispatchers.Main) {
+                    onBrowserClientConnected(clientIp, "")
+                }
+            }
+
             // Render sleek dark-glass HTML download portal for any phone scanning the QR code
             val html = buildString {
                 append("<!DOCTYPE html><html><head><meta charset='utf-8'>")

@@ -16,6 +16,8 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -78,12 +80,22 @@ import kotlin.math.sin
 
 private enum class HybridShareStage {
     HOME_CHOICE,          // Clean entry screen: SEND & RECEIVE hero cards
-    PERMISSION_GATE,      // Focused permission checklist that auto-hides once granted
+    PERMISSION_GATE,      // Sequential 1-by-1 permission wizard that auto-hides each step & auto-advances
     SEND_MEDIA_PICKER,    // Step 1 of Send: Pick Videos & Songs
-    SEND_CONNECT_RADAR,   // Step 2 of Send: Instant Generated QR & Barcode + Scan / Nearby / Code tabs
-    RECEIVE_LIVE_QR,      // Step 1 of Receive: Clean Generated QR & 1D Barcode + Live TCP/UDP Server
-    CONNECTED_TRANSFER    // High-speed direct transfer progress screen
+    SEND_CONNECT_RADAR,   // Step 2 of Send: Mini Compact Radar + Square QR Scanner (or Single Square Live QR)
+    RECEIVE_LIVE_QR,      // Step 1 of Receive: Strictly ONE Single Square Live QR Code (Zero Radar, Zero 1D Barcode)
+    CONNECTED_TRANSFER    // High-speed direct transfer progress + Direct Audio/Video deck
 }
+
+private data class SequentialSharePermStep(
+    val key: String,
+    val stepIndex: Int,
+    val totalSteps: Int,
+    val icon: ImageVector,
+    val title: String,
+    val subtitle: String,
+    val permissions: Array<String>
+)
 
 private data class TransferQueueEntry(
     val id: String,
@@ -141,8 +153,12 @@ fun ShareKaroTransferScreen(
     val transferPort = WifiDirectTransferEngine.DEFAULT_PORT
     val httpSharePort = WifiDirectTransferEngine.HTTP_SHARE_PORT
 
+    val maxSharePhones = 5
     var connectedDeviceName by remember { mutableStateOf("") }
-    // Mode in SEND_CONNECT_RADAR: 0 = Generated Send QR & Barcode (instant!), 1 = Live Camera & Radar, 2 = Code / IP
+    val connectedPeersList = remember { mutableStateListOf<String>() }
+    var showSuccessConnectBanner by remember { mutableStateOf(false) }
+    var successConnectText by remember { mutableStateOf("") }
+    // Mode in SEND_CONNECT_RADAR: 0 = Live Square QR (no radar!), 1 = Compact Radar & QR Scanner, 2 = Code / IP
     var connectMethodTab by remember { mutableIntStateOf(0) }
     var scannedCodeInput by remember { mutableStateOf("") }
     var isConnectingHandshake by remember { mutableStateOf(false) }
@@ -151,19 +167,52 @@ fun ShareKaroTransferScreen(
     var opticalPatternDetectedCount by remember { mutableIntStateOf(0) }
 
     var isReceivingSession by remember { mutableStateOf(false) }
+    var isHttpSharingSession by remember { mutableStateOf(false) }
     var showPermissionRecoveryDialog by remember { mutableStateOf(false) }
     var pendingTargetStageAfterPerm by remember { mutableStateOf<HybridShareStage?>(null) }
 
-    // Keep receiver session flag synced with stage transitions
+    LaunchedEffect(showSuccessConnectBanner, successConnectText) {
+        if (showSuccessConnectBanner) {
+            delay(4500L)
+            showSuccessConnectBanner = false
+        }
+    }
+
+    fun registerConnectedPeerAndCelebrate(peerLabel: String) {
+        if (peerLabel.isNotBlank() && peerLabel !in connectedPeersList && connectedPeersList.size < maxSharePhones) {
+            connectedPeersList.add(peerLabel)
+        }
+        connectedDeviceName = peerLabel
+        showPermissionRecoveryDialog = false
+        val count = connectedPeersList.size.coerceAtLeast(1)
+        successConnectText = if (isHindi) {
+            "सफलतापूर्वक कनेक्ट हो गया! ($count/$maxSharePhones फ़ोन)"
+        } else {
+            "Successfully Connected! ($count/$maxSharePhones Phones)"
+        }
+        showSuccessConnectBanner = true
+        stage = HybridShareStage.CONNECTED_TRANSFER
+    }
+
+    // Keep receiver & HTTP sharing sessions alive across CONNECTED_TRANSFER so up to 5 phones keep transferring!
     LaunchedEffect(stage) {
         when (stage) {
-            HybridShareStage.RECEIVE_LIVE_QR -> isReceivingSession = true
+            HybridShareStage.RECEIVE_LIVE_QR -> {
+                isReceivingSession = true
+                isHttpSharingSession = false
+            }
+            HybridShareStage.SEND_CONNECT_RADAR -> {
+                isReceivingSession = false
+                isHttpSharingSession = true
+            }
             HybridShareStage.HOME_CHOICE,
             HybridShareStage.PERMISSION_GATE,
-            HybridShareStage.SEND_MEDIA_PICKER,
-            HybridShareStage.SEND_CONNECT_RADAR -> isReceivingSession = false
+            HybridShareStage.SEND_MEDIA_PICKER -> {
+                isReceivingSession = false
+                isHttpSharingSession = false
+            }
             HybridShareStage.CONNECTED_TRANSFER -> {
-                // Preserve existing isReceivingSession so receiver TCP socket stays alive during transfer!
+                // Preserve existing receiver or HTTP server session during live transfer!
             }
         }
     }
@@ -253,31 +302,17 @@ fun ShareKaroTransferScreen(
         }
     }
 
-    // Unified Multi-Permission Launcher for Bluetooth, Wi-Fi, Location & Camera
+    // Sequential One-by-One Permission Wizard State
     var pendingActionAfterPermissions by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var pendingRequiresCamera by remember { mutableStateOf(false) }
+    var lastAutoPromptedStepKey by remember { mutableStateOf<String?>(null) }
+
     val multiPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
         refreshAllPermissionsAndRadios()
         val action = pendingActionAfterPermissions
-        val needCam = pendingRequiresCamera
         pendingActionAfterPermissions = null
-        pendingRequiresCamera = false
-        val stillMissing = WifiDirectTransferEngine.getMissingHybridSharePermissions(context).filter { perm ->
-            needCam || perm != Manifest.permission.CAMERA
-        }
-        if (stillMissing.isEmpty()) {
-            action?.invoke()
-        } else if (action != null) {
-            showPermissionRecoveryDialog = true
-            Toast.makeText(
-                context,
-                if (isHindi) "अनुमति अस्वीकृत हुई — कृपया Settings से ब्लूटूथ, वाई-फ़ाई और लोकेशन चालू करें"
-                else "Permissions denied — please enable Bluetooth, Wi-Fi & Location in Settings",
-                Toast.LENGTH_LONG
-            ).show()
-        }
+        action?.invoke()
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
@@ -288,7 +323,7 @@ fun ShareKaroTransferScreen(
         if (!granted) {
             Toast.makeText(
                 context,
-                if (isHindi) "बारकोड स्कैनर के लिए कैमरा अनुमति आवश्यक है" else "Camera permission is required for Live Barcode/QR Scanner",
+                if (isHindi) "QR स्कैनर के लिए कैमरा अनुमति आवश्यक है" else "Camera permission is required for Live QR Scanner",
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -307,20 +342,87 @@ fun ShareKaroTransferScreen(
         }
     }
 
-    // Silent radio/IP refresh on entry — never blast intrusive permission popups before user acts
+    // Silent radio/IP refresh on entry
     LaunchedEffect(Unit) {
         refreshAllPermissionsAndRadios()
     }
 
-    // AUTO-HIDE PERMISSION GATE: The instant required permissions are granted, hide permissions & open Barcode/QR!
-    LaunchedEffect(stage, hasBtPerm, hasWifiPerm, hasLocationPerm) {
-        if (stage == HybridShareStage.PERMISSION_GATE && hasBtPerm && hasWifiPerm && hasLocationPerm) {
+    // Build the ordered list of sequential 1-by-1 permission steps for the target display.
+    // As soon as a step's permission is granted, that step is immediately removed from this list!
+    fun getMissingSequentialPermSteps(target: HybridShareStage): List<SequentialSharePermStep> {
+        val raw = mutableListOf<Triple<String, Pair<ImageVector, Array<String>>, Pair<String, String>>>()
+
+        val wifiPerms = WifiDirectTransferEngine.getRequiredWifiPermissions()
+        if (!hasWifiPerm && wifiPerms.isNotEmpty()) {
+            raw.add(
+                Triple(
+                    "WIFI_NEARBY",
+                    Icons.Default.Wifi to wifiPerms,
+                    (if (isHindi) "Wi-Fi और नज़दीकी डिवाइस अनुमति" else "Nearby Wi-Fi Devices Permission") to
+                        (if (isHindi) "हाई-स्पीड डायरेक्ट ट्रांसफर के लिए अनुमति दें" else "Allow direct high-speed Wi-Fi connection")
+                )
+            )
+        }
+
+        val locPerms = WifiDirectTransferEngine.getRequiredLocationPermissions()
+        if (!hasLocationPerm && locPerms.isNotEmpty()) {
+            raw.add(
+                Triple(
+                    "LOCATION_NEARBY",
+                    Icons.Default.LocationOn to locPerms,
+                    (if (isHindi) "लोकेशन (पास के फ़ोन खोजने के लिए)" else "Location (Nearby Phone Discovery)") to
+                        (if (isHindi) "पास के रिसीवर/सेंडर फ़ोन पकड़ने के लिए" else "Required by Android to discover nearby phones")
+                )
+            )
+        }
+
+        // For Send / Join (Scanner + Mini Radar), also include Camera in the 1-by-1 sequential flow
+        if (target == HybridShareStage.SEND_CONNECT_RADAR && !hasCameraPermission) {
+            raw.add(
+                Triple(
+                    "CAMERA_QR",
+                    Icons.Default.QrCodeScanner to arrayOf(Manifest.permission.CAMERA),
+                    (if (isHindi) "कैमरा (लाइव QR स्कैनर)" else "Camera (Live Square QR Scanner)") to
+                        (if (isHindi) "दूसरे फ़ोन का लाइव QR कोड स्कैन करने के लिए" else "To scan the other phone's single square QR code")
+                )
+            )
+        }
+
+        val total = raw.size.coerceAtLeast(1)
+        return raw.mapIndexed { idx, item ->
+            SequentialSharePermStep(
+                key = item.first,
+                stepIndex = idx + 1,
+                totalSteps = total,
+                icon = item.second.first,
+                title = item.third.first,
+                subtitle = item.third.second,
+                permissions = item.second.second
+            )
+        }
+    }
+
+    fun finishPermissionGateAndOpenTarget() {
+        val target = pendingTargetStageAfterPerm ?: HybridShareStage.RECEIVE_LIVE_QR
+        pendingTargetStageAfterPerm = null
+        lastAutoPromptedStepKey = null
+        if (target == HybridShareStage.SEND_CONNECT_RADAR) {
+            // Joiner / Sender opens directly on Mini Compact Radar + Square QR Scanner
+            connectMethodTab = 1
+        }
+        stage = target
+    }
+
+    // AUTO-ADVANCE & AUTO-HIDE PERMISSION GATE:
+    // The instant all sequential permissions for the target display are granted, remove PERMISSION_GATE
+    // and transition automatically to the next display!
+    LaunchedEffect(stage, hasWifiPerm, hasLocationPerm, hasCameraPermission, pendingTargetStageAfterPerm) {
+        if (stage == HybridShareStage.PERMISSION_GATE) {
             val target = pendingTargetStageAfterPerm ?: HybridShareStage.RECEIVE_LIVE_QR
-            pendingTargetStageAfterPerm = null
-            if (target == HybridShareStage.SEND_CONNECT_RADAR) {
-                connectMethodTab = 0
+            val remaining = getMissingSequentialPermSteps(target)
+            if (remaining.isEmpty()) {
+                finishPermissionGateAndOpenTarget()
             }
-            stage = target
         }
     }
 
@@ -332,19 +434,21 @@ fun ShareKaroTransferScreen(
         }
     }
 
-    // Clean step-by-step gate: skips straight to QR/Barcode if permissions are already granted,
-    // otherwise shows focused PERMISSION_GATE which auto-hides the moment permissions are allowed.
+    // Sequential 1-by-1 Permission Gate Entry:
+    // If all required permissions for targetStage are already granted -> jumps immediately (0ms).
+    // Otherwise opens PERMISSION_GATE which prompts one permission at a time, hides each as granted,
+    // and auto-navigates to targetStage once complete!
     fun enterStageWithPermissionGate(targetStage: HybridShareStage) {
         refreshAllPermissionsAndRadios()
-        val missing = WifiDirectTransferEngine.getMissingHybridSharePermissions(context)
-            .filter { it != Manifest.permission.CAMERA }
-        if (missing.isEmpty()) {
+        val missingSteps = getMissingSequentialPermSteps(targetStage)
+        if (missingSteps.isEmpty()) {
             if (targetStage == HybridShareStage.SEND_CONNECT_RADAR) {
-                connectMethodTab = 0
+                connectMethodTab = 1
             }
             stage = targetStage
         } else {
             pendingTargetStageAfterPerm = targetStage
+            lastAutoPromptedStepKey = null
             stage = HybridShareStage.PERMISSION_GATE
         }
     }
@@ -398,18 +502,12 @@ fun ShareKaroTransferScreen(
     // Real discovered Receiver phones on local Wi-Fi / Hotspot via UDP beacon + Active TCP Subnet Radar
     val discoveredPeers = remember { mutableStateListOf<DiscoveredPeerDevice>() }
 
+    // Strictly ONE Unified Square Live QR Code Matrix (Zero 2nd QR, Zero Flat 1D Barcode!)
     val liveQrPayload = remember(localDeviceName, localIpAddress) {
         "HYBRIDSHARE|$localDeviceName|$localIpAddress|$transferPort"
     }
     val qrMatrix = remember(liveQrPayload) {
         WifiDirectTransferEngine.generateLiveQrMatrix(liveQrPayload, 0)
-    }
-
-    val httpDirectUrl = remember(localIpAddress) {
-        "http://$localIpAddress:$httpSharePort"
-    }
-    val httpQrMatrix = remember(httpDirectUrl) {
-        WifiDirectTransferEngine.generateLiveQrMatrix(httpDirectUrl, 0)
     }
 
     fun registerDiscoveredPeer(peer: DiscoveredPeerDevice) {
@@ -465,13 +563,12 @@ fun ShareKaroTransferScreen(
                 items = chosenMedia,
                 onHandshakeConnected = { receiverAckName ->
                     isConnectingHandshake = false
-                    connectedDeviceName = "$receiverAckName (${peer.ipAddress})"
                     transferItems.clear()
                     transferItems.addAll(preparedQueue)
-                    stage = HybridShareStage.CONNECTED_TRANSFER
+                    registerConnectedPeerAndCelebrate("$receiverAckName (${peer.ipAddress})")
                     Toast.makeText(
                         context,
-                        if (isHindi) "🚀 कनेक्ट हो गया! हाई-स्पीड ट्रांसफर शुरू..." else "🚀 Connected! High-speed transfer started...",
+                        if (isHindi) "✅ सफलतापूर्वक कनेक्ट हो गया! ट्रांसफर शुरू..." else "✅ Successfully Connected! Transfer started...",
                         Toast.LENGTH_SHORT
                     ).show()
                 },
@@ -509,12 +606,11 @@ fun ShareKaroTransferScreen(
                 receiverDeviceName = localDeviceName,
                 port = transferPort,
                 onClientConnected = { clientNameAndIp ->
-                    connectedDeviceName = clientNameAndIp
                     currentSpeedMbps = 0f
-                    stage = HybridShareStage.CONNECTED_TRANSFER
+                    registerConnectedPeerAndCelebrate(clientNameAndIp)
                     Toast.makeText(
                         context,
-                        if (isHindi) "सफलतापूर्वक कनेक्ट हो गया: $clientNameAndIp" else "Connected Successfully: $clientNameAndIp",
+                        if (isHindi) "✅ सफलतापूर्वक कनेक्ट हो गया: $clientNameAndIp" else "✅ Successfully Connected: $clientNameAndIp",
                         Toast.LENGTH_SHORT
                     ).show()
                 },
@@ -558,27 +654,50 @@ fun ShareKaroTransferScreen(
         }
     }
 
-    // 3. Sender Radar & Embedded Browser HTTP Direct Server
-    LaunchedEffect(stage == HybridShareStage.SEND_CONNECT_RADAR, localIpAddress) {
-        if (stage == HybridShareStage.SEND_CONNECT_RADAR) {
-            connectionErrorText = null
-            // 1. Start Embedded HTTP Server on Port 49220 so ANY phone can also download via Browser QR (supports content:// URIs)
-            launch {
-                WifiDirectTransferEngine.startHttpDirectShareServer(
-                    senderDeviceName = localDeviceName,
-                    itemsProvider = { allMedia.filter { it.id in selectedIds } },
-                    port = httpSharePort,
-                    context = context,
-                    onBrowserClientConnected = { clientIp, fileName ->
-                        Toast.makeText(
-                            context,
-                            "🌐 Browser Peer ($clientIp) downloading $fileName",
-                            Toast.LENGTH_SHORT
-                        ).show()
+    // 3A. Embedded HTTP Direct Server (tied to isHttpSharingSession so up to 5 phones stay connected during transfer!)
+    LaunchedEffect(isHttpSharingSession, localIpAddress) {
+        if (isHttpSharingSession) {
+            WifiDirectTransferEngine.startHttpDirectShareServer(
+                senderDeviceName = localDeviceName,
+                itemsProvider = { allMedia.filter { it.id in selectedIds } },
+                port = httpSharePort,
+                context = context,
+                onBrowserClientConnected = { clientIp, fileName ->
+                    val chosen = allMedia.filter { it.id in selectedIds }
+                    if (transferItems.isEmpty() && chosen.isNotEmpty()) {
+                        transferItems.addAll(
+                            chosen.map { item ->
+                                TransferQueueEntry(
+                                    id = item.id,
+                                    title = item.cleanTitle,
+                                    sizeText = item.formattedSize,
+                                    isVideo = item.isVideo,
+                                    progress = if (fileName == item.cleanTitle) 1f else 0.15f,
+                                    statusText = if (fileName == item.cleanTitle) "Shared • 100%" else "Ready on Peer"
+                                )
+                            }
+                        )
+                    } else if (fileName.isNotBlank()) {
+                        val idx = transferItems.indexOfFirst { it.title == fileName }
+                        if (idx >= 0) {
+                            transferItems[idx] = transferItems[idx].copy(progress = 1f, statusText = "Shared • 100%")
+                        }
                     }
-                )
-            }
-            // 2. Listen for UDP Broadcast + Unicast Beacons with MulticastLock
+                    registerConnectedPeerAndCelebrate("Phone ($clientIp)")
+                    Toast.makeText(
+                        context,
+                        if (isHindi) "✅ सफलतापूर्वक कनेक्ट हो गया ($clientIp)" else "✅ Successfully Connected ($clientIp)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            )
+        }
+    }
+
+    // 3B. Sender Nearby Radar Discovery (ONLY runs while on Scan / Nearby tab!)
+    LaunchedEffect(stage == HybridShareStage.SEND_CONNECT_RADAR && connectMethodTab == 1, localIpAddress) {
+        if (stage == HybridShareStage.SEND_CONNECT_RADAR && connectMethodTab == 1) {
+            connectionErrorText = null
             launch {
                 WifiDirectTransferEngine.listenForReceiverBeacons(
                     context = context,
@@ -588,9 +707,8 @@ fun ShareKaroTransferScreen(
                     }
                 )
             }
-            // 3. Run Periodic Active TCP Subnet Radar Sweep (discovers Receiver even if UDP is blocked!)
             launch {
-                while (stage == HybridShareStage.SEND_CONNECT_RADAR) {
+                while (stage == HybridShareStage.SEND_CONNECT_RADAR && connectMethodTab == 1) {
                     isScanningSubnet = true
                     WifiDirectTransferEngine.scanSubnetForActivePeers(
                         localIp = localIpAddress,
@@ -747,7 +865,7 @@ fun ShareKaroTransferScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = if (isHindi) "बिना इंटरनेट • 45 MB/s तक • सुरक्षित QR व बारकोड" else "No internet needed • Up to 45 MB/s • Instant QR & Barcode",
+                            text = if (isHindi) "बिना इंटरनेट • 45 MB/s तक • लाइव QR कोड (5 फ़ोन तक)" else "No internet • Up to 45 MB/s • Live QR Code (Up to 5 Phones)",
                             color = Color.White.copy(alpha = 0.65f),
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center
@@ -900,7 +1018,7 @@ fun ShareKaroTransferScreen(
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(
-                                            text = if (isHindi) "QR व बारकोड बनाएँ" else "Instant QR & Barcode",
+                                            text = if (isHindi) "लाइव QR कोड बनाएँ" else "Instant Live QR Code",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = secondary,
                                             fontWeight = FontWeight.SemiBold,
@@ -991,11 +1109,28 @@ fun ShareKaroTransferScreen(
             }
 
             // =====================================================================
-            // 1B. FOCUSED PERMISSION STEP (AUTO-HIDES IMMEDIATELY ONCE GRANTED!)
+            // 1B. SEQUENTIAL ONE-BY-ONE PERMISSION WIZARD
+            //     (Asks 1 permission at a time -> hides immediately on grant -> auto-opens target display!)
             // =====================================================================
             HybridShareStage.PERMISSION_GATE -> {
-                val targetIsSend = pendingTargetStageAfterPerm == HybridShareStage.SEND_CONNECT_RADAR
+                val target = pendingTargetStageAfterPerm ?: HybridShareStage.RECEIVE_LIVE_QR
+                val targetIsSend = target == HybridShareStage.SEND_CONNECT_RADAR
                 val gateAccent = if (targetIsSend) accent else secondary
+                val missingSteps = getMissingSequentialPermSteps(target)
+                val currentStep = missingSteps.firstOrNull()
+
+                // Automatically request the current single permission step one-by-one!
+                LaunchedEffect(currentStep?.key) {
+                    if (currentStep != null && lastAutoPromptedStepKey != currentStep.key) {
+                        lastAutoPromptedStepKey = currentStep.key
+                        delay(140L)
+                        runCatching {
+                            multiPermissionLauncher.launch(currentStep.permissions)
+                        }
+                    } else if (currentStep == null) {
+                        finishPermissionGateAndOpenTarget()
+                    }
+                }
 
                 Column(
                     modifier = Modifier
@@ -1004,202 +1139,127 @@ fun ShareKaroTransferScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    LiquidGlassBox(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = 26.dp,
-                        tintColor = gateAccent,
-                        glassAlpha = 0.20f,
-                        isActive = true
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                    if (currentStep != null) {
+                        LiquidGlassBox(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 26.dp,
+                            tintColor = gateAccent,
+                            glassAlpha = 0.22f,
+                            isActive = true
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(58.dp)
-                                    .clip(CircleShape)
-                                    .background(gateAccent.copy(alpha = 0.18f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.VerifiedUser,
-                                    contentDescription = null,
-                                    tint = gateAccent,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = if (isHindi) "बारकोड बनाने से पहले अनुमति दें" else "Allow Access to Generate Barcode",
-                                color = Color.White,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 17.sp,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = if (isHindi) {
-                                    "अनुमति मिलते ही यह स्क्रीन अपने-आप छिप जाएगी और आपका QR/बारकोड तुरंत बन जाएगा"
-                                } else {
-                                    "Once allowed, this step disappears automatically and your QR & Barcode opens immediately"
-                                },
-                                color = Color.White.copy(alpha = 0.72f),
-                                fontSize = 12.sp,
-                                textAlign = TextAlign.Center
-                            )
-
-                            Spacer(modifier = Modifier.height(18.dp))
-
-                            @Composable
-                            fun CleanPermRow(
-                                icon: ImageVector,
-                                title: String,
-                                subtitle: String,
-                                granted: Boolean,
-                                onTap: () -> Unit
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(Color.White.copy(alpha = if (granted) 0.06f else 0.11f))
-                                        .clickable(enabled = !granted, onClick = onTap)
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = null,
-                                        tint = if (granted) secondary else gateAccent,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = title,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 13.5.sp
-                                        )
-                                        Text(
-                                            text = subtitle,
-                                            color = Color.White.copy(alpha = 0.65f),
-                                            fontSize = 11.sp
-                                        )
-                                    }
-                                    if (granted) {
-                                        Icon(
-                                            imageVector = Icons.Default.CheckCircle,
-                                            contentDescription = "Allowed",
-                                            tint = secondary,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    } else {
-                                        Surface(
-                                            color = gateAccent.copy(alpha = 0.22f),
-                                            shape = RoundedCornerShape(10.dp)
-                                        ) {
-                                            Text(
-                                                text = if (isHindi) "चालू करें" else "Allow",
-                                                color = gateAccent,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 11.sp,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            CleanPermRow(
-                                icon = Icons.Default.Wifi,
-                                title = if (isHindi) "Wi-Fi और नज़दीकी डिवाइस" else "Wi-Fi & Nearby Devices",
-                                subtitle = if (isHindi) "तेज़ डायरेक्ट कनेक्शन के लिए" else "For direct high-speed Wi-Fi transfer",
-                                granted = hasWifiPerm,
-                                onTap = {
-                                    multiPermissionLauncher.launch(WifiDirectTransferEngine.getRequiredWifiPermissions())
-                                }
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            CleanPermRow(
-                                icon = Icons.Default.LocationOn,
-                                title = if (isHindi) "लोकेशन (नज़दीकी खोज)" else "Location (Nearby Discovery)",
-                                subtitle = if (isHindi) "पास के फ़ोन खोजने के लिए आवश्यक" else "Required by Android to detect nearby phones",
-                                granted = hasLocationPerm,
-                                onTap = {
-                                    multiPermissionLauncher.launch(WifiDirectTransferEngine.getRequiredLocationPermissions())
-                                }
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            CleanPermRow(
-                                icon = Icons.Default.Bluetooth,
-                                title = if (isHindi) "ब्लूटूथ पेयरिंग" else "Bluetooth Pairing",
-                                subtitle = if (isHindi) "तुरंत हैंडशेक और ब्लूटूथ शेयर के लिए" else "For instant pairing & Bluetooth fallback",
-                                granted = hasBtPerm,
-                                onTap = {
-                                    multiPermissionLauncher.launch(WifiDirectTransferEngine.getRequiredBluetoothPermissions())
-                                }
-                            )
-
-                            Spacer(modifier = Modifier.height(20.dp))
-
-                            Button(
-                                onClick = {
-                                    val missing = WifiDirectTransferEngine.getMissingHybridSharePermissions(context)
-                                        .filter { it != Manifest.permission.CAMERA }
-                                        .toTypedArray()
-                                    if (missing.isEmpty()) {
-                                        val target = pendingTargetStageAfterPerm ?: HybridShareStage.RECEIVE_LIVE_QR
-                                        pendingTargetStageAfterPerm = null
-                                        if (target == HybridShareStage.SEND_CONNECT_RADAR) connectMethodTab = 0
-                                        stage = target
-                                    } else {
-                                        pendingRequiresCamera = false
-                                        pendingActionAfterPermissions = {
-                                            val target = pendingTargetStageAfterPerm ?: HybridShareStage.RECEIVE_LIVE_QR
-                                            pendingTargetStageAfterPerm = null
-                                            if (target == HybridShareStage.SEND_CONNECT_RADAR) connectMethodTab = 0
-                                            stage = target
-                                        }
-                                        multiPermissionLauncher.launch(missing)
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = gateAccent,
-                                    contentColor = Color.Black
-                                ),
-                                shape = RoundedCornerShape(16.dp),
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(52.dp)
-                                    .testTag("share_allow_permissions_btn")
+                                    .padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text(
-                                    text = if (isHindi) "अनुमति दें और बारकोड बनाएँ" else "Allow & Generate Barcode",
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 14.sp
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            TextButton(
-                                onClick = {
-                                    val target = pendingTargetStageAfterPerm ?: HybridShareStage.RECEIVE_LIVE_QR
-                                    pendingTargetStageAfterPerm = null
-                                    if (target == HybridShareStage.SEND_CONNECT_RADAR) connectMethodTab = 0
-                                    stage = target
+                                Surface(
+                                    color = gateAccent.copy(alpha = 0.20f),
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    Text(
+                                        text = if (isHindi) {
+                                            "स्टेप 1 / ${missingSteps.size} बाकी • एक-एक करके ऑटो अनुमति"
+                                        } else {
+                                            "1-BY-1 AUTO SETUP • ${missingSteps.size} REMAINING"
+                                        },
+                                        color = gateAccent,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                    )
                                 }
-                            ) {
+
+                                Spacer(modifier = Modifier.height(14.dp))
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(58.dp)
+                                        .clip(CircleShape)
+                                        .background(gateAccent.copy(alpha = 0.18f))
+                                        .border(1.5.dp, gateAccent, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = currentStep.icon,
+                                        contentDescription = null,
+                                        tint = gateAccent,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(12.dp))
+
                                 Text(
-                                    text = if (isHindi) "सीधे QR / बारकोड पर जाएँ →" else "Continue to QR & Barcode →",
-                                    color = Color.White.copy(alpha = 0.65f),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = currentStep.title,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 17.sp,
+                                    textAlign = TextAlign.Center
                                 )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = currentStep.subtitle,
+                                    color = Color.White.copy(alpha = 0.76f),
+                                    fontSize = 12.5.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = if (isHindi) {
+                                        "अनुमति देते ही यह अपने-आप हट जाएगा और अगली स्क्रीन तुरंत खुल जाएगी"
+                                    } else {
+                                        "Auto-hides immediately when allowed and advances automatically"
+                                    },
+                                    color = gateAccent.copy(alpha = 0.90f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
+                                )
+
+                                Spacer(modifier = Modifier.height(18.dp))
+
+                                Button(
+                                    onClick = {
+                                        runCatching {
+                                            multiPermissionLauncher.launch(currentStep.permissions)
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = gateAccent,
+                                        contentColor = Color.Black
+                                    ),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .testTag("share_allow_permissions_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (isHindi) "अनुमति दें (Allow)" else "Allow This Permission",
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 14.sp
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(6.dp))
+
+                                TextButton(
+                                    onClick = { finishPermissionGateAndOpenTarget() }
+                                ) {
+                                    Text(
+                                        text = if (isHindi) "आगे बढ़ें →" else "Skip & Continue →",
+                                        color = Color.White.copy(alpha = 0.60f),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }
@@ -1492,8 +1552,8 @@ fun ShareKaroTransferScreen(
             }
 
             // =====================================================================
-            // 3. SEND STEP 2: INSTANT GENERATED SEND QR & BARCODE FIRST!
-            //    (Permissions are already hidden; clean tabs for Scan/Nearby & Code)
+            // =====================================================================
+            // 3. SEND STEP 2: SINGLE LIVE SQUARE QR (NO RADAR!) | COMPACT RADAR & SCAN | CODE/IP
             // =====================================================================
             HybridShareStage.SEND_CONNECT_RADAR -> {
                 Row(
@@ -1501,8 +1561,8 @@ fun ShareKaroTransferScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val tabs = listOf(
-                        Triple(0, Icons.Default.QrCode2, if (isHindi) "QR / बारकोड" else "QR & Barcode"),
-                        Triple(1, Icons.Default.QrCodeScanner, if (isHindi) "स्कैन / पास के फ़ोन" else "Scan / Nearby"),
+                        Triple(0, Icons.Default.QrCode2, if (isHindi) "लाइव QR" else "Live QR"),
+                        Triple(1, Icons.Default.Radar, if (isHindi) "रडार / स्कैन" else "Radar / Scan"),
                         Triple(2, Icons.Default.Pin, if (isHindi) "कोड / IP" else "Code / IP")
                     )
                     tabs.forEach { (idx, icon, label) ->
@@ -1547,16 +1607,17 @@ fun ShareKaroTransferScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 when (connectMethodTab) {
-                    // TAB 0 (DEFAULT): INSTANT CLEAN GENERATED SEND QR CODE + 1D BARCODE!
+                    // TAB 0 (DEFAULT): SINGLE LIVE SQUARE QR CODE ONLY (ZERO RADAR, ZERO 1D BARCODE!)
                     0 -> {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState()),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
                             LiquidGlassBox(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1571,51 +1632,61 @@ fun ShareKaroTransferScreen(
                                         .padding(20.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    Surface(
-                                        color = accent.copy(alpha = 0.16f),
-                                        shape = RoundedCornerShape(50)
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = if (isHindi) "${selectedIds.size} फ़ाइलें भेजने के लिए तैयार" else "${selectedIds.size} Files Ready to Share",
-                                            color = accent,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 12.sp,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                                        )
+                                        Surface(
+                                            color = accent.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Text(
+                                                text = if (isHindi) "${selectedIds.size} फ़ाइलें तैयार" else "${selectedIds.size} Files Ready",
+                                                color = accent,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 11.5.sp,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                        Surface(
+                                            color = secondary.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Text(
+                                                text = "${connectedPeersList.size}/$maxSharePhones PHONES",
+                                                color = secondary,
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = 11.sp,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
                                     }
 
                                     Spacer(modifier = Modifier.height(14.dp))
 
-                                    // Crisp High-Contrast White QR + 1D Barcode Card
+                                    // Crisp Single Live Square QR Code ONLY (Zero 1D barcode, Zero Radar!)
                                     Column(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(20.dp))
+                                            .clip(RoundedCornerShape(22.dp))
                                             .background(Color.White)
-                                            .padding(14.dp),
+                                            .padding(16.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
                                         Box(
-                                            modifier = Modifier.size(196.dp),
+                                            modifier = Modifier.size(214.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             LiveQrMatrixCanvas(
-                                                matrix = httpQrMatrix,
+                                                matrix = qrMatrix,
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                         }
-                                        Spacer(modifier = Modifier.height(10.dp))
-                                        Live1DBarcodeStripCanvas(
-                                            payload = httpDirectUrl,
-                                            modifier = Modifier
-                                                .width(196.dp)
-                                                .height(38.dp)
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Spacer(modifier = Modifier.height(8.dp))
                                         Text(
-                                            text = "HYBRID-$localPairingCode • $httpDirectUrl",
-                                            color = Color.Black,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 10.sp
+                                            text = "CODE #$localPairingCode • $localIpAddress",
+                                            color = Color(0xFF0A101D),
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 11.sp
                                         )
                                     }
 
@@ -1623,9 +1694,9 @@ fun ShareKaroTransferScreen(
 
                                     Text(
                                         text = if (isHindi) {
-                                            "दूसरे फ़ोन से इस QR / बारकोड को स्कैन करें और तुरंत फ़ाइलें प्राप्त करें"
+                                            "दूसरे फ़ोन (5 फ़ोन तक) से यह लाइव QR कोड स्कैन करें — कनेक्ट होते ही यह हट जाएगा"
                                         } else {
-                                            "Scan this QR or Barcode from the receiver phone to receive immediately"
+                                            "Scan this Live QR Code on up to 5 phones — auto-closes once connected"
                                         },
                                         color = Color.White.copy(alpha = 0.78f),
                                         fontSize = 12.sp,
@@ -1633,108 +1704,131 @@ fun ShareKaroTransferScreen(
                                     )
                                 }
                             }
+                        }
+                    }
 
-                            // Clean Nearby Receiver Pills (ONLY appears when a receiver phone is actually discovered!)
-                            if (discoveredPeers.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(14.dp))
-                                Text(
-                                    text = if (isHindi) "पास के रिसीवर फ़ोन (टैप करके भेजें)" else "Nearby Receivers Detected (Tap to Send)",
-                                    color = secondary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.fillMaxWidth()
+                    // TAB 1: COMPACT RADAR BAR (~82dp) + 1-TAP NEARBY PHONES + LIVE SQUARE QR SCANNER
+                    1 -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(bottom = 18.dp)
+                        ) {
+                            // 1. Sleek Compact Radar Strip (NOT half the screen!)
+                            item(key = "share_compact_radar_strip") {
+                                DeviceNameRadarView(
+                                    discoveredPeers = discoveredPeers,
+                                    isScanning = isScanningSubnet,
+                                    isHindi = isHindi,
+                                    accentColor = accent,
+                                    onRescan = { triggerActiveSubnetRadarSweep() }
                                 )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                discoveredPeers.forEach { peer ->
+                            }
+
+                            // 2. 1-Tap Click-to-Connect Nearby Receiver Phone Cards (A-to-Z auto connect!)
+                            if (discoveredPeers.isNotEmpty()) {
+                                items(discoveredPeers, key = { it.ipAddress }) { peer ->
                                     Surface(
                                         onClick = { connectAndSendToRealPeer(peer) },
                                         color = secondary.copy(alpha = 0.14f),
                                         shape = RoundedCornerShape(16.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(bottom = 8.dp)
-                                            .border(1.dp, secondary.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                                            .border(1.dp, secondary.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(Icons.Default.Smartphone, contentDescription = null, tint = secondary, modifier = Modifier.size(22.dp))
                                             Spacer(modifier = Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(peer.deviceName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                                                Text(peer.ipAddress, color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp)
+                                                Text(peer.deviceName, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
+                                                Text("${peer.ipAddress} • ${peer.discoveryMethod}", color = secondary, fontSize = 11.sp)
                                             }
-                                            Text(
-                                                text = if (isHindi) "भेजें →" else "Send →",
+                                            Surface(
                                                 color = secondary,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 12.5.sp
-                                            )
+                                                shape = RoundedCornerShape(50)
+                                            ) {
+                                                Text(
+                                                    text = if (isHindi) "कनेक्ट करें" else "CONNECT",
+                                                    color = Color.Black,
+                                                    fontWeight = FontWeight.Black,
+                                                    fontSize = 11.sp,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                    }
 
-                    // TAB 1: LIVE CAMERA QR/BARCODE SCANNER + NEARBY RADAR
-                    1 -> {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            LiquidGlassBox(
-                                modifier = Modifier.fillMaxWidth(),
-                                cornerRadius = 22.dp,
-                                tintColor = accent,
-                                isActive = true
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
+                            // 3. Compact Live Square QR Camera Scanner
+                            item(key = "share_live_qr_scanner") {
+                                LiquidGlassBox(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    cornerRadius = 22.dp,
+                                    tintColor = accent,
+                                    isActive = true
                                 ) {
-                                    if (!hasCameraPermission) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = if (isHindi) "लाइव QR / बारकोड स्कैनर" else "Live QR & Barcode Scanner",
-                                                    color = Color.White,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 14.sp
-                                                )
-                                                Text(
-                                                    text = if (isHindi) {
-                                                        "रिसीवर फ़ोन का QR स्कैन करने के लिए कैमरा चालू करें"
-                                                    } else {
-                                                        "Allow camera to scan the Receiver's QR or Barcode"
-                                                    },
-                                                    color = Color.White.copy(alpha = 0.72f),
-                                                    fontSize = 11.sp
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Button(
-                                                onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
-                                                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
-                                                shape = RoundedCornerShape(14.dp)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        if (!hasCameraPermission) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
-                                                Text(if (isHindi) "कैमरा खोलें" else "Enable", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = if (isHindi) "लाइव QR स्कैनर" else "Live QR Scanner",
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        fontSize = 14.sp
+                                                    )
+                                                    Text(
+                                                        text = if (isHindi) {
+                                                            "रिसीवर का लाइव QR स्कैन करने के लिए कैमरा चालू करें"
+                                                        } else {
+                                                            "Allow camera to scan the Receiver's Live QR Code"
+                                                        },
+                                                        color = Color.White.copy(alpha = 0.72f),
+                                                        fontSize = 11.sp
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Button(
+                                                    onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
+                                                    shape = RoundedCornerShape(14.dp)
+                                                ) {
+                                                    Text(if (isHindi) "कैमरा खोलें" else "Enable", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                                                }
                                             }
-                                        }
-                                    } else {
-                                        LiveCameraQrBarcodeScannerView(
-                                            accentColor = accent,
-                                            isHindi = isHindi,
-                                            discoveredPeers = discoveredPeers,
-                                            onQrPayloadDecoded = { decodedPayload ->
-                                                val parsedPeer = WifiDirectTransferEngine.parsePairingInput(decodedPayload, localIpAddress)
-                                                if (parsedPeer != null && !isConnectingHandshake) {
-                                                    connectAndSendToRealPeer(parsedPeer)
-                                                } else {
+                                        } else {
+                                            LiveCameraQrBarcodeScannerView(
+                                                accentColor = accent,
+                                                isHindi = isHindi,
+                                                discoveredPeers = discoveredPeers,
+                                                onQrPayloadDecoded = { decodedPayload ->
+                                                    val parsedPeer = WifiDirectTransferEngine.parsePairingInput(decodedPayload, localIpAddress)
+                                                    if (parsedPeer != null && !isConnectingHandshake) {
+                                                        connectAndSendToRealPeer(parsedPeer)
+                                                    } else {
+                                                        val readyPeer = discoveredPeers.firstOrNull()
+                                                        if (readyPeer != null && !isConnectingHandshake) {
+                                                            connectAndSendToRealPeer(readyPeer)
+                                                        } else {
+                                                            triggerActiveSubnetRadarSweep()
+                                                        }
+                                                    }
+                                                },
+                                                onOpticalBarcodeDetected = {
+                                                    opticalPatternDetectedCount++
                                                     val readyPeer = discoveredPeers.firstOrNull()
                                                     if (readyPeer != null && !isConnectingHandshake) {
                                                         connectAndSendToRealPeer(readyPeer)
@@ -1742,73 +1836,23 @@ fun ShareKaroTransferScreen(
                                                         triggerActiveSubnetRadarSweep()
                                                     }
                                                 }
-                                            },
-                                            onOpticalBarcodeDetected = {
-                                                opticalPatternDetectedCount++
-                                                val readyPeer = discoveredPeers.firstOrNull()
-                                                if (readyPeer != null && !isConnectingHandshake) {
-                                                    connectAndSendToRealPeer(readyPeer)
-                                                } else {
-                                                    triggerActiveSubnetRadarSweep()
-                                                }
-                                            }
-                                        )
+                                            )
+                                        }
                                     }
                                 }
                             }
 
                             if (connectionErrorText != null) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = connectionErrorText!!,
-                                    color = Color(0xFFFF5252),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(10.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = if (isHindi) "पास के फ़ोन (${discoveredPeers.size})" else "Nearby Devices (${discoveredPeers.size})",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp
-                                )
-                                TextButton(
-                                    onClick = { triggerActiveSubnetRadarSweep() },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    Icon(Icons.Default.Radar, contentDescription = "Rescan", tint = accent, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
+                                item(key = "share_conn_error") {
                                     Text(
-                                        text = if (isScanningSubnet) (if (isHindi) "खोज जारी..." else "Scanning...") else (if (isHindi) "री-स्कैन" else "Rescan"),
-                                        color = accent,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.5.sp
+                                        text = connectionErrorText!!,
+                                        color = Color(0xFFFF5252),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                DeviceNameRadarView(
-                                    discoveredPeers = discoveredPeers,
-                                    isHindi = isHindi,
-                                    accentColor = accent,
-                                    onPeerClick = { peer -> connectAndSendToRealPeer(peer) }
-                                )
                             }
                         }
                     }
@@ -1907,7 +1951,7 @@ fun ShareKaroTransferScreen(
             }
 
             // =====================================================================
-            // 4. RECEIVE: CLEAN GENERATED QR CODE + 1D BARCODE (ZERO CLUTTER!)
+            // 4. RECEIVE: SINGLE LIVE SQUARE QR CODE ONLY (ZERO RADAR, ZERO 1D BARCODE!)
             // =====================================================================
             HybridShareStage.RECEIVE_LIVE_QR -> {
                 Column(
@@ -1930,30 +1974,48 @@ fun ShareKaroTransferScreen(
                                 .padding(20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Surface(
-                                color = secondary.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(50)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = if (isHindi) "पेयरिंग कोड #$localPairingCode" else "Pairing Code #$localPairingCode",
-                                    color = secondary,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
-                                )
+                                Surface(
+                                    color = secondary.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    Text(
+                                        text = if (isHindi) "पेयरिंग कोड #$localPairingCode" else "Pairing Code #$localPairingCode",
+                                        color = secondary,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 11.5.sp,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Surface(
+                                    color = accent.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    Text(
+                                        text = if (isHindi) "5 फ़ोन तक" else "Up to $maxSharePhones Phones",
+                                        color = accent,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
                             }
 
                             Spacer(modifier = Modifier.height(14.dp))
 
+                            // Crisp Single Live Square QR Code ONLY (Zero 1D barcode, Zero Radar!)
                             Column(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(20.dp))
+                                    .clip(RoundedCornerShape(22.dp))
                                     .background(Color.White)
-                                    .padding(14.dp),
+                                    .padding(16.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Box(
-                                    modifier = Modifier.size(204.dp),
+                                    modifier = Modifier.size(220.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     LiveQrMatrixCanvas(
@@ -1961,19 +2023,12 @@ fun ShareKaroTransferScreen(
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Live1DBarcodeStripCanvas(
-                                    payload = liveQrPayload,
-                                    modifier = Modifier
-                                        .width(204.dp)
-                                        .height(38.dp)
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "HYBRID-$localPairingCode • $localIpAddress",
-                                    color = Color.Black,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp
+                                    text = "CODE #$localPairingCode • $localIpAddress",
+                                    color = Color(0xFF0A101D),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 11.sp
                                 )
                             }
 
@@ -1981,9 +2036,9 @@ fun ShareKaroTransferScreen(
 
                             Text(
                                 text = if (isHindi) {
-                                    "भेजने वाले फ़ोन से यह QR / बारकोड स्कैन करें"
+                                    "भेजने वाले फ़ोन से यह लाइव QR कोड स्कैन करें"
                                 } else {
-                                    "Scan this QR or Barcode from the Sender phone"
+                                    "Scan this Live QR Code from the Sender phone"
                                 },
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
@@ -2007,19 +2062,54 @@ fun ShareKaroTransferScreen(
             }
 
             // =====================================================================
-            // 5. CONNECTED HIGH-SPEED TRANSFER PROGRESS SCREEN
+            // 5. CONNECTED HIGH-SPEED TRANSFER (SUCCESS BANNER + DIRECT AUDIO/VIDEO FLOW)
             // =====================================================================
             HybridShareStage.CONNECTED_TRANSFER -> {
+                AnimatedVisibility(
+                    visible = showSuccessConnectBanner && successConnectText.isNotBlank(),
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(secondary.copy(alpha = 0.22f))
+                            .border(1.5.dp, secondary, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("share_connected_success_banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "Successfully Connected",
+                            tint = secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = successConnectText,
+                            color = Color.White,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
                 LiquidGlassBox(
                     modifier = Modifier.fillMaxWidth(),
                     cornerRadius = 22.dp,
-                    tintColor = accent,
+                    tintColor = secondary,
                     isActive = true
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp)
+                            .padding(14.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2030,21 +2120,23 @@ fun ShareKaroTransferScreen(
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = null,
-                                    tint = accent,
-                                    modifier = Modifier.size(28.dp)
+                                    tint = secondary,
+                                    modifier = Modifier.size(26.dp)
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
                                     Text(
-                                        text = connectedDeviceName.ifBlank { "Connected Peer" },
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.ExtraBold
+                                        text = if (isHindi) "सफलतापूर्वक कनेक्टेड" else "Successfully Connected",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = secondary,
+                                        fontWeight = FontWeight.Black
                                     )
                                     Text(
-                                        text = if (isHindi) "हाई-स्पीड डायरेक्ट ट्रांसफर सक्रिय" else "High-Speed Direct P2P Transfer Active",
+                                        text = "${connectedDeviceName.ifBlank { "Connected Phone" }} • ${connectedPeersList.size.coerceAtLeast(1)}/$maxSharePhones",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = accent
+                                        color = Color.White.copy(alpha = 0.82f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -2053,14 +2145,14 @@ fun ShareKaroTransferScreen(
                                 Icon(
                                     imageVector = Icons.Default.Speed,
                                     contentDescription = null,
-                                    tint = secondary,
+                                    tint = accent,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = String.format(Locale.US, "%.1f MB/s", currentSpeedMbps),
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = secondary,
+                                    color = accent,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             }
@@ -2068,18 +2160,18 @@ fun ShareKaroTransferScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 20.dp)
+                    contentPadding = PaddingValues(bottom = 14.dp)
                 ) {
                     items(transferItems, key = { it.id }) { entry ->
                         LiquidGlassBox(
                             modifier = Modifier.fillMaxWidth(),
                             cornerRadius = 18.dp,
-                            tintColor = if (entry.progress >= 1f) accent else secondary,
+                            tintColor = if (entry.progress >= 1f) secondary else accent,
                             isActive = entry.progress >= 1f
                         ) {
                             Column(
@@ -2092,27 +2184,35 @@ fun ShareKaroTransferScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text(
-                                        text = entry.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Icon(
+                                            imageVector = if (entry.isVideo) Icons.Default.Movie else Icons.Default.MusicNote,
+                                            contentDescription = null,
+                                            tint = if (entry.isVideo) amberGold else accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = entry.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = entry.statusText,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (entry.progress >= 1f) accent else secondary,
+                                        color = if (entry.progress >= 1f) secondary else accent,
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))
                                 LinearProgressIndicator(
                                     progress = { entry.progress },
-                                    color = if (entry.progress >= 1f) accent else secondary,
+                                    color = if (entry.progress >= 1f) secondary else accent,
                                     trackColor = Color.White.copy(alpha = 0.14f),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2129,190 +2229,84 @@ fun ShareKaroTransferScreen(
                         }
                     }
                 }
-            }
-        }
-    }
-}
 
-/**
- * Interactive 4-Pillar Permission & Radio Readiness Strip:
- * Shows real-time status of Bluetooth, Wi-Fi, Location, and Camera permissions + physical radios.
- * Whenever any permission or toggle is turned OFF, it highlights in Amber/Coral and lets the user
- * grant/enable it in 1 tap!
- */
-@Composable
-private fun PermissionAndRadioStatusStrip(
-    isHindi: Boolean,
-    hasBtPerm: Boolean,
-    isBtOn: Boolean,
-    hasWifiPerm: Boolean,
-    isWifiOn: Boolean,
-    hasLocationPerm: Boolean,
-    isLocationOn: Boolean,
-    hasCameraPerm: Boolean,
-    onFixBluetooth: () -> Unit,
-    onFixWifi: () -> Unit,
-    onFixLocation: () -> Unit,
-    onFixCamera: () -> Unit,
-    onFixAllMissing: () -> Unit
-) {
-    val btReady = hasBtPerm && isBtOn
-    val wifiReady = hasWifiPerm && isWifiOn
-    val locReady = hasLocationPerm && isLocationOn
-    val anyOff = !btReady || !wifiReady || !locReady || !hasCameraPerm
-
-    Surface(
-        color = Color(0xFF0E182D),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(
-                width = 1.2.dp,
-                color = if (anyOff) Color(0xFFFFB300).copy(alpha = 0.75f) else Color(0xFF00E676).copy(alpha = 0.55f),
-                shape = RoundedCornerShape(18.dp)
-            )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                StatusPillarChip(
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Default.Bluetooth,
-                    label = "Bluetooth",
-                    statusText = when {
-                        !hasBtPerm -> if (isHindi) "अनुमति दें" else "Allow"
-                        !isBtOn -> if (isHindi) "ऑन करें" else "Turn ON"
-                        else -> if (isHindi) "चालू" else "Ready"
-                    },
-                    isReady = btReady,
-                    onClick = onFixBluetooth
-                )
-                StatusPillarChip(
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Default.Wifi,
-                    label = "Wi-Fi",
-                    statusText = when {
-                        !hasWifiPerm -> if (isHindi) "अनुमति दें" else "Allow"
-                        !isWifiOn -> if (isHindi) "ऑन करें" else "Turn ON"
-                        else -> if (isHindi) "चालू" else "Ready"
-                    },
-                    isReady = wifiReady,
-                    onClick = onFixWifi
-                )
-                StatusPillarChip(
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Default.LocationOn,
-                    label = if (isHindi) "लोकेशन" else "Location",
-                    statusText = when {
-                        !hasLocationPerm -> if (isHindi) "अनुमति दें" else "Allow"
-                        !isLocationOn -> if (isHindi) "GPS ऑन" else "GPS ON"
-                        else -> if (isHindi) "चालू" else "Ready"
-                    },
-                    isReady = locReady,
-                    onClick = onFixLocation
-                )
-                StatusPillarChip(
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Default.CameraAlt,
-                    label = if (isHindi) "कैमरा" else "Camera",
-                    statusText = if (hasCameraPerm) {
-                        if (isHindi) "चालू" else "Ready"
-                    } else {
-                        if (isHindi) "अनुमति दें" else "Allow"
-                    },
-                    isReady = hasCameraPerm,
-                    onClick = onFixCamera
-                )
-            }
-
-            AnimatedVisibility(visible = anyOff) {
+                // Direct Audio / Video Actions Bar right below Connected Transfer
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFFFFB300).copy(alpha = 0.15f))
-                        .clickable { onFixAllMissing() }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = if (isHindi) {
-                            "⚠️ कुछ परमिशन या ब्लूटूथ/Wi-Fi/लोकेशन बंद हैं — यहाँ टैप करके चालू करें"
-                        } else {
-                            "⚠️ Some permissions or Bluetooth/Wi-Fi/Location are OFF — Tap to Allow & Enable"
+                    Button(
+                        onClick = { stage = HybridShareStage.SEND_MEDIA_PICKER },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("share_more_audio_video_btn")
+                    ) {
+                        Icon(Icons.Default.LibraryMusic, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (isHindi) "+ ऑडियो / वीडियो" else "+ Audio / Video",
+                            fontWeight = FontWeight.Black,
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    }
+
+                    if (!isReceivingSession && connectedPeersList.size < maxSharePhones) {
+                        OutlinedButton(
+                            onClick = {
+                                connectMethodTab = 0
+                                stage = HybridShareStage.SEND_CONNECT_RADAR
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("share_add_phone_qr_btn")
+                        ) {
+                            Icon(Icons.Default.QrCode2, contentDescription = "Add Phone QR", tint = secondary, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "QR +",
+                                color = secondary,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            isReceivingSession = false
+                            isHttpSharingSession = false
+                            onBackClick()
                         },
-                        color = Color(0xFFFFD54F),
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = if (isHindi) "अभी चालू करें →" else "Fix All →",
-                        color = Color(0xFF00E5FF),
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                        colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = Color.Black),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("share_open_player_btn")
+                    ) {
+                        Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (isHindi) "ऑडियो/वीडियो खोलें" else "Open Media",
+                            fontWeight = FontWeight.Black,
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-@Composable
-private fun StatusPillarChip(
-    modifier: Modifier = Modifier,
-    icon: ImageVector,
-    label: String,
-    statusText: String,
-    isReady: Boolean,
-    onClick: () -> Unit
-) {
-    val pillColor = if (isReady) Color(0xFF00E676) else Color(0xFFFF5252)
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(pillColor.copy(alpha = 0.14f))
-            .border(1.dp, pillColor.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 5.dp, horizontal = 4.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = pillColor,
-                    modifier = Modifier.size(13.dp)
-                )
-                Spacer(modifier = Modifier.width(3.dp))
-                Text(
-                    text = label,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp,
-                    maxLines = 1
-                )
-            }
-            Text(
-                text = statusText,
-                color = pillColor,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 9.sp,
-                maxLines = 1
-            )
-        }
-    }
-}
+
 
 /**
  * Real Live CameraX Barcode & QR Optical Viewfinder with Real-Time Frame Luminance Analyzer:
@@ -2565,15 +2559,19 @@ private fun LiveQrMatrixCanvas(
         val rows = matrix.size
         if (rows == 0) return@Canvas
         val cols = matrix[0].size
-        val cellW = size.width / cols
-        val cellH = size.height / rows
+        val quiet = 2
+        val totalRows = rows + quiet * 2
+        val totalCols = cols + quiet * 2
+        val cellW = size.width / totalCols
+        val cellH = size.height / totalRows
 
+        drawRect(color = Color.White)
         for (r in 0 until rows) {
             for (c in 0 until cols) {
                 if (matrix[r][c]) {
                     drawRect(
                         color = Color(0xFF0A101D),
-                        topLeft = Offset(c * cellW, r * cellH),
+                        topLeft = Offset((c + quiet) * cellW, (r + quiet) * cellH),
                         size = Size(cellW + 0.6f, cellH + 0.6f)
                     )
                 }
@@ -2583,63 +2581,50 @@ private fun LiveQrMatrixCanvas(
 }
 
 @Composable
-private fun Live1DBarcodeStripCanvas(
-    payload: String,
-    modifier: Modifier = Modifier
-) {
-    Canvas(modifier = modifier) {
-        val bytes = payload.toByteArray(Charsets.UTF_8)
-        val totalBars = 64
-        val barWidth = size.width / totalBars
-        for (i in 0 until totalBars) {
-            val isGuard = i in 0..2 || i in (totalBars - 3) until totalBars || i in (totalBars / 2 - 1)..(totalBars / 2 + 1)
-            val b = bytes[i % bytes.size].toInt() and 0xFF
-            val bit = ((b ushr (i % 8)) and 1) == 1
-            if (isGuard || (i % 2 == 0 && bit) || (i % 4 == 1)) {
-                drawRect(
-                    color = Color(0xFF0A101D),
-                    topLeft = Offset(i * barWidth, 0f),
-                    size = Size(barWidth * 0.78f, size.height)
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun DeviceNameRadarView(
     discoveredPeers: List<DiscoveredPeerDevice>,
+    isScanning: Boolean,
     isHindi: Boolean,
     accentColor: Color,
-    onPeerClick: (DiscoveredPeerDevice) -> Unit
+    onRescan: () -> Unit
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "sender_radar")
+    val infiniteTransition = rememberInfiniteTransition(label = "compact_share_radar")
     val radarSweepAngle by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2600, easing = LinearEasing),
+            animation = tween(durationMillis = 1900, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "radar_angle"
     )
 
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color(0xFF0D1B2C))
+            .border(1.dp, accentColor.copy(alpha = 0.48f), RoundedCornerShape(50))
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Canvas(modifier = Modifier.size(195.dp)) {
+        Canvas(modifier = Modifier.size(26.dp)) {
             val center = Offset(size.width / 2f, size.height / 2f)
             val maxR = size.minDimension / 2f
 
-            for (ring in 1..3) {
-                drawCircle(
-                    color = accentColor.copy(alpha = 0.24f),
-                    radius = maxR * (ring / 3f),
-                    center = center,
-                    style = Stroke(width = 2f)
-                )
-            }
+            drawCircle(
+                color = accentColor.copy(alpha = 0.30f),
+                radius = maxR,
+                center = center,
+                style = Stroke(width = 1.4f)
+            )
+            drawCircle(
+                color = accentColor.copy(alpha = 0.22f),
+                radius = maxR * 0.52f,
+                center = center,
+                style = Stroke(width = 1.2f)
+            )
 
             val rad = Math.toRadians(radarSweepAngle.toDouble())
             val endX = center.x + (maxR * cos(rad)).toFloat()
@@ -2648,153 +2633,50 @@ private fun DeviceNameRadarView(
                 color = accentColor,
                 start = center,
                 end = Offset(endX, endY),
-                strokeWidth = 4f
+                strokeWidth = 2.2f
             )
             drawCircle(
                 color = accentColor,
-                radius = 10f,
+                radius = 3.2f,
                 center = center
             )
         }
 
-        if (discoveredPeers.isEmpty()) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 4.dp)
-            ) {
-                Text(
-                    text = if (isHindi) {
-                        "दूसरे फ़ोन पर 'Receive' खोलें (एक ही Wi-Fi / Hotspot पर)"
-                    } else {
-                        "Open 'Receive' on the other phone (Same Wi-Fi / Hotspot)"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-            }
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                discoveredPeers.forEach { peer ->
-                    LiquidGlassBox(
-                        modifier = Modifier
-                            .fillMaxWidth(0.92f)
-                            .clickable { onPeerClick(peer) },
-                        cornerRadius = 18.dp,
-                        tintColor = accentColor,
-                        isActive = true,
-                        onClick = { onPeerClick(peer) }
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Icon(
-                                    imageVector = Icons.Default.Devices,
-                                    contentDescription = null,
-                                    tint = accentColor,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Text(
-                                        text = peer.deviceName,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                    Text(
-                                        text = "${peer.ipAddress} • ${peer.discoveryMethod}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = accentColor
-                                    )
-                                }
-                            }
-                            Text(
-                                text = if (isHindi) "भेजें →" else "Send →",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = accentColor,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
+        Spacer(modifier = Modifier.width(8.dp))
 
-@Composable
-private fun ReceiverWaitingRadarView(
-    localDeviceName: String,
-    localIpAddress: String,
-    isHindi: Boolean,
-    accentColor: Color
-) {
-    val infiniteTransition = rememberInfiniteTransition(label = "receiver_pulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "pulse_scale"
-    )
+        Text(
+            text = if (discoveredPeers.isNotEmpty()) {
+                if (isHindi) "${discoveredPeers.size} फ़ोन मिला • 1-टैप कनेक्ट (5 फ़ोन तक)"
+                else "${discoveredPeers.size} Phone Found • 1-Tap Connect (Up to 5)"
+            } else if (isScanning) {
+                if (isHindi) "मिनी रडार: पास के फ़ोन खोज रहे हैं..."
+                else "Mini Radar: Scanning nearby phones..."
+            } else {
+                if (isHindi) "मिनी रडार तैयार • दूसरे फ़ोन पर Receive खोलें"
+                else "Mini Radar Ready • Open Receive on peer"
+            },
+            color = Color.White,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 11.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Box(
-            modifier = Modifier.size(136.dp),
-            contentAlignment = Alignment.Center
+        Spacer(modifier = Modifier.width(6.dp))
+
+        Surface(
+            onClick = onRescan,
+            color = accentColor.copy(alpha = 0.18f),
+            shape = RoundedCornerShape(50)
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val center = Offset(size.width / 2f, size.height / 2f)
-                val maxR = size.minDimension / 2f
-                drawCircle(
-                    color = accentColor.copy(alpha = (1f - pulseScale) * 0.55f),
-                    radius = maxR * pulseScale,
-                    center = center,
-                    style = Stroke(width = 4f)
-                )
-                drawCircle(
-                    color = accentColor.copy(alpha = 0.25f),
-                    radius = maxR * 0.65f,
-                    center = center,
-                    style = Stroke(width = 2f)
-                )
-            }
-            Icon(
-                imageVector = Icons.Default.WifiTethering,
-                contentDescription = null,
-                tint = accentColor,
-                modifier = Modifier.size(34.dp)
+            Text(
+                text = if (isHindi) "री-स्कैन" else "Rescan",
+                color = accentColor,
+                fontWeight = FontWeight.Black,
+                fontSize = 10.5.sp,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
             )
         }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = if (isHindi) {
-                "रडार पर '$localDeviceName' ($localIpAddress) प्रसारित हो रहा है..."
-            } else {
-                "Broadcasting '$localDeviceName' ($localIpAddress) on Radar..."
-            },
-            style = MaterialTheme.typography.labelMedium,
-            color = Color.White.copy(alpha = 0.85f),
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center
-        )
     }
 }

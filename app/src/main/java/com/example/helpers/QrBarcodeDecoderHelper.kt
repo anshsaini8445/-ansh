@@ -13,9 +13,8 @@ import com.google.zxing.common.HybridBinarizer
 import java.util.EnumMap
 
 /**
- * Real ZXing QR Code & 1D Barcode Decoder for CameraX YUV frames and ARGB Bitmaps.
- * Supports upright, rotated (portrait camera sensors), inverted dark-theme QR codes,
- * and standard Code-128 / Code-39 / EAN / UPC barcodes.
+ * Real ZXing Square QR Code Decoder for CameraX YUV frames and ARGB Bitmaps.
+ * Supports upright, rotated (portrait camera sensors), and inverted dark-theme square QR codes.
  */
 object QrBarcodeDecoderHelper {
 
@@ -23,11 +22,7 @@ object QrBarcodeDecoderHelper {
         put(
             DecodeHintType.POSSIBLE_FORMATS,
             listOf(
-                BarcodeFormat.QR_CODE,
-                BarcodeFormat.CODE_128,
-                BarcodeFormat.CODE_39,
-                BarcodeFormat.EAN_13,
-                BarcodeFormat.UPC_A
+                BarcodeFormat.QR_CODE
             )
         )
         put(DecodeHintType.TRY_HARDER, true)

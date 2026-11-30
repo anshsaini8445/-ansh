@@ -149,7 +149,6 @@ class MainActivity : ComponentActivity() {
             MediaNotificationHelper.ensureChannel(this)
         } catch (_: Throwable) {
         }
-        requestNecessaryMediaAndNotificationPermissions()
 
         setContent {
             val activeTheme by viewModel.activeTheme.collectAsState()
@@ -1951,9 +1950,30 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        try {
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed) {
+                    requestNecessaryMediaAndNotificationPermissions()
+                }
+            }
+        } catch (_: Throwable) {
+            requestNecessaryMediaAndNotificationPermissions()
+        }
+    }
+
+    private fun supportsPictureInPicture(): Boolean {
+        return try {
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun updateSystemPipParams(isVideoActive: Boolean) {
+        if (!supportsPictureInPicture()) return
+        // On Android 8-11 (API 26-30), setAutoEnterEnabled does not exist, so skip unnecessary launch calls when idle
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S && !isVideoActive) return
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
             try {
                 val builder = android.app.PictureInPictureParams.Builder()
@@ -1963,27 +1983,31 @@ class MainActivity : ComponentActivity() {
                     builder.setSeamlessResizeEnabled(true)
                 }
                 setPictureInPictureParams(builder.build())
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
     }
 
     private fun enterSystemPipSafely() {
+        if (!supportsPictureInPicture()) return
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
             try {
                 val params = android.app.PictureInPictureParams.Builder()
                     .setAspectRatio(android.util.Rational(16, 9))
                     .build()
                 enterPictureInPictureMode(params)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (shouldAutoEnterPipOnLeave) {
-            enterSystemPipSafely()
+        try {
+            if (shouldAutoEnterPipOnLeave) {
+                enterSystemPipSafely()
+            }
+        } catch (_: Throwable) {
         }
     }
 
@@ -2001,31 +2025,37 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        viewModel.onAppMinimizedToBackground()
+        try {
+            viewModel.onAppMinimizedToBackground()
+        } catch (_: Throwable) {
+        }
     }
 
     private fun requestNecessaryMediaAndNotificationPermissions() {
-        val perms = mutableListOf<String>()
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            perms.add(android.Manifest.permission.POST_NOTIFICATIONS)
-            perms.add(android.Manifest.permission.READ_MEDIA_VIDEO)
-            perms.add(android.Manifest.permission.READ_MEDIA_AUDIO)
-        } else {
-            perms.add(android.Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
-        val missing = perms.filter {
-            androidx.core.content.ContextCompat.checkSelfPermission(
-                this,
-                it
-            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
-        if (missing.isNotEmpty()) {
-            try {
-                permissionsLauncher.launch(missing.toTypedArray())
-            } catch (_: Throwable) {
+        try {
+            val perms = mutableListOf<String>()
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                perms.add(android.Manifest.permission.POST_NOTIFICATIONS)
+                perms.add(android.Manifest.permission.READ_MEDIA_VIDEO)
+                perms.add(android.Manifest.permission.READ_MEDIA_AUDIO)
+            } else {
+                perms.add(android.Manifest.permission.READ_EXTERNAL_STORAGE)
             }
-        } else {
-            viewModel.loadMedia()
+            val missing = perms.filter {
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    this,
+                    it
+                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+            if (missing.isNotEmpty()) {
+                try {
+                    permissionsLauncher.launch(missing.toTypedArray())
+                } catch (_: Throwable) {
+                }
+            } else {
+                viewModel.loadMedia()
+            }
+        } catch (_: Throwable) {
         }
     }
 }

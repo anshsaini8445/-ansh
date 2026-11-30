@@ -144,6 +144,7 @@ import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.egl.EGLContext
 import javax.microedition.khronos.egl.EGLDisplay
+import javax.microedition.khronos.egl.EGLSurface
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
 import kotlin.math.abs
@@ -358,11 +359,125 @@ internal object MascotEglCompatibility {
             manufacturer.contains("genymotion") ||
             (brand.startsWith("generic") && device.startsWith("generic"))
     }
+
+    @Volatile
+    var hardwareGlRuntimeFailed: Boolean = false
+
+    @Volatile
+    private var cachedHardwareGlProbed: Boolean? = null
+
+    /**
+     * Pre-flight EGL10 check to verify the device GPU actually supports an exact 8-8-8-8
+     * translucent OpenGL ES 2.0 window surface (prevents GLThread crashes on Mali/Exynos/OEM drivers).
+     */
+    fun shouldUseHardwareGl(): Boolean {
+        if (hardwareGlRuntimeFailed || isEmulatorOrSoftwareEgl()) return false
+        cachedHardwareGlProbed?.let { return it }
+        val ok = probeTranslucentEs2Support()
+        cachedHardwareGlProbed = ok
+        return ok
+    }
+
+    private fun probeTranslucentEs2Support(): Boolean {
+        var egl: EGL10? = null
+        var display: EGLDisplay? = null
+        var context: EGLContext? = null
+        var initialized = false
+        return try {
+            egl = EGLContext.getEGL() as? EGL10 ?: return false
+            display = egl.eglGetDisplay(EGL10.EGL_DEFAULT_DISPLAY)
+            if (display == null || display == EGL10.EGL_NO_DISPLAY) return false
+            val version = IntArray(2)
+            if (!egl.eglInitialize(display, version)) return false
+            initialized = true
+            val config = pickExactRgba8888Es2Config(egl, display) ?: return false
+            val ctxAttribs = intArrayOf(0x3098, 2, EGL10.EGL_NONE)
+            context = egl.eglCreateContext(display, config, EGL10.EGL_NO_CONTEXT, ctxAttribs)
+            context != null && context != EGL10.EGL_NO_CONTEXT
+        } catch (t: Throwable) {
+            Log.w(TAG_MASCOT_GL, "Pre-flight EGL ES2 probe failed, using software chroma view: ${t.message}")
+            false
+        } finally {
+            try {
+                if (egl != null && display != null && context != null && context != EGL10.EGL_NO_CONTEXT) {
+                    egl.eglDestroyContext(display, context)
+                }
+            } catch (_: Throwable) {
+            }
+            try {
+                if (initialized && egl != null && display != null && display != EGL10.EGL_NO_DISPLAY) {
+                    egl.eglTerminate(display)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /**
+     * Selects an EXACT 8-8-8-8 RGBA OpenGL ES 2.0 EGLConfig.
+     * Critical for Samsung Exynos/Mali (Android 11+) where eglChooseConfig treats 8 as >=8 and
+     * returns 10-bit RGB10_A2 or FP16 configs first, which fail eglCreateWindowSurface with EGL_BAD_MATCH.
+     */
+    internal fun pickExactRgba8888Es2Config(egl: EGL10, display: EGLDisplay): EGLConfig? {
+        val spec = intArrayOf(
+            EGL10.EGL_RED_SIZE, 8,
+            EGL10.EGL_GREEN_SIZE, 8,
+            EGL10.EGL_BLUE_SIZE, 8,
+            EGL10.EGL_ALPHA_SIZE, 8,
+            EGL10.EGL_RENDERABLE_TYPE, 4, // EGL_OPENGL_ES2_BIT
+            EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
+            EGL10.EGL_NONE
+        )
+        val numConfig = IntArray(1)
+        if (!egl.eglChooseConfig(display, spec, null, 0, numConfig) || numConfig[0] <= 0) {
+            return null
+        }
+        val count = numConfig[0].coerceAtMost(64)
+        val configs = arrayOfNulls<EGLConfig>(count)
+        if (!egl.eglChooseConfig(display, spec, configs, count, numConfig)) {
+            return null
+        }
+        val value = IntArray(1)
+        fun attr(cfg: EGLConfig, attribute: Int): Int {
+            return if (egl.eglGetConfigAttrib(display, cfg, attribute, value)) value[0] else -1
+        }
+
+        var bestExactNoDepth: EGLConfig? = null
+        var bestExactAnyDepth: EGLConfig? = null
+        var fallbackAlpha: EGLConfig? = null
+
+        for (cfg in configs) {
+            if (cfg == null) continue
+            val r = attr(cfg, EGL10.EGL_RED_SIZE)
+            val g = attr(cfg, EGL10.EGL_GREEN_SIZE)
+            val b = attr(cfg, EGL10.EGL_BLUE_SIZE)
+            val a = attr(cfg, EGL10.EGL_ALPHA_SIZE)
+            val d = attr(cfg, EGL10.EGL_DEPTH_SIZE)
+            val s = attr(cfg, EGL10.EGL_STENCIL_SIZE)
+            val caveat = attr(cfg, EGL10.EGL_CONFIG_CAVEAT)
+            val isFast = caveat != EGL10.EGL_SLOW_CONFIG
+            if (r == 8 && g == 8 && b == 8 && a == 8) {
+                if (isFast && d == 0 && s == 0) {
+                    return cfg
+                }
+                if (bestExactNoDepth == null && d == 0 && s == 0) {
+                    bestExactNoDepth = cfg
+                }
+                if (bestExactAnyDepth == null && isFast) {
+                    bestExactAnyDepth = cfg
+                }
+            }
+            if (fallbackAlpha == null && a >= 8 && r <= 8 && g <= 8 && b <= 8) {
+                fallbackAlpha = cfg
+            }
+        }
+        return bestExactNoDepth ?: bestExactAnyDepth ?: fallbackAlpha
+    }
 }
 
 /**
  * Unified contract implemented by both hardware OpenGL ES 2.0 [ChromaKeyVideoView] (physical devices)
- * and zero-EGL [SoftwareChromaKeyVideoView] (Android Emulator compatibility path).
+ * and zero-EGL [SoftwareChromaKeyVideoView] (Android Emulator & fallback compatibility path).
  */
 interface MascotChromaVideoSurface {
     fun setVideoAssetPath(assetPath: String)
@@ -383,14 +498,31 @@ interface MascotChromaVideoSurface {
 
 internal fun createCompatibleMascotVideoView(
     context: Context,
-    useZOrderOnTop: Boolean
+    useZOrderOnTop: Boolean,
+    onHardwareGlFailure: () -> Unit = {}
 ): Pair<View, MascotChromaVideoSurface> {
-    return if (MascotEglCompatibility.isEmulatorOrSoftwareEgl()) {
+    if (!MascotEglCompatibility.shouldUseHardwareGl()) {
+        val swView = SoftwareChromaKeyVideoView(context)
+        return swView to swView
+    }
+    return try {
+        val glView = ChromaKeyVideoView(
+            context = context,
+            useZOrderOnTop = useZOrderOnTop,
+            onGlFatalError = onHardwareGlFailure
+        )
+        if (glView.isGlReady()) {
+            glView to glView
+        } else {
+            MascotEglCompatibility.hardwareGlRuntimeFailed = true
+            val swView = SoftwareChromaKeyVideoView(context)
+            swView to swView
+        }
+    } catch (t: Throwable) {
+        Log.w(TAG_MASCOT_GL, "ChromaKeyVideoView creation failed, using software fallback: ${t.message}")
+        MascotEglCompatibility.hardwareGlRuntimeFailed = true
         val swView = SoftwareChromaKeyVideoView(context)
         swView to swView
-    } else {
-        val glView = ChromaKeyVideoView(context, useZOrderOnTop = useZOrderOnTop)
-        glView to glView
     }
 }
 
@@ -402,12 +534,31 @@ internal fun createCompatibleMascotVideoView(
 class ChromaKeyVideoView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
-    private val useZOrderOnTop: Boolean = true
+    private val useZOrderOnTop: Boolean = true,
+    private val onGlFatalError: () -> Unit = {}
 ) : GLSurfaceView(context, attrs), MascotChromaVideoSurface {
 
     private val renderer: ChromaKeyRenderer
     private val mainHandler = Handler(Looper.getMainLooper())
     private var glInitialized = false
+    @Volatile
+    private var reportedFatalError = false
+
+    fun isGlReady(): Boolean = glInitialized && !reportedFatalError
+
+    private fun triggerFatalGlFallback(reason: String) {
+        if (reportedFatalError) return
+        reportedFatalError = true
+        glInitialized = false
+        MascotEglCompatibility.hardwareGlRuntimeFailed = true
+        Log.w(TAG_MASCOT_GL, "Hardware GL fallback triggered ($reason); switching to software mascot")
+        mainHandler.post {
+            try {
+                onGlFatalError()
+            } catch (_: Throwable) {
+            }
+        }
+    }
 
     init {
         renderer = ChromaKeyRenderer(
@@ -418,8 +569,9 @@ class ChromaKeyVideoView @JvmOverloads constructor(
         try {
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
             setEGLContextClientVersion(2)
-            setEGLContextFactory(SafeEs2ContextFactory())
-            setEGLConfigChooser(SafeTranslucentEglConfigChooser())
+            setEGLConfigChooser(SafeTranslucentEglConfigChooser { triggerFatalGlFallback(it) })
+            setEGLContextFactory(SafeEs2ContextFactory { triggerFatalGlFallback(it) })
+            setEGLWindowSurfaceFactory(SafeWindowSurfaceFactory { triggerFatalGlFallback(it) })
             holder.setFormat(PixelFormat.TRANSLUCENT)
             if (useZOrderOnTop) {
                 setZOrderOnTop(true)
@@ -433,17 +585,29 @@ class ChromaKeyVideoView @JvmOverloads constructor(
         } catch (t: Throwable) {
             Log.w(TAG_MASCOT_GL, "GLSurfaceView init fallback (headless/unsupported EGL): ${t.message}")
             glInitialized = false
+            triggerFatalGlFallback("init: ${t.message}")
         }
     }
 
-    private class SafeEs2ContextFactory : EGLContextFactory {
+    private class SafeEs2ContextFactory(
+        private val onFailure: (String) -> Unit
+    ) : EGLContextFactory {
         override fun createContext(
             egl: EGL10,
             display: EGLDisplay,
             eglConfig: EGLConfig
         ): EGLContext {
             val attribs = intArrayOf(EGL_CONTEXT_CLIENT_VERSION, 2, EGL10.EGL_NONE)
-            return egl.eglCreateContext(display, eglConfig, EGL10.EGL_NO_CONTEXT, attribs)
+            val ctx = try {
+                egl.eglCreateContext(display, eglConfig, EGL10.EGL_NO_CONTEXT, attribs)
+            } catch (t: Throwable) {
+                onFailure("eglCreateContext threw ${t.message}")
+                EGL10.EGL_NO_CONTEXT
+            }
+            if (ctx == null || ctx == EGL10.EGL_NO_CONTEXT) {
+                onFailure("eglCreateContext returned EGL_NO_CONTEXT (err=${egl.eglGetError()})")
+            }
+            return ctx ?: EGL10.EGL_NO_CONTEXT
         }
 
         override fun destroyContext(
@@ -452,7 +616,9 @@ class ChromaKeyVideoView @JvmOverloads constructor(
             context: EGLContext
         ) {
             try {
-                egl.eglDestroyContext(display, context)
+                if (context != EGL10.EGL_NO_CONTEXT) {
+                    egl.eglDestroyContext(display, context)
+                }
             } catch (_: Throwable) {
             }
         }
@@ -462,39 +628,58 @@ class ChromaKeyVideoView @JvmOverloads constructor(
         }
     }
 
-    private class SafeTranslucentEglConfigChooser : EGLConfigChooser {
+    private class SafeWindowSurfaceFactory(
+        private val onFailure: (String) -> Unit
+    ) : EGLWindowSurfaceFactory {
+        override fun createWindowSurface(
+            egl: EGL10,
+            display: EGLDisplay,
+            config: EGLConfig,
+            nativeWindow: Any
+        ): EGLSurface? {
+            return try {
+                val surface = egl.eglCreateWindowSurface(display, config, nativeWindow, null)
+                if (surface == null || surface == EGL10.EGL_NO_SURFACE) {
+                    onFailure("eglCreateWindowSurface failed (err=${egl.eglGetError()})")
+                    null
+                } else {
+                    surface
+                }
+            } catch (t: Throwable) {
+                onFailure("eglCreateWindowSurface threw ${t.message}")
+                null
+            }
+        }
+
+        override fun destroySurface(
+            egl: EGL10,
+            display: EGLDisplay,
+            surface: EGLSurface
+        ) {
+            try {
+                if (surface != EGL10.EGL_NO_SURFACE) {
+                    egl.eglDestroySurface(display, surface)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private class SafeTranslucentEglConfigChooser(
+        private val onFailure: (String) -> Unit
+    ) : EGLConfigChooser {
         override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
-            val preferred = intArrayOf(
-                EGL10.EGL_RED_SIZE, 8,
-                EGL10.EGL_GREEN_SIZE, 8,
-                EGL10.EGL_BLUE_SIZE, 8,
-                EGL10.EGL_ALPHA_SIZE, 8,
-                EGL10.EGL_DEPTH_SIZE, 0,
-                EGL10.EGL_STENCIL_SIZE, 0,
+            MascotEglCompatibility.pickExactRgba8888Es2Config(egl, display)?.let { return it }
+
+            val minimal = intArrayOf(
                 EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
                 EGL10.EGL_SURFACE_TYPE, EGL10.EGL_WINDOW_BIT,
                 EGL10.EGL_NONE
             )
-            chooseFirstMatching(egl, display, preferred)?.let { return it }
+            chooseFirstMatching(egl, display, minimal)?.let { return it }
 
-            val fallbackWithDepth = intArrayOf(
-                EGL10.EGL_RED_SIZE, 8,
-                EGL10.EGL_GREEN_SIZE, 8,
-                EGL10.EGL_BLUE_SIZE, 8,
-                EGL10.EGL_ALPHA_SIZE, 8,
-                EGL10.EGL_DEPTH_SIZE, 16,
-                EGL10.EGL_STENCIL_SIZE, 0,
-                EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-                EGL10.EGL_NONE
-            )
-            chooseFirstMatching(egl, display, fallbackWithDepth)?.let { return it }
-
-            val minimal = intArrayOf(
-                EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-                EGL10.EGL_NONE
-            )
-            return chooseFirstMatching(egl, display, minimal)
-                ?: throw IllegalStateException("No compatible OpenGL ES 2.0 EGLConfig found")
+            onFailure("No compatible OpenGL ES 2.0 EGLConfig")
+            throw IllegalStateException("No compatible OpenGL ES 2.0 EGLConfig found")
         }
 
         private fun chooseFirstMatching(
@@ -506,7 +691,7 @@ class ChromaKeyVideoView @JvmOverloads constructor(
             if (!egl.eglChooseConfig(display, spec, null, 0, numConfig) || numConfig[0] <= 0) {
                 return null
             }
-            val configs = arrayOfNulls<EGLConfig>(numConfig[0])
+            val configs = arrayOfNulls<EGLConfig>(numConfig[0].coerceAtMost(32))
             if (!egl.eglChooseConfig(display, spec, configs, configs.size, numConfig)) {
                 return null
             }
@@ -622,6 +807,7 @@ class ChromaKeyVideoView @JvmOverloads constructor(
         private var standingGreenFrameMs: Long = 0L
         private var hasRenderedFirstFrame: Boolean = false
         private var frameAvailable: Boolean = false
+        private var prepareGeneration: Int = 0
 
         private var programId: Int = 0
         private var oesTextureId: Int = 0
@@ -911,9 +1097,12 @@ class ChromaKeyVideoView @JvmOverloads constructor(
         private fun prepareMediaPlayerAsync() {
             val surface: Surface
             val assetToLoad: String
+            val myGen: Int
             synchronized(stateLock) {
                 surface = decoderSurface ?: return
                 assetToLoad = activeAssetPath
+                prepareGeneration++
+                myGen = prepareGeneration
                 releaseMediaPlayerLocked()
             }
 
@@ -922,17 +1111,41 @@ class ChromaKeyVideoView @JvmOverloads constructor(
                 return
             }
 
-            // Detect first clean green-screen timestamp so paused/standing pose never lands on a white intro frame
-            val greenStartMs = MascotAssetScanner.findFirstGreenScreenTimeMs(appContext, assetToLoad)
-            synchronized(stateLock) {
-                standingGreenFrameMs = greenStartMs
+            // Run MediaMetadataRetriever intro probing + MediaPlayer setup off GLThread so Samsung/Exynos EGL never stalls
+            Thread({
+                val greenStartMs = try {
+                    MascotAssetScanner.findFirstGreenScreenTimeMs(appContext, assetToLoad)
+                } catch (_: Throwable) {
+                    0L
+                }
+                synchronized(stateLock) {
+                    if (myGen != prepareGeneration || decoderSurface !== surface) return@Thread
+                    standingGreenFrameMs = greenStartMs
+                }
+                startMediaPlayerOnSurface(surface, assetToLoad, greenStartMs, myGen)
+            }, "mascot-mp-prep").apply {
+                isDaemon = true
+                start()
             }
+        }
 
+        private fun startMediaPlayerOnSurface(
+            surface: Surface,
+            assetToLoad: String,
+            greenStartMs: Long,
+            myGen: Int
+        ) {
             var afd: AssetFileDescriptor? = null
             try {
                 afd = appContext.assets.openFd(assetToLoad)
                 val mp = MediaPlayer()
                 mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                synchronized(stateLock) {
+                    if (myGen != prepareGeneration || decoderSurface !== surface) {
+                        try { mp.release() } catch (_: Throwable) {}
+                        return
+                    }
+                }
                 mp.setSurface(surface)
                 // If video has a white-background intro before greenStartMs, loop manually to greenStartMs
                 mp.isLooping = (greenStartMs <= 0L)
@@ -1136,12 +1349,14 @@ class ChromaKeyVideoView @JvmOverloads constructor(
 
         fun releaseMediaPlayer() {
             synchronized(stateLock) {
+                prepareGeneration++
                 releaseMediaPlayerLocked()
             }
         }
 
         fun releaseGlResources() {
             synchronized(stateLock) {
+                prepareGeneration++
                 releaseMediaPlayerLocked()
                 releaseSurfaceLocked()
                 if (oesTextureId != 0) {
@@ -3961,16 +4176,48 @@ fun ChromaKeyMascotVideoBox(
 
     AndroidView(
         factory = { ctx ->
-            val (view, surface) = createCompatibleMascotVideoView(ctx, useZOrderOnTop = useZOrderOnTop)
-            view.layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            surface.setVideoAssetPath(assetPath)
-            surface.setDancingState(shouldPlay = shouldPlayVideo, playbackSpeed = playbackSpeed)
-            videoSurfaceRef = surface
-            onVideoViewReady(surface)
-            view
+            val host = FrameLayout(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            fun mountSoftwareFallback() {
+                try {
+                    host.removeAllViews()
+                    val swView = SoftwareChromaKeyVideoView(ctx)
+                    swView.layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                    swView.setVideoAssetPath(assetPath)
+                    swView.setDancingState(shouldPlay = shouldPlayVideo, playbackSpeed = playbackSpeed)
+                    host.addView(swView)
+                    videoSurfaceRef = swView
+                    onVideoViewReady(swView)
+                } catch (_: Throwable) {
+                    videoSurfaceRef = null
+                }
+            }
+            try {
+                val (view, surface) = createCompatibleMascotVideoView(
+                    context = ctx,
+                    useZOrderOnTop = useZOrderOnTop,
+                    onHardwareGlFailure = { mountSoftwareFallback() }
+                )
+                view.layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+                surface.setVideoAssetPath(assetPath)
+                surface.setDancingState(shouldPlay = shouldPlayVideo, playbackSpeed = playbackSpeed)
+                host.addView(view)
+                videoSurfaceRef = surface
+                onVideoViewReady(surface)
+            } catch (_: Throwable) {
+                mountSoftwareFallback()
+            }
+            host
         },
         update = {
             videoSurfaceRef?.setVideoAssetPath(assetPath)
@@ -4276,9 +4523,13 @@ fun RealisticCompanionOverlay(
                     val rawX = event.values[0]
                     val rawY = event.values[1]
                     val rotation = try {
-                        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-                        @Suppress("DEPRECATION")
-                        wm?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            context.display?.rotation ?: Surface.ROTATION_0
+                        } else {
+                            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                            @Suppress("DEPRECATION")
+                            wm?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+                        }
                     } catch (_: Throwable) {
                         Surface.ROTATION_0
                     }
@@ -4802,21 +5053,46 @@ fun RealisticCompanionOverlay(
                         }
 
                         if (MascotAssetScanner.isAssetValidMp4(ctx, activeAssetPath)) {
-                            val (videoView, videoSurface) = createCompatibleMascotVideoView(
-                                ctx,
-                                useZOrderOnTop = true
-                            )
-                            videoView.layoutParams = FrameLayout.LayoutParams(
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                FrameLayout.LayoutParams.MATCH_PARENT
-                            )
-                            videoSurface.setVideoAssetPath(activeAssetPath)
-                            videoSurface.setDancingState(
-                                shouldPlay = shouldPlayMascotVideo,
-                                playbackSpeed = targetVideoSpeed
-                            )
-                            container.addView(videoView)
-                            chromaVideoViewRef = videoSurface
+                            fun mountSoftwareFallback() {
+                                try {
+                                    container.removeAllViews()
+                                    val swView = SoftwareChromaKeyVideoView(ctx)
+                                    swView.layoutParams = FrameLayout.LayoutParams(
+                                        FrameLayout.LayoutParams.MATCH_PARENT,
+                                        FrameLayout.LayoutParams.MATCH_PARENT
+                                    )
+                                    swView.setVideoAssetPath(activeAssetPath)
+                                    swView.setDancingState(
+                                        shouldPlay = shouldPlayMascotVideo,
+                                        playbackSpeed = targetVideoSpeed
+                                    )
+                                    container.addView(swView)
+                                    chromaVideoViewRef = swView
+                                } catch (_: Throwable) {
+                                    chromaVideoViewRef = null
+                                }
+                            }
+
+                            try {
+                                val (videoView, videoSurface) = createCompatibleMascotVideoView(
+                                    context = ctx,
+                                    useZOrderOnTop = true,
+                                    onHardwareGlFailure = { mountSoftwareFallback() }
+                                )
+                                videoView.layoutParams = FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT
+                                )
+                                videoSurface.setVideoAssetPath(activeAssetPath)
+                                videoSurface.setDancingState(
+                                    shouldPlay = shouldPlayMascotVideo,
+                                    playbackSpeed = targetVideoSpeed
+                                )
+                                container.addView(videoView)
+                                chromaVideoViewRef = videoSurface
+                            } catch (_: Throwable) {
+                                mountSoftwareFallback()
+                            }
                         } else {
                             chromaVideoViewRef = null
                         }

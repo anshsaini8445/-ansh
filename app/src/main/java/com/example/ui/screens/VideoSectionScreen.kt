@@ -3528,18 +3528,23 @@ fun GuaranteedVideoThumbnail(
 ) {
     val context = LocalContext.current
     var localBitmap by remember(video.path) {
-        mutableStateOf<Bitmap?>(DeepMediaScanner.getCachedBitmap(video.path))
+        mutableStateOf<Bitmap?>(DeepMediaScanner.getCachedBitmap(video.path)?.takeIf { !it.isRecycled })
     }
 
     LaunchedEffect(video.path) {
-        if (localBitmap == null && !video.path.startsWith("http")) {
+        if ((localBitmap == null || localBitmap?.isRecycled == true) && !video.path.startsWith("http")) {
             kotlinx.coroutines.delay(35L) // Fast-scroll settle debounce for 120fps scrolling
             localBitmap = DeepMediaScanner.loadOrExtractBitmap(video.path, isVideo = true, context = context)
+                ?.takeIf { !it.isRecycled }
         }
     }
 
     val rememberedImageBitmap = remember(localBitmap) {
-        localBitmap?.asImageBitmap()
+        try {
+            localBitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     Box(

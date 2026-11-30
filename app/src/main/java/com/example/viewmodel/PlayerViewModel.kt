@@ -103,12 +103,22 @@ class PlayerViewModel(application: Application) :
 
     private var lastNotificationSec: Long = -1L
     private val prefs = application.getSharedPreferences("HYBRID_PLAYER_PREFS", Context.MODE_PRIVATE)
-    private val audioManager = application.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val audioManager = application.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val sensorManager = application.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-    private val accelerometer: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    private val accelerometer: Sensor? = try {
+        sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    } catch (_: Throwable) {
+        null
+    }
 
     // --- Universal Demographic & Global Experience Mode (Kids, Seniors, Youth, Bharat, Global) ---
-    private val _demographicMode = MutableStateFlow(DemographicMode.loadSavedMode(application))
+    private val _demographicMode = MutableStateFlow(
+        try {
+            DemographicMode.loadSavedMode(application)
+        } catch (_: Throwable) {
+            DemographicMode.entries.first()
+        }
+    )
     val demographicMode: StateFlow<DemographicMode> = _demographicMode.asStateFlow()
 
     fun selectDemographicMode(mode: DemographicMode) {
@@ -162,7 +172,11 @@ class PlayerViewModel(application: Application) :
     val mascotShakeSpinNonce: StateFlow<Long> = _mascotShakeSpinNonce.asStateFlow()
 
     private val _hasDownloadsSafAccess = MutableStateFlow(
-        DeepMediaScanner.hasSafFolderPermission(application, DeepMediaScanner.SafFolderTarget.DOWNLOADS_PENDING)
+        try {
+            DeepMediaScanner.hasSafFolderPermission(application, DeepMediaScanner.SafFolderTarget.DOWNLOADS_PENDING)
+        } catch (_: Throwable) {
+            false
+        }
     )
     val hasDownloadsSafAccess: StateFlow<Boolean> = _hasDownloadsSafAccess.asStateFlow()
 
@@ -204,22 +218,26 @@ class PlayerViewModel(application: Application) :
 
     // --- Playlists ---
     val playlists: StateFlow<List<PlaylistEntity>> = repository.getPlaylists()
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // --- Favorites ---
     val favoriteItems: StateFlow<List<MediaItem>> = _allMediaItems.flatMapLatest { allList ->
-        repository.getFavoritesFlow(allList)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        repository.getFavoritesFlow(allList).catch { emit(emptyList()) }
+    }.catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // --- History ---
     val historyItems: StateFlow<List<Pair<MediaItem, Long>>> = _allMediaItems.flatMapLatest { allList ->
-        repository.getHistoryFlow(allList)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        repository.getHistoryFlow(allList).catch { emit(emptyList()) }
+    }.catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // --- Private Vault Items ---
     val privateItems: StateFlow<List<MediaItem>> = _allMediaItems.flatMapLatest { allList ->
-        repository.getPrivateMediaFlow(allList)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        repository.getPrivateMediaFlow(allList).catch { emit(emptyList()) }
+    }.catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // --- Audio Player Engine & Zero-Blink Background Audio (MediaPlayer + Media3 ExoPlayer for 4K/WEBM/MKV) ---
     private var mediaPlayer: MediaPlayer? = null
@@ -250,7 +268,8 @@ class PlayerViewModel(application: Application) :
     // --- System Audio Focus Management (Pauses on Calls / WhatsApp Voice Notes, Ducks on Prompts) ---
     @Volatile
     private var resumeOnAudioFocusGain: Boolean = false
-    private var audioFocusRequest: AudioFocusRequest? = null
+    // Stored as Any? to avoid API 26 AudioFocusRequest class verification issues on Android 7.0/7.1 (API 24-25)
+    private var audioFocusRequest: Any? = null
     @Volatile
     private var isNoisyReceiverRegistered: Boolean = false
 
@@ -292,42 +311,45 @@ class PlayerViewModel(application: Application) :
     }
 
     private fun requestSystemAudioFocus(): Boolean {
+        val am = audioManager ?: return true
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build()
-                    )
-                    .setAcceptsDelayedFocusGain(false)
-                    .setWillPauseWhenDucked(false)
-                    .setOnAudioFocusChangeListener(audioFocusChangeListener, Handler(Looper.getMainLooper()))
-                    .build().also { audioFocusRequest = it }
-                audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                val req = (audioFocusRequest as? AudioFocusRequest)
+                    ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build()
+                        )
+                        .setAcceptsDelayedFocusGain(false)
+                        .setWillPauseWhenDucked(false)
+                        .setOnAudioFocusChangeListener(audioFocusChangeListener, Handler(Looper.getMainLooper()))
+                        .build().also { audioFocusRequest = it }
+                am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
             } else {
                 @Suppress("DEPRECATION")
-                audioManager.requestAudioFocus(
+                am.requestAudioFocus(
                     audioFocusChangeListener,
                     AudioManager.STREAM_MUSIC,
                     AudioManager.AUDIOFOCUS_GAIN
                 ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             true
         }
     }
 
     private fun abandonSystemAudioFocus() {
+        val am = audioManager ?: return
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                (audioFocusRequest as? AudioFocusRequest)?.let { am.abandonAudioFocusRequest(it) }
             } else {
                 @Suppress("DEPRECATION")
-                audioManager.abandonAudioFocus(audioFocusChangeListener)
+                am.abandonAudioFocus(audioFocusChangeListener)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -969,7 +991,7 @@ class PlayerViewModel(application: Application) :
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
             isNoisyReceiverRegistered = true
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -986,7 +1008,7 @@ class PlayerViewModel(application: Application) :
                 true,
                 mediaStoreObserver
             )
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -1004,11 +1026,12 @@ class PlayerViewModel(application: Application) :
     }
 
     private fun readCurrentSystemVolumePercent(): Int {
+        val am = audioManager ?: return 75
         return try {
-            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-            val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(0)
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(0)
             ((cur.toFloat() / max.toFloat()) * 100f).toInt().coerceIn(0, 100)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             75
         }
     }
@@ -1025,10 +1048,13 @@ class PlayerViewModel(application: Application) :
         val clamped = newPercent.coerceIn(0, 200)
         _audioVolumePercent.value = clamped
         try {
-            val maxSys = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-            val targetSys = ((clamped.coerceAtMost(100) / 100f) * maxSys).toInt()
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetSys, 0)
-        } catch (_: Exception) {
+            val am = audioManager
+            if (am != null) {
+                val maxSys = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val targetSys = ((clamped.coerceAtMost(100) / 100f) * maxSys).toInt()
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, targetSys, 0)
+            }
+        } catch (_: Throwable) {
         }
         if (clamped > 100) {
             _is200BoostEnabled.value = true
@@ -1342,8 +1368,12 @@ class PlayerViewModel(application: Application) :
 
     private fun checkVaultPinStatus() {
         viewModelScope.launch {
-            val pinHash = repository.getVaultPinHash()
-            _vaultPinSet.value = pinHash != null
+            try {
+                val pinHash = repository.getVaultPinHash()
+                _vaultPinSet.value = pinHash != null
+            } catch (_: Throwable) {
+                _vaultPinSet.value = false
+            }
         }
     }
 

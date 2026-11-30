@@ -65,21 +65,22 @@ class MediaRepository(
             )
 
             cursor?.use { c ->
-                val idCol = c.getColumnIndexOrThrow(if (isVideo) MediaStore.Video.Media._ID else MediaStore.Audio.Media._ID)
-                val titleCol = c.getColumnIndexOrThrow(if (isVideo) MediaStore.Video.Media.TITLE else MediaStore.Audio.Media.TITLE)
-                val artistCol = c.getColumnIndexOrThrow(if (isVideo) MediaStore.Video.Media.ARTIST else MediaStore.Audio.Media.ARTIST)
-                val durationCol = c.getColumnIndexOrThrow(if (isVideo) MediaStore.Video.Media.DURATION else MediaStore.Audio.Media.DURATION)
-                val sizeCol = c.getColumnIndexOrThrow(if (isVideo) MediaStore.Video.Media.SIZE else MediaStore.Audio.Media.SIZE)
-                val dataCol = c.getColumnIndexOrThrow(if (isVideo) MediaStore.Video.Media.DATA else MediaStore.Audio.Media.DATA)
+                val idCol = c.getColumnIndex(if (isVideo) MediaStore.Video.Media._ID else MediaStore.Audio.Media._ID)
+                val titleCol = c.getColumnIndex(if (isVideo) MediaStore.Video.Media.TITLE else MediaStore.Audio.Media.TITLE)
+                val artistCol = c.getColumnIndex(if (isVideo) MediaStore.Video.Media.ARTIST else MediaStore.Audio.Media.ARTIST)
+                val durationCol = c.getColumnIndex(if (isVideo) MediaStore.Video.Media.DURATION else MediaStore.Audio.Media.DURATION)
+                val sizeCol = c.getColumnIndex(if (isVideo) MediaStore.Video.Media.SIZE else MediaStore.Audio.Media.SIZE)
+                val dataCol = c.getColumnIndex(if (isVideo) MediaStore.Video.Media.DATA else MediaStore.Audio.Media.DATA)
 
                 while (c.moveToNext()) {
+                    if (idCol < 0) continue
                     val numericId = c.getLong(idCol)
                     val id = numericId.toString()
-                    val title = c.getString(titleCol) ?: "Local Media"
-                    val artist = c.getString(artistCol) ?: "Local Media"
-                    val duration = c.getLong(durationCol)
-                    val size = c.getLong(sizeCol)
-                    val rawPath = c.getString(dataCol) ?: ""
+                    val title = (if (titleCol >= 0) c.getString(titleCol) else null) ?: "Local Media"
+                    val artist = (if (artistCol >= 0) c.getString(artistCol) else null) ?: "Local Media"
+                    val duration = if (durationCol >= 0) c.getLong(durationCol).coerceAtLeast(0L) else 0L
+                    val size = if (sizeCol >= 0) c.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                    val rawPath = (if (dataCol >= 0) c.getString(dataCol) else null) ?: ""
                     val file = if (rawPath.isNotBlank()) File(rawPath) else null
                     val playablePath = if (file != null && file.exists() && file.canRead()) {
                         file.absolutePath
@@ -102,8 +103,7 @@ class MediaRepository(
                     )
                 }
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+        } catch (_: Throwable) {
         }
         return@withContext list
     }
@@ -135,7 +135,11 @@ class MediaRepository(
     }
 
     suspend fun isFavorite(mediaId: String): Boolean {
-        return mediaDao.isFavorite(mediaId)
+        return try {
+            mediaDao.isFavorite(mediaId)
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     // --- History & Resume Playback ---
@@ -151,11 +155,18 @@ class MediaRepository(
     }
 
     suspend fun saveProgress(mediaId: String, positionMs: Long) {
-        mediaDao.saveProgress(com.example.data.model.HistoryEntity(mediaId, positionMs))
+        try {
+            mediaDao.saveProgress(com.example.data.model.HistoryEntity(mediaId, positionMs))
+        } catch (_: Throwable) {
+        }
     }
 
     suspend fun getProgress(mediaId: String): Long {
-        return mediaDao.getProgress(mediaId) ?: 0L
+        return try {
+            mediaDao.getProgress(mediaId) ?: 0L
+        } catch (_: Throwable) {
+            0L
+        }
     }
 
     suspend fun deleteHistoryItem(mediaId: String) {
@@ -229,17 +240,28 @@ class MediaRepository(
     }
 
     suspend fun isPrivateItem(mediaId: String): Boolean {
-        val mediaFilePrivate = mediaFileDao.getMediaFileById(mediaId)?.isPrivate ?: false
-        return mediaFilePrivate || userMediaDao.isItemInPrivateVault(mediaId) || mediaDao.isPrivateItem(mediaId)
+        return try {
+            val mediaFilePrivate = mediaFileDao.getMediaFileById(mediaId)?.isPrivate ?: false
+            mediaFilePrivate || userMediaDao.isItemInPrivateVault(mediaId) || mediaDao.isPrivateItem(mediaId)
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     // Secure PIN setup and verify
     suspend fun getVaultPinHash(): String? {
-        return mediaDao.getVaultPinHash()
+        return try {
+            mediaDao.getVaultPinHash()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     suspend fun setVaultPin(pinHash: String) {
-        mediaDao.setVaultPin(com.example.data.model.VaultPinEntity(pinHash = pinHash))
+        try {
+            mediaDao.setVaultPin(com.example.data.model.VaultPinEntity(pinHash = pinHash))
+        } catch (_: Throwable) {
+        }
     }
 
     // --- Custom Playlists ---

@@ -151,20 +151,23 @@ object MediaNotificationHelper {
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    "Hybrid Media Playback Controls",
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = "Interactive Lock-Screen & Status-Bar Playback Controls"
-                    setShowBadge(false)
-                    enableVibration(false)
-                    setSound(null, null)
-                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                    val channel = NotificationChannel(
+                        CHANNEL_ID,
+                        "Hybrid Media Playback Controls",
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {
+                        description = "Interactive Lock-Screen & Status-Bar Playback Controls"
+                        setShowBadge(false)
+                        enableVibration(false)
+                        setSound(null, null)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    }
+                    nm.createNotificationChannel(channel)
                 }
-                nm.createNotificationChannel(channel)
+            } catch (_: Throwable) {
             }
         }
     }
@@ -775,12 +778,15 @@ object MediaNotificationHelper {
         )
         lastNotification = notification
         lastIsPlaying = isPlaying
-        if (!AudioService.syncForegroundWithNotification(notification, isPlaying)) {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(NOTIFICATION_ID, notification)
-        } else if (isPlaying) {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(NOTIFICATION_ID, notification)
+        try {
+            if (!AudioService.syncForegroundWithNotification(notification, isPlaying)) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.notify(NOTIFICATION_ID, notification)
+            } else if (isPlaying) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.notify(NOTIFICATION_ID, notification)
+            }
+        } catch (_: Throwable) {
         }
     }
 
@@ -807,13 +813,16 @@ object MediaNotificationHelper {
         lastShownKey = ""
         lastNotification = null
         lastIsPlaying = false
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.cancel(NOTIFICATION_ID)
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.cancel(NOTIFICATION_ID)
+        } catch (_: Throwable) {
+        }
         try {
             mediaSession?.isActive = false
             mediaSession?.release()
             mediaSession = null
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -903,7 +912,7 @@ class AudioService : Service() {
                 } else {
                     context.applicationContext.startService(intent)
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
 
@@ -912,7 +921,7 @@ class AudioService : Service() {
                 activeInstance?.stopForegroundCompletely()
                 val intent = Intent(context.applicationContext, AudioService::class.java)
                 context.applicationContext.stopService(intent)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
 
@@ -927,7 +936,7 @@ class AudioService : Service() {
                     instance.demoteFromForegroundKeepNotification(notification)
                 }
                 return true
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 return false
             }
         }
@@ -942,14 +951,14 @@ class AudioService : Service() {
             val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
             ContextCompat.registerReceiver(this, noisyReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             noisyReceiverRegistered = true
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
     internal fun acquireWakeLockIfNeeded() {
         try {
             if (wakeLock == null) {
-                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
                 wakeLock = pm.newWakeLock(
                     PowerManager.PARTIAL_WAKE_LOCK,
                     "HybridPlayer::ZeroBlinkAudioWakeLock"
@@ -960,7 +969,7 @@ class AudioService : Service() {
             if (wakeLock?.isHeld == false) {
                 wakeLock?.acquire(6 * 60 * 60 * 1000L)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -969,7 +978,7 @@ class AudioService : Service() {
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -1004,7 +1013,7 @@ class AudioService : Service() {
             } else {
                 startForeground(MediaNotificationHelper.NOTIFICATION_ID, notification)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -1016,9 +1025,9 @@ class AudioService : Service() {
                 @Suppress("DEPRECATION")
                 stopForeground(false)
             }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(MediaNotificationHelper.NOTIFICATION_ID, notification)
-        } catch (_: Exception) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.notify(MediaNotificationHelper.NOTIFICATION_ID, notification)
+        } catch (_: Throwable) {
         }
     }
 
@@ -1031,7 +1040,7 @@ class AudioService : Service() {
                 @Suppress("DEPRECATION")
                 stopForeground(true)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 

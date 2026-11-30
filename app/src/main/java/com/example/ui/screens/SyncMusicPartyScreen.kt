@@ -46,6 +46,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +56,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.model.MediaItem
 import com.example.helpers.DiscoveredSyncParty
@@ -74,7 +77,16 @@ import com.example.ui.theme.HybridGold
 import com.example.viewmodel.PlayerViewModel
 import java.util.Locale
 import java.util.concurrent.Executors
-import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+
+private data class SequentialSyncPermStep(
+    val key: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val title: String,
+    val subtitle: String,
+    val permissions: Array<String>
+)
 
 @Composable
 fun SyncMusicPartyScreen(
@@ -118,14 +130,22 @@ fun SyncMusicPartyScreen(
     val videoList by viewModel.videoItems.collectAsState()
 
     var showJoinPanel by remember { mutableStateOf(false) }
-    var joinTab by remember { mutableIntStateOf(0) } // 0 = QR & Barcode Scan, 1 = Nearby Radar, 2 = Bluetooth
+    var joinTab by remember { mutableIntStateOf(0) } // 0 = Compact Radar + Live Square QR Scanner, 1 = Bluetooth
     var manualCodeOrIp by remember { mutableStateOf("") }
     var showSongPickerSheet by remember { mutableStateOf(false) }
     var songPickerQuery by remember { mutableStateOf("") }
-    var songPickerTab by remember { mutableIntStateOf(0) } // 0 = Audio, 1 = Video Songs
+    var songPickerTab by remember { mutableIntStateOf(0) } // 0 = Audio, 1 = Video
+    var inlineMediaTab by remember { mutableIntStateOf(0) } // 0 = Audio, 1 = Video (Direct Audio/Video Deck!)
+    var inlineMediaQuery by remember { mutableStateOf("") }
     var showHostQrExpanded by remember { mutableStateOf(true) }
     var pairedBtDevices by remember { mutableStateOf<List<BluetoothDevice>>(emptyList()) }
     var visibleReactionId by remember { mutableLongStateOf(-1L) }
+
+    // Instant "Successfully Connected!" celebration banner & auto-dismiss state
+    var showSuccessConnectBanner by remember { mutableStateOf(false) }
+    var successConnectText by remember { mutableStateOf("") }
+    var prevGuestCount by remember { mutableIntStateOf(0) }
+    var prevRole by remember { mutableStateOf(role) }
 
     LaunchedEffect(latestReaction?.id) {
         val id = latestReaction?.id ?: return@LaunchedEffect
@@ -136,35 +156,193 @@ fun SyncMusicPartyScreen(
         }
     }
 
+    // Auto-dismiss QR, Radar, and all popups + show "Successfully Connected!" on Host when a phone joins
+    LaunchedEffect(role, connectedGuests.size) {
+        if (role == SyncPartyRole.HOST && connectedGuests.size > prevGuestCount) {
+            val newestName = connectedGuests.lastOrNull()?.deviceName ?: "Phone"
+            showHostQrExpanded = false // Hide QR immediately so user lands directly on Audio & Video deck!
+            showJoinPanel = false
+            showSongPickerSheet = false
+            successConnectText = if (isHindi) {
+                "सफलतापूर्वक कनेक्ट हो गया! ($newestName • ${connectedGuests.size}/${HybridSyncMusicEngine.MAX_GUEST_DEVICES} फ़ोन)"
+            } else {
+                "Successfully Connected! ($newestName • ${connectedGuests.size}/${HybridSyncMusicEngine.MAX_GUEST_DEVICES} Phones)"
+            }
+            showSuccessConnectBanner = true
+            Toast.makeText(context, "✅ $successConnectText", Toast.LENGTH_SHORT).show()
+        } else if (role == SyncPartyRole.HOST && connectedGuests.isEmpty() && prevRole != SyncPartyRole.HOST) {
+            showHostQrExpanded = true
+        }
+        prevGuestCount = connectedGuests.size
+    }
+
+    // Auto-dismiss Join radar/scanner/popups + show "Successfully Connected!" on Guest when connected
+    LaunchedEffect(role, guestConnectedHost) {
+        if (role == SyncPartyRole.GUEST && prevRole != SyncPartyRole.GUEST) {
+            showJoinPanel = false
+            showSongPickerSheet = false
+            successConnectText = if (isHindi) {
+                "सफलतापूर्वक कनेक्ट हो गया! ($guestConnectedHost)"
+            } else {
+                "Successfully Connected! ($guestConnectedHost)"
+            }
+            showSuccessConnectBanner = true
+            Toast.makeText(context, "✅ $successConnectText", Toast.LENGTH_SHORT).show()
+        }
+        prevRole = role
+    }
+
+    LaunchedEffect(showSuccessConnectBanner, successConnectText) {
+        if (showSuccessConnectBanner) {
+            kotlinx.coroutines.delay(4500L)
+            showSuccessConnectBanner = false
+        }
+    }
+
     var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasWifiPermission by remember {
+        mutableStateOf(WifiDirectTransferEngine.hasWifiPermissions(context))
+    }
+    var hasLocationPermission by remember {
+        mutableStateOf(WifiDirectTransferEngine.hasLocationPermissions(context))
+    }
     var hasBtPermission by remember {
         mutableStateOf(WifiDirectTransferEngine.hasBluetoothPermissions(context))
+    }
+    var pendingActionAfterPerm by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var showSequentialPermWizard by remember { mutableStateOf(false) }
+    var pendingPermForJoin by remember { mutableStateOf(false) }
+    var lastAutoPromptedSyncPermKey by remember { mutableStateOf<String?>(null) }
+
+    fun refreshPartyPermissions() {
+        hasCameraPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        hasWifiPermission = WifiDirectTransferEngine.hasWifiPermissions(context)
+        hasLocationPermission = WifiDirectTransferEngine.hasLocationPermissions(context)
+        hasBtPermission = WifiDirectTransferEngine.hasBluetoothPermissions(context)
+        if (hasBtPermission) {
+            pairedBtDevices = HybridSyncMusicEngine.getPairedBluetoothDevices(context)
+        }
     }
 
     val multiPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        hasCameraPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-        hasBtPermission = WifiDirectTransferEngine.hasBluetoothPermissions(context)
-        pairedBtDevices = HybridSyncMusicEngine.getPairedBluetoothDevices(context)
+        refreshPartyPermissions()
     }
 
-    fun requestPartyPermissions() {
-        val perms = buildList {
-            add(Manifest.permission.CAMERA)
-            addAll(WifiDirectTransferEngine.getRequiredWifiPermissions())
-            addAll(WifiDirectTransferEngine.getRequiredBluetoothPermissions())
-        }.distinct().toTypedArray()
-        multiPermLauncher.launch(perms)
+    val cameraOnlyLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted
+        refreshPartyPermissions()
     }
 
-    // Start UDP + Subnet discovery whenever the Join panel is visible
+    fun getMissingSequentialSyncPermSteps(forJoin: Boolean): List<SequentialSyncPermStep> {
+        val steps = mutableListOf<SequentialSyncPermStep>()
+        val wifiPerms = WifiDirectTransferEngine.getRequiredWifiPermissions()
+        if (!hasWifiPermission && wifiPerms.isNotEmpty()) {
+            steps.add(
+                SequentialSyncPermStep(
+                    key = "SYNC_WIFI_NEARBY",
+                    icon = Icons.Default.Wifi,
+                    title = if (isHindi) "Wi-Fi और नज़दीकी डिवाइस अनुमति" else "Nearby Wi-Fi Devices Permission",
+                    subtitle = if (isHindi) "हाई-स्पीड सिंक म्यूज़िक कनेक्शन के लिए" else "For direct zero-drift multi-phone audio sync",
+                    permissions = wifiPerms
+                )
+            )
+        }
+        val locPerms = WifiDirectTransferEngine.getRequiredLocationPermissions()
+        if (!hasLocationPermission && locPerms.isNotEmpty()) {
+            steps.add(
+                SequentialSyncPermStep(
+                    key = "SYNC_LOCATION_NEARBY",
+                    icon = Icons.Default.LocationOn,
+                    title = if (isHindi) "लोकेशन (पास के फ़ोन खोजने के लिए)" else "Location (Nearby Phone Discovery)",
+                    subtitle = if (isHindi) "पास के होस्ट/गेस्ट फ़ोन पकड़ने के लिए" else "Required by Android to discover nearby party phones",
+                    permissions = locPerms
+                )
+            )
+        }
+        if (forJoin && !hasCameraPermission) {
+            steps.add(
+                SequentialSyncPermStep(
+                    key = "SYNC_CAMERA_QR",
+                    icon = Icons.Default.QrCodeScanner,
+                    title = if (isHindi) "कैमरा (लाइव QR स्कैनर)" else "Camera (Live Square QR Scanner)",
+                    subtitle = if (isHindi) "होस्ट का लाइव QR कोड स्कैन करने के लिए" else "To scan the Host's single square Live QR Code",
+                    permissions = arrayOf(Manifest.permission.CAMERA)
+                )
+            )
+        }
+        return steps
+    }
+
+    fun finishSequentialPermWizardAndProceed() {
+        showSequentialPermWizard = false
+        lastAutoPromptedSyncPermKey = null
+        val pending = pendingActionAfterPerm
+        pendingActionAfterPerm = null
+        pending?.invoke()
+    }
+
+    // Auto-hide sequential permission wizard & auto-advance the instant all required steps are granted!
+    LaunchedEffect(showSequentialPermWizard, hasWifiPermission, hasLocationPermission, hasCameraPermission, pendingPermForJoin) {
+        if (showSequentialPermWizard) {
+            val remaining = getMissingSequentialSyncPermSteps(pendingPermForJoin)
+            if (remaining.isEmpty()) {
+                finishSequentialPermWizardAndProceed()
+            }
+        }
+    }
+
+    fun runWithCorePartyPermissions(forJoin: Boolean = false, action: () -> Unit) {
+        refreshPartyPermissions()
+        val missingSteps = getMissingSequentialSyncPermSteps(forJoin)
+        if (missingSteps.isEmpty()) {
+            action()
+        } else {
+            pendingPermForJoin = forJoin
+            pendingActionAfterPerm = action
+            lastAutoPromptedSyncPermKey = null
+            showSequentialPermWizard = true
+        }
+    }
+
+    fun requestBluetoothPermissionsAndRefresh() {
+        val btPerms = WifiDirectTransferEngine.getRequiredBluetoothPermissions()
+        if (btPerms.isNotEmpty() && !WifiDirectTransferEngine.hasBluetoothPermissions(context)) {
+            pendingActionAfterPerm = {
+                pairedBtDevices = HybridSyncMusicEngine.getPairedBluetoothDevices(context)
+            }
+            multiPermLauncher.launch(btPerms)
+        } else {
+            pairedBtDevices = HybridSyncMusicEngine.getPairedBluetoothDevices(context)
+        }
+    }
+
+    val needsCorePermissions = !hasWifiPermission || !hasLocationPermission
+
+    // Re-check permissions on resume so granted permissions auto-hide immediately
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshPartyPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            HybridSyncMusicEngine.stopDiscovery()
+        }
+    }
+
+    // Start UDP + Subnet discovery whenever the Join panel is visible (NEVER on Host!)
     LaunchedEffect(showJoinPanel, role) {
         if (showJoinPanel && role == SyncPartyRole.IDLE) {
             HybridSyncMusicEngine.startDiscoveringParties(context)
@@ -174,17 +352,18 @@ fun SyncMusicPartyScreen(
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            HybridSyncMusicEngine.stopDiscovery()
-        }
-    }
-
     BackHandler {
-        if (showJoinPanel && role == SyncPartyRole.IDLE) {
-            showJoinPanel = false
-        } else {
-            onBackClick()
+        when {
+            showSequentialPermWizard -> {
+                showSequentialPermWizard = false
+                pendingActionAfterPerm = null
+            }
+            showJoinPanel && role == SyncPartyRole.IDLE -> {
+                showJoinPanel = false
+            }
+            else -> {
+                onBackClick()
+            }
         }
     }
 
@@ -215,10 +394,17 @@ fun SyncMusicPartyScreen(
             if (isSimpleMode) {
                 IconButton(
                     onClick = {
-                        if (showJoinPanel && role == SyncPartyRole.IDLE) {
-                            showJoinPanel = false
-                        } else {
-                            onBackClick()
+                        when {
+                            showSequentialPermWizard -> {
+                                showSequentialPermWizard = false
+                                pendingActionAfterPerm = null
+                            }
+                            showJoinPanel && role == SyncPartyRole.IDLE -> {
+                                showJoinPanel = false
+                            }
+                            else -> {
+                                onBackClick()
+                            }
                         }
                     },
                     modifier = Modifier.size(44.dp)
@@ -238,10 +424,17 @@ fun SyncMusicPartyScreen(
                     tintColor = HybridCyan,
                     glowColor = HybridCyan,
                     onClick = {
-                        if (showJoinPanel && role == SyncPartyRole.IDLE) {
-                            showJoinPanel = false
-                        } else {
-                            onBackClick()
+                        when {
+                            showSequentialPermWizard -> {
+                                showSequentialPermWizard = false
+                                pendingActionAfterPerm = null
+                            }
+                            showJoinPanel && role == SyncPartyRole.IDLE -> {
+                                showJoinPanel = false
+                            }
+                            else -> {
+                                onBackClick()
+                            }
                         }
                     }
                 )
@@ -264,6 +457,28 @@ fun SyncMusicPartyScreen(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            if (role == SyncPartyRole.HOST && connectedGuests.size < HybridSyncMusicEngine.MAX_GUEST_DEVICES) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(HybridEmerald.copy(alpha = 0.20f))
+                        .border(1.dp, HybridEmerald, RoundedCornerShape(50))
+                        .clickable { showHostQrExpanded = !showHostQrExpanded }
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .testTag("sync_party_toggle_qr_btn")
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Icon(Icons.Default.QrCode2, contentDescription = "Show QR", tint = HybridEmerald, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = if (showHostQrExpanded) (if (isHindi) "छिपाएँ" else "Hide") else "QR +",
+                            color = HybridEmerald,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+            }
             if (role != SyncPartyRole.IDLE) {
                 Box(
                     modifier = Modifier
@@ -273,6 +488,7 @@ fun SyncMusicPartyScreen(
                         .clickable {
                             HybridSyncMusicEngine.stopParty()
                             showJoinPanel = false
+                            showSuccessConnectBanner = false
                             Toast.makeText(
                                 context,
                                 if (isHindi) "पार्टी बंद हो गई" else "Sync Party ended",
@@ -289,6 +505,42 @@ fun SyncMusicPartyScreen(
                         fontSize = 11.sp
                     )
                 }
+            }
+        }
+
+        // Animated "Successfully Connected!" Banner
+        AnimatedVisibility(
+            visible = showSuccessConnectBanner && successConnectText.isNotBlank(),
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(HybridEmerald.copy(alpha = 0.22f))
+                    .border(1.5.dp, HybridEmerald, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .testTag("sync_connected_success_banner"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = "Successfully Connected",
+                    tint = HybridEmerald,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = successConnectText,
+                    color = Color.White,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
@@ -371,7 +623,7 @@ fun SyncMusicPartyScreen(
                 }
             }
 
-            // Quick Connectivity Bar: Hotspot | Wi-Fi | Bluetooth | Permissions
+            // Quick Connectivity Bar: Hotspot | Wi-Fi | Bluetooth (Permissions chip AUTO-HIDES once granted!)
             item(key = "sync_quick_radios") {
                 Row(
                     modifier = Modifier
@@ -381,7 +633,7 @@ fun SyncMusicPartyScreen(
                 ) {
                     SyncRadioQuickChip(
                         icon = Icons.Default.WifiTethering,
-                        label = if (isHindi) "हॉटस्पॉट ऑन करें" else "Hotspot",
+                        label = if (isHindi) "हॉटस्पॉट" else "Hotspot",
                         tint = HybridGold,
                         onClick = { HybridSyncMusicEngine.openHotspotSettings(context) }
                     )
@@ -397,68 +649,204 @@ fun SyncMusicPartyScreen(
                         tint = Color(0xFF448AFF),
                         onClick = { HybridSyncMusicEngine.openBluetoothSettings(context) }
                     )
-                    SyncRadioQuickChip(
-                        icon = Icons.Default.VerifiedUser,
-                        label = if (isHindi) "अनुमति दें" else "Permissions",
-                        tint = HybridEmerald,
-                        onClick = { requestPartyPermissions() }
-                    )
+                    if (needsCorePermissions) {
+                        SyncRadioQuickChip(
+                            icon = Icons.Default.VerifiedUser,
+                            label = if (isHindi) "अनुमति दें" else "Allow Access",
+                            tint = HybridEmerald,
+                            onClick = { runWithCorePartyPermissions {} }
+                        )
+                    }
                 }
             }
 
             when {
                 // =============================================================
-                // ROLE 1: HOST PARTY STUDIO (QR + BARCODE + UP TO 5 DEVICES)
+                // SEQUENTIAL ONE-BY-ONE PERMISSION WIZARD
+                // (Asks 1 permission at a time -> hides immediately on grant -> auto-opens target display!)
+                // =============================================================
+                showSequentialPermWizard -> {
+                    val missingSteps = getMissingSequentialSyncPermSteps(pendingPermForJoin)
+                    val currentStep = missingSteps.firstOrNull()
+                    val gateAccent = if (pendingPermForJoin) HybridCyan else HybridEmerald
+
+                    item(key = "sync_sequential_perm_gate") {
+                        LaunchedEffect(currentStep?.key) {
+                            if (currentStep != null && lastAutoPromptedSyncPermKey != currentStep.key) {
+                                lastAutoPromptedSyncPermKey = currentStep.key
+                                kotlinx.coroutines.delay(140L)
+                                runCatching {
+                                    multiPermLauncher.launch(currentStep.permissions)
+                                }
+                            } else if (currentStep == null) {
+                                finishSequentialPermWizardAndProceed()
+                            }
+                        }
+
+                        if (currentStep != null) {
+                            LiquidGlassBox(
+                                modifier = Modifier.fillMaxWidth(),
+                                cornerRadius = 24.dp,
+                                tintColor = gateAccent,
+                                glassAlpha = 0.22f
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(gateAccent.copy(alpha = 0.20f))
+                                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isHindi) {
+                                                "स्टेप 1 / ${missingSteps.size} बाकी • एक-एक करके ऑटो अनुमति"
+                                            } else {
+                                                "1-BY-1 AUTO SETUP • ${missingSteps.size} REMAINING"
+                                            },
+                                            color = gateAccent,
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(CircleShape)
+                                            .background(gateAccent.copy(alpha = 0.18f))
+                                            .border(1.5.dp, gateAccent, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = currentStep.icon,
+                                            contentDescription = null,
+                                            tint = gateAccent,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
+
+                                    Text(
+                                        text = currentStep.title,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 16.5.sp,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Text(
+                                        text = currentStep.subtitle,
+                                        color = Color.White.copy(alpha = 0.76f),
+                                        fontSize = 12.sp,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Text(
+                                        text = if (isHindi) {
+                                            "अनुमति देते ही यह अपने-आप हट जाएगा और अगली स्क्रीन तुरंत खुल जाएगी"
+                                        } else {
+                                            "Auto-hides immediately when allowed and advances automatically"
+                                        },
+                                        color = gateAccent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center
+                                    )
+
+                                    Button(
+                                        onClick = {
+                                            runCatching {
+                                                multiPermLauncher.launch(currentStep.permissions)
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = gateAccent,
+                                            contentColor = Color.Black
+                                        ),
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("sync_allow_permission_step_btn")
+                                    ) {
+                                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (isHindi) "अनुमति दें (Allow)" else "Allow This Permission",
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 13.5.sp
+                                        )
+                                    }
+
+                                    TextButton(onClick = { finishSequentialPermWizardAndProceed() }) {
+                                        Text(
+                                            text = if (isHindi) "आगे बढ़ें →" else "Skip & Continue →",
+                                            color = Color.White.copy(alpha = 0.62f),
+                                            fontSize = 11.5.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // =============================================================
+                // ROLE 1: HOST PARTY STUDIO (SINGLE LIVE SQUARE QR ONLY + ZERO RADAR + DIRECT AUDIO/VIDEO DECK)
                 // =============================================================
                 role == SyncPartyRole.HOST -> {
                     val qrPayload = HybridSyncMusicEngine.buildQrPayload()
 
-                    // 1. Collapsible Live QR + 1D Barcode Card
-                    item(key = "host_qr_card") {
-                        LiquidGlassBox(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 22.dp,
-                            tintColor = HybridEmerald,
-                            glassAlpha = 0.20f
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    // 1. Live Square QR Card ONLY (Auto-hides the moment a phone connects! Re-open anytime via QR+ for up to 5 phones)
+                    if (showHostQrExpanded || connectedGuests.isEmpty()) {
+                        item(key = "host_qr_card") {
+                            LiquidGlassBox(
+                                modifier = Modifier.fillMaxWidth(),
+                                cornerRadius = 22.dp,
+                                tintColor = HybridEmerald,
+                                glassAlpha = 0.20f
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { showHostQrExpanded = !showHostQrExpanded },
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .padding(14.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                if (connectedGuests.isNotEmpty()) {
+                                                    showHostQrExpanded = !showHostQrExpanded
+                                                }
+                                            },
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.QrCode2,
-                                            contentDescription = null,
-                                            tint = HybridEmerald,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = if (isHindi) "QR / रूम $roomCode" else "QR & Room $roomCode",
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Black,
-                                            fontSize = 14.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.QrCode2,
+                                                contentDescription = null,
+                                                tint = HybridEmerald,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = if (isHindi) "लाइव QR • रूम $roomCode" else "Live QR • Room $roomCode",
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = 14.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(50))
@@ -473,77 +861,55 @@ fun SyncMusicPartyScreen(
                                                 fontSize = 10.5.sp
                                             )
                                         }
-                                        Icon(
-                                            imageVector = if (showHostQrExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                            contentDescription = "Toggle QR",
-                                            tint = Color.White.copy(alpha = 0.8f),
-                                            modifier = Modifier.size(20.dp)
+                                    }
+
+                                    // Crisp Single Live Square QR Code ONLY (Zero 1D barcode, Zero Radar!)
+                                    Column(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(Color.White)
+                                            .padding(16.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        SyncPartyQrMatrixCanvas(
+                                            payload = qrPayload,
+                                            modifier = Modifier.size(196.dp)
+                                        )
+                                        Text(
+                                            text = "ROOM: $roomCode  •  $hostIp",
+                                            color = Color(0xFF0E1726),
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 12.5.sp,
+                                            letterSpacing = 0.6.sp
+                                        )
+                                        Text(
+                                            text = if (isHindi) "दूसरे फ़ोन (5 फ़ोन तक) से यह लाइव QR स्कैन करें"
+                                            else "Scan this Live QR on up to 5 friend phones",
+                                            color = Color(0xFF475569),
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 10.5.sp,
+                                            textAlign = TextAlign.Center
                                         )
                                     }
-                                }
 
-                                AnimatedVisibility(visible = showHostQrExpanded) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        // High-Contrast White QR & 1D Barcode Sheet
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(18.dp))
-                                                .background(Color.White)
-                                                .padding(14.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            SyncPartyQrMatrixCanvas(
-                                                payload = qrPayload,
-                                                modifier = Modifier.size(176.dp)
-                                            )
-                                            SyncParty1DBarcodeCanvas(
-                                                payload = qrPayload,
-                                                modifier = Modifier
-                                                    .fillMaxWidth(0.92f)
-                                                    .height(38.dp)
-                                            )
-                                            Text(
-                                                text = "ROOM: $roomCode  •  IP: $hostIp",
-                                                color = Color(0xFF0E1726),
-                                                fontWeight = FontWeight.Black,
-                                                fontSize = 12.5.sp,
-                                                letterSpacing = 0.6.sp
-                                            )
-                                            Text(
-                                                text = if (isHindi) "केवल Hybrid Player ऐप से स्कैन करें (Hotspot / Wi-Fi / Bluetooth)"
-                                                else "Scan with Hybrid Player • Hotspot, Wi-Fi or Bluetooth",
-                                                color = Color(0xFF475569),
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 10.5.sp,
-                                                textAlign = TextAlign.Center
-                                            )
-                                        }
-
-                                        // Bluetooth Host Active Indicator
+                                    if (isBtHostActive) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.BluetoothAudio,
                                                 contentDescription = null,
-                                                tint = if (isBtHostActive) Color(0xFF448AFF) else Color.White.copy(alpha = 0.45f),
-                                                modifier = Modifier.size(16.dp)
+                                                tint = Color(0xFF448AFF),
+                                                modifier = Modifier.size(15.dp)
                                             )
-                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Spacer(modifier = Modifier.width(5.dp))
                                             Text(
-                                                text = if (isBtHostActive) {
-                                                    if (isHindi) "ब्लूटूथ सिंक सर्वर चालू ✓" else "Bluetooth RFCOMM Sync Active ✓"
-                                                } else {
-                                                    if (isHindi) "ब्लूटूथ चालू करके भी जोड़ सकते हैं" else "Enable Bluetooth for BT-only sync too"
-                                                },
-                                                color = if (isBtHostActive) Color(0xFF82B1FF) else Color.White.copy(alpha = 0.65f),
-                                                fontSize = 11.5.sp,
+                                                text = if (isHindi) "ब्लूटूथ सिंक भी चालू ✓" else "Bluetooth Sync Ready ✓",
+                                                color = Color(0xFF82B1FF),
+                                                fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
@@ -918,6 +1284,156 @@ fun SyncMusicPartyScreen(
                             }
                         }
                     }
+
+                    // 4. DIRECT INLINE AUDIO & VIDEO LIBRARY (No popups needed — 1-tap plays across all up to 5 phones!)
+                    item(key = "host_direct_media_header") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = if (isHindi) "डायरेक्ट ऑडियो / वीडियो चलाएँ" else "Play Audio & Video Directly",
+                                color = HybridCyan,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 14.sp
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    0 to (if (isHindi) "ऑडियो (${musicList.size})" else "Audio (${musicList.size})"),
+                                    1 to (if (isHindi) "वीडियो (${videoList.size})" else "Video (${videoList.size})")
+                                ).forEach { (tabIdx, label) ->
+                                    val selected = inlineMediaTab == tabIdx
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(if (selected) HybridEmerald else Color.White.copy(alpha = 0.08f))
+                                            .border(
+                                                1.dp,
+                                                if (selected) Color.White else Color.White.copy(alpha = 0.16f),
+                                                RoundedCornerShape(14.dp)
+                                            )
+                                            .clickable { inlineMediaTab = tabIdx }
+                                            .padding(vertical = 10.dp)
+                                            .testTag("sync_direct_media_tab_$tabIdx"),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = if (tabIdx == 0) Icons.Default.MusicNote else Icons.Default.Movie,
+                                            contentDescription = null,
+                                            tint = if (selected) Color.Black else Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = label,
+                                            color = if (selected) Color.Black else Color.White,
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 12.sp,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = inlineMediaQuery,
+                                onValueChange = { inlineMediaQuery = it },
+                                singleLine = true,
+                                placeholder = {
+                                    Text(
+                                        if (isHindi) "गाना या वीडियो खोजें..." else "Search audio or video...",
+                                        fontSize = 12.sp
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Search, contentDescription = null, tint = HybridCyan, modifier = Modifier.size(18.dp))
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = HybridCyan,
+                                    unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    val directPool = if (inlineMediaTab == 0) musicList else videoList
+                    val directMediaItems = if (inlineMediaQuery.isBlank()) {
+                        directPool.take(40)
+                    } else {
+                        directPool.filter {
+                            it.cleanTitle.contains(inlineMediaQuery, ignoreCase = true) ||
+                                it.artist.contains(inlineMediaQuery, ignoreCase = true)
+                        }.take(40)
+                    }
+                    items(directMediaItems, key = { "direct_${it.id}" }) { media ->
+                        val isActiveTrack = media.id == nowPlaying?.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (isActiveTrack) HybridEmerald.copy(alpha = 0.22f)
+                                    else if (isSimpleMode) simpleSurface else Color.White.copy(alpha = 0.06f)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isActiveTrack) HybridEmerald else Color.White.copy(alpha = 0.10f),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .clickable {
+                                    if (media.isVideo) {
+                                        viewModel.playVideoInBackground(media, 0L, 1.0f)
+                                    } else {
+                                        viewModel.playMusic(media)
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background((if (media.isVideo) HybridGold else HybridCyan).copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isActiveTrack && isPlaying) Icons.Default.GraphicEq else if (media.isVideo) Icons.Default.Movie else Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = if (isActiveTrack) HybridEmerald else if (media.isVideo) HybridGold else HybridCyan,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = media.cleanTitle,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = media.artist.ifBlank { if (media.isVideo) "Video Audio" else "Audio Track" },
+                                    color = Color.White.copy(alpha = 0.65f),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = if (isActiveTrack && isPlaying) Icons.Default.PauseCircle else Icons.Default.PlayCircle,
+                                contentDescription = "Play",
+                                tint = if (isActiveTrack) HybridEmerald else HybridCyan,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
                 }
 
                 // =============================================================
@@ -1163,7 +1679,7 @@ fun SyncMusicPartyScreen(
                 }
 
                 // =============================================================
-                // ROLE 3: JOIN PARTY HUB (QR/BARCODE SCANNER | RADAR | BLUETOOTH)
+                // ROLE 3: JOIN PARTY HUB (COMPACT RADAR + 1-TAP CONNECT + LIVE SQUARE QR SCANNER)
                 // =============================================================
                 showJoinPanel -> {
                     item(key = "join_method_tabs") {
@@ -1172,9 +1688,8 @@ fun SyncMusicPartyScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             listOf(
-                                Triple(0, Icons.Default.QrCodeScanner, if (isHindi) "QR / बारकोड" else "QR / Code"),
-                                Triple(1, Icons.Default.Radar, if (isHindi) "नज़दीकी रडार" else "Radar (${discoveredParties.size})"),
-                                Triple(2, Icons.Default.Bluetooth, if (isHindi) "ब्लूटूथ" else "Bluetooth")
+                                Triple(0, Icons.Default.Radar, if (isHindi) "रडार व QR स्कैन" else "Radar & QR Scan"),
+                                Triple(1, Icons.Default.Bluetooth, if (isHindi) "ब्लूटूथ" else "Bluetooth")
                             ).forEach { (tabIdx, icon, label) ->
                                 val selected = joinTab == tabIdx
                                 Row(
@@ -1189,8 +1704,8 @@ fun SyncMusicPartyScreen(
                                         )
                                         .clickable {
                                             joinTab = tabIdx
-                                            if (tabIdx == 1) HybridSyncMusicEngine.startDiscoveringParties(context)
-                                            if (tabIdx == 2) pairedBtDevices = HybridSyncMusicEngine.getPairedBluetoothDevices(context)
+                                            if (tabIdx == 0) HybridSyncMusicEngine.startDiscoveringParties(context)
+                                            if (tabIdx == 1) requestBluetoothPermissionsAndRefresh()
                                         }
                                         .padding(vertical = 10.dp),
                                     horizontalArrangement = Arrangement.Center,
@@ -1202,12 +1717,12 @@ fun SyncMusicPartyScreen(
                                         tint = if (selected) Color.Black else Color.White,
                                         modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = label,
                                         color = if (selected) Color.Black else Color.White,
                                         fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         maxLines = 1
                                     )
                                 }
@@ -1217,7 +1732,36 @@ fun SyncMusicPartyScreen(
 
                     when (joinTab) {
                         0 -> {
-                            // Live CameraX QR / Barcode Scanner + Manual Room Code / IP
+                            // 1. SUPER COMPACT RADAR STRIP (~82dp height, NEVER half-screen!) + 1-Tap Device Connect
+                            item(key = "compact_join_radar_bar") {
+                                CompactSyncRadarStrip(
+                                    isScanning = isScanningParties,
+                                    foundCount = discoveredParties.size,
+                                    isHindi = isHindi,
+                                    onRescan = { HybridSyncMusicEngine.startDiscoveringParties(context) }
+                                )
+                            }
+
+                            // 2. 1-Tap Discovered Host Phone Cards (Click any phone -> Connects A-to-Z immediately!)
+                            if (discoveredParties.isNotEmpty()) {
+                                items(discoveredParties, key = { it.hostIp }) { party ->
+                                    DiscoveredPartyCard(
+                                        party = party,
+                                        isHindi = isHindi,
+                                        onJoinClick = {
+                                            HybridSyncMusicEngine.joinPartyOverLan(
+                                                context = context,
+                                                hostIp = party.hostIp,
+                                                ctrlPort = party.ctrlPort,
+                                                streamPort = party.streamPort,
+                                                expectedHostName = party.hostName
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+
+                            // 3. Live CameraX Square QR Scanner + Direct Room Code / IP
                             item(key = "join_qr_scanner_card") {
                                 LiquidGlassBox(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1232,10 +1776,10 @@ fun SyncMusicPartyScreen(
                                         verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         Text(
-                                            text = if (isHindi) "होस्ट का QR या बारकोड स्कैन करें" else "Scan Host's QR or Barcode",
+                                            text = if (isHindi) "होस्ट का लाइव QR कोड स्कैन करें" else "Scan Host's Live QR Code",
                                             color = Color.White,
                                             fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 14.5.sp
+                                            fontSize = 14.sp
                                         )
 
                                         if (hasCameraPermission) {
@@ -1243,8 +1787,8 @@ fun SyncMusicPartyScreen(
                                                 lifecycleOwner = lifecycleOwner,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(210.dp)
-                                                    .clip(RoundedCornerShape(18.dp)),
+                                                    .height(185.dp)
+                                                    .clip(RoundedCornerShape(16.dp)),
                                                 onQrPayloadDecoded = { decodedPayload ->
                                                     val parsed = HybridSyncMusicEngine.parseQrOrManualInput(decodedPayload)
                                                     if (parsed != null && role == SyncPartyRole.IDLE) {
@@ -1268,7 +1812,6 @@ fun SyncMusicPartyScreen(
                                                             expectedHostName = discovered.hostName
                                                         )
                                                     } else if (role == SyncPartyRole.IDLE) {
-                                                        // Trigger instant Hotspot default gateway join attempt
                                                         val myIp = WifiDirectTransferEngine.getLocalWifiIpAddress(context)
                                                         val gatewayIp = if (myIp.count { it == '.' } == 3) {
                                                             "${myIp.substringBeforeLast('.')}.1"
@@ -1287,18 +1830,18 @@ fun SyncMusicPartyScreen(
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(140.dp)
-                                                    .clip(RoundedCornerShape(18.dp))
+                                                    .height(110.dp)
+                                                    .clip(RoundedCornerShape(16.dp))
                                                     .background(Color.Black.copy(alpha = 0.35f))
-                                                    .border(1.dp, HybridCyan.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
-                                                    .clickable { requestPartyPermissions() },
+                                                    .border(1.dp, HybridCyan.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                                                    .clickable { cameraOnlyLauncher.launch(Manifest.permission.CAMERA) },
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = HybridCyan, modifier = Modifier.size(36.dp))
+                                                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = HybridCyan, modifier = Modifier.size(32.dp))
                                                     Spacer(modifier = Modifier.height(6.dp))
                                                     Text(
-                                                        text = if (isHindi) "कैमरा स्कैनर चालू करने के लिए टैप करें" else "Tap to Allow Camera QR/Barcode Scanner",
+                                                        text = if (isHindi) "QR स्कैनर चालू करने के लिए टैप करें" else "Tap to Allow Camera QR Scanner",
                                                         color = Color.White,
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 12.5.sp
@@ -1365,68 +1908,7 @@ fun SyncMusicPartyScreen(
                             }
                         }
 
-                        1 -> {
-                            // Nearby Discovered Hybrid Player Parties Radar
-                            item(key = "radar_refresh_row") {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = if (isScanningParties) {
-                                            if (isHindi) "आस-पास की Hybrid Party खोज रहे हैं..." else "Scanning Hotspot / Wi-Fi Radar..."
-                                        } else {
-                                            if (isHindi) "उपलब्ध Hybrid Player पार्टी (${discoveredParties.size})" else "Nearby Hybrid Parties (${discoveredParties.size})"
-                                        },
-                                        color = HybridCyan,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.5.sp
-                                    )
-                                    TextButton(onClick = { HybridSyncMusicEngine.startDiscoveringParties(context) }) {
-                                        Text(if (isHindi) "रिफ्रेश" else "Rescan", color = HybridEmerald, fontWeight = FontWeight.ExtraBold)
-                                    }
-                                }
-                            }
-                            if (discoveredParties.isEmpty()) {
-                                item(key = "radar_empty") {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(18.dp))
-                                            .background(Color.White.copy(alpha = 0.05f))
-                                            .padding(18.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = if (isHindi) "होस्ट फ़ोन के Hotspot या एक ही Wi-Fi से जुड़ें — Hybrid Player पार्टी अपने आप यहाँ दिख जाएगी!"
-                                            else "Connect to the Host phone's Hotspot or same Wi-Fi — Hybrid Player parties appear here automatically!",
-                                            color = Color.White.copy(alpha = 0.72f),
-                                            fontSize = 12.sp,
-                                            textAlign = TextAlign.Center
-                                        )
-                                    }
-                                }
-                            } else {
-                                items(discoveredParties, key = { it.hostIp }) { party ->
-                                    DiscoveredPartyCard(
-                                        party = party,
-                                        isHindi = isHindi,
-                                        onJoinClick = {
-                                            HybridSyncMusicEngine.joinPartyOverLan(
-                                                context = context,
-                                                hostIp = party.hostIp,
-                                                ctrlPort = party.ctrlPort,
-                                                streamPort = party.streamPort,
-                                                expectedHostName = party.hostName
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
-                        2 -> {
+                        else -> {
                             // Paired Bluetooth Hybrid Player Devices
                             item(key = "bt_header_row") {
                                 Row(
@@ -1440,13 +1922,7 @@ fun SyncMusicPartyScreen(
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.5.sp
                                     )
-                                    TextButton(onClick = {
-                                        if (!hasBtPermission) {
-                                            requestPartyPermissions()
-                                        } else {
-                                            pairedBtDevices = HybridSyncMusicEngine.getPairedBluetoothDevices(context)
-                                        }
-                                    }) {
+                                    TextButton(onClick = { requestBluetoothPermissionsAndRefresh() }) {
                                         Text(
                                             if (!hasBtPermission) (if (isHindi) "अनुमति दें" else "Allow BT") else (if (isHindi) "रिफ्रेश" else "Refresh"),
                                             color = HybridEmerald,
@@ -1539,8 +2015,8 @@ fun SyncMusicPartyScreen(
                                     }
                                 }
                                 Text(
-                                    text = if (isHindi) "एक फ़ोन में जो गाना बजेगा, वही गाना एक साथ 5 दोस्तों के फ़ोन में बिल्कुल सिंक होकर बजेगा — Hotspot, Wi-Fi, Bluetooth या QR/Barcode से तुरंत जुड़ें!"
-                                    else "Play any song on your phone and stream it in tight beat-sync to up to 5 friends' phones at once via Hotspot, Wi-Fi, Bluetooth, or instant QR & Barcode.",
+                                    text = if (isHindi) "एक फ़ोन में जो गाना बजेगा, वही गाना एक साथ 5 दोस्तों के फ़ोन में बिल्कुल सिंक होकर बजेगा — लाइव QR कोड या कॉम्पैक्ट रडार से तुरंत जुड़ें!"
+                                    else "Play any audio or video on your phone and stream it in tight beat-sync to up to 5 friends' phones via Live QR Code or Compact Radar.",
                                     color = Color.White.copy(alpha = 0.80f),
                                     fontSize = 12.5.sp,
                                     lineHeight = 18.sp
@@ -1555,7 +2031,7 @@ fun SyncMusicPartyScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            // HOST CARD
+                            // HOST CARD -> Sequential 1-by-1 permissions -> Opens Single Live Square QR (Zero Radar)!
                             LiquidGlassBox(
                                 modifier = Modifier
                                     .weight(1f)
@@ -1564,16 +2040,19 @@ fun SyncMusicPartyScreen(
                                 tintColor = HybridEmerald,
                                 glassAlpha = 0.24f,
                                 onClick = {
-                                    val activeTrack = nowPlaying ?: musicList.firstOrNull()
-                                    HybridSyncMusicEngine.startHostParty(
-                                        context = context,
-                                        initialTrack = activeTrack,
-                                        isPlaying = isPlaying,
-                                        positionMs = playbackPos,
-                                        speed = playbackSpeed
-                                    )
-                                    if (nowPlaying == null && activeTrack != null) {
-                                        viewModel.playMusic(activeTrack)
+                                    runWithCorePartyPermissions(forJoin = false) {
+                                        showHostQrExpanded = true
+                                        val activeTrack = nowPlaying ?: musicList.firstOrNull()
+                                        HybridSyncMusicEngine.startHostParty(
+                                            context = context,
+                                            initialTrack = activeTrack,
+                                            isPlaying = isPlaying,
+                                            positionMs = playbackPos,
+                                            speed = playbackSpeed
+                                        )
+                                        if (nowPlaying == null && activeTrack != null) {
+                                            viewModel.playMusic(activeTrack)
+                                        }
                                     }
                                 }
                             ) {
@@ -1606,7 +2085,7 @@ fun SyncMusicPartyScreen(
                                         fontSize = 15.5.sp
                                     )
                                     Text(
-                                        text = if (isHindi) "QR / बारकोड बनाएं और 5 फ़ोन जोड़ें" else "Generate QR/Barcode & sync up to 5 phones",
+                                        text = if (isHindi) "लाइव QR बनाएँ और 5 फ़ोन जोड़ें" else "Live QR Code • Up to 5 phones",
                                         color = Color.White.copy(alpha = 0.72f),
                                         fontSize = 11.sp,
                                         textAlign = TextAlign.Center
@@ -1614,7 +2093,7 @@ fun SyncMusicPartyScreen(
                                 }
                             }
 
-                            // JOIN CARD
+                            // JOIN CARD -> Sequential 1-by-1 permissions (Wi-Fi -> Location -> Camera) -> Opens Mini Radar + Square QR Scanner!
                             LiquidGlassBox(
                                 modifier = Modifier
                                     .weight(1f)
@@ -1623,8 +2102,10 @@ fun SyncMusicPartyScreen(
                                 tintColor = HybridCyan,
                                 glassAlpha = 0.24f,
                                 onClick = {
-                                    showJoinPanel = true
-                                    joinTab = 0
+                                    runWithCorePartyPermissions(forJoin = true) {
+                                        showJoinPanel = true
+                                        joinTab = 0
+                                    }
                                 }
                             ) {
                                 Column(
@@ -1656,7 +2137,7 @@ fun SyncMusicPartyScreen(
                                         fontSize = 15.5.sp
                                     )
                                     Text(
-                                        text = if (isHindi) "QR स्कैन, रडार या ब्लूटूथ से जुड़ें" else "Scan QR, tap Radar, or join via Bluetooth",
+                                        text = if (isHindi) "रडार से टैप करें या QR स्कैन करें" else "1-Tap Radar or Live QR Scan",
                                         color = Color.White.copy(alpha = 0.72f),
                                         fontSize = 11.sp,
                                         textAlign = TextAlign.Center
@@ -1688,13 +2169,13 @@ fun SyncMusicPartyScreen(
                                 )
                                 Text(
                                     text = if (isHindi) {
-                                        "1. होस्ट फ़ोन पर Hotspot या Bluetooth चालू करें और 'होस्ट बनें' दबाएँ।\n" +
-                                            "2. बाकी (1 से 5) Hybrid Player फ़ोन में 'पार्टी जॉइन करें' दबाकर QR/Barcode स्कैन करें, Radar से चुनें या Bluetooth से जुड़ें।\n" +
-                                            "3. होस्ट पर कोई भी गाना चलाएँ, Pause या Next करें — सभी 5 फ़ोन में वही गाना तुरंत साथ बजेगा!"
+                                        "1. होस्ट फ़ोन पर Hotspot या Wi-Fi चालू करें और 'होस्ट बनें' दबाएँ — लाइव QR कोड तुरंत बन जाएगा।\n" +
+                                            "2. बाकी (1 से 5) फ़ोन में 'पार्टी जॉइन करें' दबाकर रडार पर फ़ोन टैप करें या QR कोड स्कैन करें।\n" +
+                                            "3. कनेक्ट होते ही QR हट जाएगा और सीधे ऑडियो/वीडियो गाने सभी 5 फ़ोन में साथ बजेंगे!"
                                     } else {
-                                        "1. Turn on Hotspot, shared Wi-Fi, or Bluetooth on the Host phone and tap 'Host Party'.\n" +
-                                            "2. On up to 5 other phones running Hybrid Player, tap 'Join Party' and scan the QR/Barcode, tap Radar, or select Bluetooth.\n" +
-                                            "3. Play, pause, seek, or switch songs on the Host — every connected phone plays in real-time sync!"
+                                        "1. Turn on Hotspot or shared Wi-Fi on Host and tap 'Host Party' to show your Live QR Code.\n" +
+                                            "2. On up to 5 other phones, tap 'Join Party' and click the nearby phone on Radar or scan the QR.\n" +
+                                            "3. Once connected, QR closes automatically and you land straight on live Audio & Video sync!"
                                     },
                                     color = Color.White.copy(alpha = 0.82f),
                                     fontSize = 11.5.sp,
@@ -2080,35 +2561,89 @@ private fun SyncPartyQrMatrixCanvas(
 }
 
 @Composable
-private fun SyncParty1DBarcodeCanvas(
-    payload: String,
-    modifier: Modifier = Modifier
+private fun CompactSyncRadarStrip(
+    isScanning: Boolean,
+    foundCount: Int,
+    isHindi: Boolean,
+    onRescan: () -> Unit
 ) {
-    val bars = remember(payload) {
-        buildList {
-            // Start guard
-            add(2); add(1); add(1); add(2)
-            payload.toByteArray(Charsets.UTF_8).forEach { b ->
-                val v = b.toInt() and 0xFF
-                for (bit in 7 downTo 0) {
-                    add(if (((v ushr bit) and 1) == 1) 2 else 1)
-                }
-            }
-            // End guard
-            add(2); add(1); add(2)
+    val infiniteTransition = rememberInfiniteTransition(label = "compact_sync_radar")
+    val sweepAngle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "sync_radar_angle"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color(0xFF0D1B2C))
+            .border(1.dp, HybridCyan.copy(alpha = 0.48f), RoundedCornerShape(50))
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Canvas(modifier = Modifier.size(26.dp)) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val maxR = size.minDimension / 2f
+            drawCircle(
+                color = HybridCyan.copy(alpha = 0.30f),
+                radius = maxR,
+                center = center,
+                style = Stroke(width = 1.4f)
+            )
+            drawCircle(
+                color = HybridCyan.copy(alpha = 0.22f),
+                radius = maxR * 0.52f,
+                center = center,
+                style = Stroke(width = 1.2f)
+            )
+            val rad = Math.toRadians(sweepAngle.toDouble())
+            drawLine(
+                color = HybridEmerald,
+                start = center,
+                end = Offset(center.x + (maxR * cos(rad)).toFloat(), center.y + (maxR * sin(rad)).toFloat()),
+                strokeWidth = 2.2f
+            )
+            drawCircle(color = HybridEmerald, radius = 3.2f, center = center)
         }
-    }
-    Canvas(modifier = modifier) {
-        drawRect(Color.White)
-        val totalUnits = bars.sum().coerceAtLeast(1)
-        val unitW = size.width / totalUnits.toFloat()
-        var x = 0f
-        bars.forEachIndexed { idx, units ->
-            val w = units * unitW
-            if (idx % 2 == 0) {
-                drawRect(Color(0xFF0B1220), Offset(x, 2f), Size(w, size.height - 4f))
-            }
-            x += w
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = if (foundCount > 0) {
+                if (isHindi) "$foundCount होस्ट फ़ोन मिला • 1-टैप कनेक्ट (5 फ़ोन तक)"
+                else "$foundCount Host Phone Found • 1-Tap Connect (Up to 5)"
+            } else if (isScanning) {
+                if (isHindi) "मिनी रडार: पास के होस्ट फ़ोन खोज रहे हैं..."
+                else "Mini Radar: Scanning nearby Host phones..."
+            } else {
+                if (isHindi) "मिनी रडार तैयार • 1-टैप कनेक्ट"
+                else "Mini Radar Ready • 1-Tap Connect"
+            },
+            color = Color.White,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 11.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(HybridEmerald.copy(alpha = 0.20f))
+                .clickable(onClick = onRescan)
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = if (isHindi) "री-स्कैन" else "Rescan",
+                color = HybridEmerald,
+                fontWeight = FontWeight.Black,
+                fontSize = 10.5.sp
+            )
         }
     }
 }

@@ -739,36 +739,39 @@ private fun scanDevicePdfFiles(context: Context): List<DevicePdfItem> {
             selectionArgs,
             "${MediaStore.Files.FileColumns.DATE_MODIFIED} DESC"
         )?.use { cursor ->
-            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
-            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
-            val dataCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATA)
-            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
-            val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_MODIFIED)
+            val idCol = cursor.getColumnIndex(MediaStore.Files.FileColumns._ID)
+            val nameCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME)
+            val dataCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATA)
+            val sizeCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
+            val dateCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATE_MODIFIED)
 
             val filesBaseUri = MediaStore.Files.getContentUri("external")
             while (cursor.moveToNext()) {
+                if (idCol < 0) continue
                 val rowId = cursor.getLong(idCol)
-                val path = cursor.getString(dataCol) ?: ""
+                val path = (if (dataCol >= 0) cursor.getString(dataCol) else null) ?: ""
                 val contentUri = ContentUris.withAppendedId(filesBaseUri, rowId)
                 val dedupKey = path.ifBlank { contentUri.toString() }
                 val file = if (path.isNotBlank()) File(path) else null
-                val mediaSize = cursor.getLong(sizeCol)
+                val mediaSize = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
                 val effectiveSize = if (file != null && file.exists()) mediaSize.coerceAtLeast(file.length()) else mediaSize
+                val displayName = if (nameCol >= 0) cursor.getString(nameCol) else null
+                val dateSec = if (dateCol >= 0) cursor.getLong(dateCol).coerceAtLeast(0L) else 0L
                 if ((effectiveSize > 0L || file?.exists() == true) && seenPaths.add(dedupKey)) {
                     results.add(
                         DevicePdfItem(
                             id = rowId.toString(),
-                            title = cursor.getString(nameCol) ?: file?.name ?: "Document_$rowId.pdf",
+                            title = displayName ?: file?.name ?: "Document_$rowId.pdf",
                             path = path.ifBlank { contentUri.toString() },
                             uri = contentUri,
                             sizeBytes = effectiveSize.coerceAtLeast(1024L),
-                            lastModifiedMs = cursor.getLong(dateCol) * 1000L
+                            lastModifiedMs = dateSec * 1000L
                         )
                     )
                 }
             }
         }
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
     }
 
     // 2. Also scan common Download & Documents folders directly
