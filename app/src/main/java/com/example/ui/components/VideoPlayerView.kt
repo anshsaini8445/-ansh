@@ -20,6 +20,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -249,10 +252,13 @@ fun VideoPlayerView(
         mutableStateOf(((curVol * 100f) / maxVol).toInt().coerceIn(0, 100))
     } // 0% to 200% (Hardware LoudnessEnhancer above 100%)
     var zoomScale by remember { mutableStateOf(1.0f) } // 0.5f (50%) to 6.0f (600%)
-    var playbackSpeed by remember(videoPath) { mutableStateOf(initialSpeed.coerceIn(0.25f, 4.0f)) }
+    var baseUserSpeed by remember(videoPath) { mutableStateOf(initialSpeed.coerceIn(0.25f, 8.0f)) }
+    var playbackSpeed by remember(videoPath) { mutableStateOf(initialSpeed.coerceIn(0.25f, 8.0f)) }
+    var hardwareAppliedSpeed by remember(videoPath) { mutableStateOf(initialSpeed.coerceIn(0.25f, 8.0f)) }
     var isLongPressSpeedActive by remember { mutableStateOf(false) }
     var gestureHudState by remember { mutableStateOf<GestureHudState?>(null) }
     var gestureOverlayText by remember { mutableStateOf<String?>(null) }
+    var lastManualOrientationMs by remember { mutableStateOf(0L) }
 
     // Universal Resolution Engine (8K, 4K, 2K, 1080p, 720p, 480p, 360p, 240p, Auto)
     var selectedResolution by remember { mutableStateOf(VideoResolutionPreset.UHD_8K) }
@@ -488,33 +494,151 @@ fun VideoPlayerView(
         }
     }
 
-    fun applyHardwarePlaybackSpeed(targetMp: android.media.MediaPlayer? = mediaPlayerRef) {
-        val safeSpeed = playbackSpeed.coerceIn(0.25f, 8.0f)
+    fun applyHardwarePlaybackSpeed(
+        targetMp: android.media.MediaPlayer? = mediaPlayerRef,
+        explicitSpeed: Float = playbackSpeed
+    ) {
+        val safeSpeed = explicitSpeed.coerceIn(0.25f, 8.0f)
+        var maxAcceptedSpeed = safeSpeed
+
         exoPlayerRef?.let { exo ->
             try {
+                exo.playbackParameters = androidx.media3.common.PlaybackParameters(safeSpeed, 1.0f)
                 exo.setPlaybackSpeed(safeSpeed)
+                maxAcceptedSpeed = safeSpeed
             } catch (_: Exception) {
+                try {
+                    val clampedExo = safeSpeed.coerceIn(0.25f, 4.0f)
+                    exo.setPlaybackSpeed(clampedExo)
+                    maxAcceptedSpeed = clampedExo
+                } catch (_: Exception) {
+                }
             }
         }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            targetMp?.let { mp ->
-                try {
-                    val params = try {
-                        mp.playbackParams
+            val activeMps = listOfNotNull(targetMp, mediaPlayerRef, rawFallbackMediaPlayerRef).distinct()
+            for (mp in activeMps) {
+                var appliedToMp = false
+                val candidates = listOf(safeSpeed, 4.0f, 3.0f, 2.5f, 2.0f, 1.5f, 1.0f)
+                    .filter { it <= safeSpeed + 0.01f }
+                    .distinct()
+                for (candidate in candidates) {
+                    try {
+                        val params = try {
+                            mp.playbackParams.allowDefaults()
+                        } catch (_: Exception) {
+                            PlaybackParams().allowDefaults()
+                        }
+                        mp.playbackParams = params.setSpeed(candidate).setPitch(1.0f)
+                        if (exoPlayerRef == null) {
+                            maxAcceptedSpeed = candidate
+                        }
+                        appliedToMp = true
+                        break
                     } catch (_: Exception) {
-                        PlaybackParams()
                     }
-                    mp.playbackParams = params.setSpeed(safeSpeed)
+                }
+                if (!appliedToMp && exoPlayerRef == null) {
+                    maxAcceptedSpeed = 1.0f
+                }
+            }
+        }
+        hardwareAppliedSpeed = maxAcceptedSpeed
+    }
+
+    // Apply hardware PlaybackParams speed whenever playbackSpeed or active state changes
+    LaunchedEffect(playbackSpeed, exoPlayerRef, mediaPlayerRef, rawFallbackMediaPlayerRef, isPlaying) {
+        if (isPlaying) {
+            applyHardwarePlaybackSpeed(mediaPlayerRef, playbackSpeed)
+        }
+    }
+
+    // High-Speed Turbo Frame Booster: when user holds/slides to 3x–8x on devices whose hardware
+    // AudioTrack caps MediaPlayer/ExoPlayer resampler at 2.0x or 4.0x, smoothly step frames forward!
+    LaunchedEffect(playbackSpeed, hardwareAppliedSpeed, isPlaying, exoPlayerRef, mediaPlayerRef, rawFallbackMediaPlayerRef) {
+        if (isPlaying && !isSoftwareFallbackActive && playbackSpeed > hardwareAppliedSpeed + 0.20f) {
+            while (isPlaying && playbackSpeed > hardwareAppliedSpeed + 0.20f) {
+                delay(110L)
+                try {
+                    val extraFactor = (playbackSpeed - hardwareAppliedSpeed).coerceIn(0.25f, 7.0f)
+                    val boostDeltaMs = (110L * extraFactor).toLong()
+                    val exo = exoPlayerRef
+                    if (exo != null && exo.isPlaying) {
+                        val dur = exo.duration.takeIf { it > 0L } ?: totalDurationMs
+                        val nextPos = (exo.currentPosition + boostDeltaMs).coerceIn(0L, dur)
+                        exo.seekTo(nextPos)
+                        currentPosMs = nextPos
+                    } else {
+                        val mp = mediaPlayerRef ?: rawFallbackMediaPlayerRef
+                        if (mp != null && mp.isPlaying) {
+                            val dur = mp.duration.toLong().takeIf { it > 0L } ?: totalDurationMs
+                            val nextPos = (mp.currentPosition.toLong() + boostDeltaMs).coerceIn(0L, dur)
+                            mp.seekTo(nextPos.toInt())
+                            currentPosMs = nextPos
+                        }
+                    }
                 } catch (_: Exception) {
                 }
             }
         }
     }
 
-    // Apply hardware PlaybackParams speed whenever playbackSpeed or active state changes
-    LaunchedEffect(playbackSpeed, exoPlayerRef, mediaPlayerRef, isPlaying) {
-        if (isPlaying) {
-            applyHardwarePlaybackSpeed(mediaPlayerRef)
+    // Automatic Physical Phone Rotation Engine (Upright -> Portrait, Sideways -> Landscape, Flat -> Steady)
+    DisposableEffect(isScreenLocked) {
+        val activity = context as? Activity
+        if (!isScreenLocked) {
+            try {
+                activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            } catch (_: Exception) {
+            }
+        }
+
+        var lastDetectedBucket = -1
+        val orientationListener = object : android.view.OrientationEventListener(
+            context,
+            android.hardware.SensorManager.SENSOR_DELAY_NORMAL
+        ) {
+            override fun onOrientationChanged(degrees: Int) {
+                if (isScreenLocked || degrees == ORIENTATION_UNKNOWN) {
+                    // When phone lies flat (ORIENTATION_UNKNOWN) or screen is locked, keep current orientation steady!
+                    return
+                }
+                val newBucket = when {
+                    degrees >= 335 || degrees <= 25 -> 0    // Upright Portrait ("Sidha")
+                    degrees in 65..115 -> 90                // Sideways Reverse-Landscape
+                    degrees in 155..205 -> 180              // Upside-Down Portrait
+                    degrees in 245..295 -> 270              // Sideways Landscape
+                    else -> -1
+                }
+                if (newBucket != -1 && newBucket != lastDetectedBucket) {
+                    val prevBucket = lastDetectedBucket
+                    lastDetectedBucket = newBucket
+                    val sinceManualMs = System.currentTimeMillis() - lastManualOrientationMs
+                    if (prevBucket != -1 && sinceManualMs > 750L) {
+                        try {
+                            if (activity?.requestedOrientation != android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR) {
+                                activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
+
+        try {
+            if (orientationListener.canDetectOrientation()) {
+                orientationListener.enable()
+            }
+        } catch (_: Exception) {
+        }
+
+        onDispose {
+            try {
+                orientationListener.disable()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -802,12 +926,12 @@ fun VideoPlayerView(
             }
 
             override fun onNotificationCycleSpeed() {
-                val steps = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                val steps = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f, 4.0f)
                 val nextIdx = steps.indexOfFirst { kotlin.math.abs(it - playbackSpeed) < 0.08f }
                     .let { if (it < 0) 1 else (it + 1) % steps.size }
+                baseUserSpeed = steps[nextIdx]
                 playbackSpeed = steps[nextIdx]
-                try { exoPlayerRef?.setPlaybackSpeed(playbackSpeed) } catch (_: Exception) {}
-                applyHardwarePlaybackSpeed(mediaPlayerRef)
+                applyHardwarePlaybackSpeed(mediaPlayerRef, playbackSpeed)
                 postComposeVideoNotification(isPlaying, currentPosMs)
             }
 
@@ -869,7 +993,7 @@ fun VideoPlayerView(
                         .show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
                 }
                 activity?.requestedOrientation =
-                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
             } catch (_: Exception) {
             }
         }
@@ -936,6 +1060,14 @@ fun VideoPlayerView(
         try {
             mediaPlayerRef?.seekTo(clamped.toInt())
         } catch (_: Exception) {
+        }
+        try {
+            rawFallbackMediaPlayerRef?.seekTo(clamped.toInt())
+        } catch (_: Exception) {
+        }
+        // Re-assert active playback speed immediately after seeking so speed never drops back to 1.0x
+        if (isPlaying && playbackSpeed != 1.0f) {
+            applyHardwarePlaybackSpeed(mediaPlayerRef, playbackSpeed)
         }
     }
 
@@ -1272,19 +1404,29 @@ fun VideoPlayerView(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            // Pinch-to-Zoom (50% to 600%)
+            // 2-Finger Pinch-to-Zoom (50% to 600%) — strictly consumes ONLY when 2+ fingers are pinching
+            // so 1-finger press-and-hold speed slide and horizontal seek are never blocked!
             .pointerInput(isScreenLocked) {
                 if (!isScreenLocked) {
-                    detectTransformGestures { _, _, zoom, _ ->
-                        if (zoom != 1f) {
-                            val nextZoom = (zoomScale * zoom).coerceIn(0.5f, 6.0f)
-                            if ((nextZoom == 0.5f || nextZoom == 6.0f) && nextZoom != zoomScale) {
-                                VideoGestureHelper.triggerHapticPulse(context, hostView, HapticPulseType.BOUNDARY_LIMIT)
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                val zoom = event.calculateZoom()
+                                if (zoom != 1f && !zoom.isNaN() && zoom > 0f) {
+                                    val nextZoom = (zoomScale * zoom).coerceIn(0.5f, 6.0f)
+                                    if ((nextZoom == 0.5f || nextZoom == 6.0f) && nextZoom != zoomScale) {
+                                        VideoGestureHelper.triggerHapticPulse(context, hostView, HapticPulseType.BOUNDARY_LIMIT)
+                                    }
+                                    zoomScale = nextZoom
+                                    gestureOverlayText = "Zoom ${(zoomScale * 100).toInt()}%"
+                                    lastInteractionTime = System.currentTimeMillis()
+                                    event.changes.forEach { it.consume() }
+                                }
                             }
-                            zoomScale = nextZoom
-                            gestureOverlayText = "Zoom ${(zoomScale * 100).toInt()}%"
-                            lastInteractionTime = System.currentTimeMillis()
-                        }
+                        } while (event.changes.any { it.pressed })
                     }
                 }
             }
@@ -1297,7 +1439,7 @@ fun VideoPlayerView(
                 getVolume = { volumePercent },
                 getCurrentPositionMs = { currentPosMs },
                 getDurationMs = { totalDurationMs },
-                getPlaybackSpeed = { playbackSpeed },
+                getPlaybackSpeed = { if (isLongPressSpeedActive) playbackSpeed else baseUserSpeed },
                 getIsLongPressSpeedActive = { isLongPressSpeedActive },
                 onSingleTap = {
                     showControls = !showControls
@@ -1327,8 +1469,10 @@ fun VideoPlayerView(
                 },
                 onDynamicSpeedChanged = { newSpeed, isActive, hud ->
                     isLongPressSpeedActive = isActive
-                    playbackSpeed = newSpeed
+                    val effectiveSpeed = if (isActive) newSpeed.coerceIn(0.25f, 8.0f) else baseUserSpeed
+                    playbackSpeed = effectiveSpeed
                     gestureHudState = hud
+                    applyHardwarePlaybackSpeed(mediaPlayerRef, effectiveSpeed)
                 },
                 onGestureEnded = {
                     gestureHudState = null
@@ -2250,6 +2394,83 @@ fun VideoPlayerView(
             }
         }
 
+        // Prominent Floating Top Live Speed Badge & Quick +/- Stepper Pill
+        if ((isLongPressSpeedActive || playbackSpeed != 1.0f) && !isScreenLocked) {
+            val badgeAccent = when {
+                playbackSpeed >= 4.0f -> Color(0xFFFF2A85)
+                playbackSpeed >= 2.0f -> Color(0xFF00E676)
+                else -> Color(0xFF00E5FF)
+            }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = if (showControls) 58.dp else 16.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xE6080D18))
+                    .border(1.5.dp, badgeAccent, RoundedCornerShape(50))
+                    .clickable {
+                        showSpeedDialog = true
+                        lastInteractionTime = System.currentTimeMillis()
+                    }
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Quick -0.25x button
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x28FFFFFF))
+                        .clickable {
+                            val next = ((Math.round((playbackSpeed - 0.25f) * 4f) / 4f)).coerceIn(0.25f, 8.0f)
+                            baseUserSpeed = next
+                            playbackSpeed = next
+                            applyHardwarePlaybackSpeed(mediaPlayerRef, next)
+                            lastInteractionTime = System.currentTimeMillis()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("−", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.FastForward,
+                        contentDescription = null,
+                        tint = badgeAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = String.format(Locale.US, "%.2fx SPEED", playbackSpeed),
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+
+                // Quick +0.25x button
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(badgeAccent.copy(alpha = 0.28f))
+                        .clickable {
+                            val next = ((Math.round((playbackSpeed + 0.25f) * 4f) / 4f)).coerceIn(0.25f, 8.0f)
+                            baseUserSpeed = next
+                            playbackSpeed = next
+                            applyHardwarePlaybackSpeed(mediaPlayerRef, next)
+                            lastInteractionTime = System.currentTimeMillis()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("+", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                }
+            }
+        }
+
         // --- SCREENSHOT-STYLE VERTICAL PILL HUD FOR BRIGHTNESS (Left Swipe) ---
         VerticalVolumeBrightnessPillHud(
             visible = gestureHudState?.mode == LockedGestureMode.VERTICAL_BRIGHTNESS,
@@ -2693,13 +2914,15 @@ fun VideoPlayerView(
                         },
                         onRotateOrientation = {
                             val activity = context as? Activity
+                            lastManualOrientationMs = System.currentTimeMillis()
                             if (isCurrentlyLandscape) {
-                                orientationLabel = "Portrait"
+                                orientationLabel = "Portrait (Auto-Sensor)"
                                 activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
                             } else {
-                                orientationLabel = "Landscape"
+                                orientationLabel = "Landscape (Auto-Sensor)"
                                 activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                             }
+                            gestureOverlayText = "🔄 $orientationLabel"
                             lastInteractionTime = System.currentTimeMillis()
                         },
                         onEnterPipClick = {
@@ -3331,13 +3554,15 @@ fun VideoPlayerView(
                         },
                         Triple(Icons.Default.ScreenRotation, "Screen Rotation", orientationLabel) to {
                             val activity = context as? Activity
+                            lastManualOrientationMs = System.currentTimeMillis()
                             if (isCurrentlyLandscape) {
-                                orientationLabel = "Portrait"
+                                orientationLabel = "Portrait (Auto-Sensor)"
                                 activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
                             } else {
-                                orientationLabel = "Landscape"
+                                orientationLabel = "Landscape (Auto-Sensor)"
                                 activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                             }
+                            gestureOverlayText = "🔄 $orientationLabel"
                         },
                         Triple(Icons.Default.Repeat, "A-B Looper", if (abPointA != null) "Loop Active" else "Loop Off") to {
                             when {
@@ -3539,78 +3764,156 @@ fun VideoPlayerView(
         )
     }
 
-    // --- ACCURATE PLAYBACK SPEED SELECTOR DIALOG (0.25x – 8.0x) ---
+    // --- ENLARGED PLAYBACK SPEED SELECTOR DIALOG (0.25x – 8.0x) ---
     if (showSpeedDialog) {
         val speedOptions = listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f, 6.0f, 8.0f)
+        val dialogAccent = when {
+            playbackSpeed >= 4.0f -> Color(0xFFFF2A85)
+            playbackSpeed >= 2.0f -> Color(0xFF00E676)
+            else -> Color(0xFF00E5FF)
+        }
         AlertDialog(
             onDismissRequest = { showSpeedDialog = false },
-            containerColor = Color(0xFF0F1420),
+            containerColor = Color(0xFF0B101C),
             title = {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Playback Speed", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text(
-                        text = String.format(Locale.US, "%.2fx", playbackSpeed),
-                        color = Color.White,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 18.sp
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Speed,
+                            contentDescription = null,
+                            tint = dialogAccent,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Video Speed Control", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(dialogAccent.copy(alpha = 0.22f))
+                            .border(1.2.dp, dialogAccent, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = String.format(Locale.US, "%.2fx", playbackSpeed),
+                            color = Color.White,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 20.sp
+                        )
+                    }
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text(
-                        text = "Select preset or drag slider (0.25x to 8.0x Turbo)",
-                        color = Color.White.copy(alpha = 0.7f),
-                        fontSize = 12.sp
+                        text = "Tip: Long-press video & slide Left/Right for instant 0.25x – 8.0x speed!",
+                        color = dialogAccent.copy(alpha = 0.9f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
+
+                    // Big -0.25x / Reset 1.0x / +0.25x Quick Stepper Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                val next = (Math.round((playbackSpeed - 0.25f) * 20f) / 20f).coerceIn(0.25f, 8.0f)
+                                baseUserSpeed = next
+                                playbackSpeed = next
+                                applyHardwarePlaybackSpeed(mediaPlayerRef, next)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0x28FFFFFF)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                        ) {
+                            Text("− 0.25x", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                baseUserSpeed = 1.0f
+                                playbackSpeed = 1.0f
+                                applyHardwarePlaybackSpeed(mediaPlayerRef, 1.0f)
+                            },
+                            modifier = Modifier.height(46.dp)
+                        ) {
+                            Text("1.0x Normal", color = dialogAccent, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                        }
+
+                        Button(
+                            onClick = {
+                                val next = (Math.round((playbackSpeed + 0.25f) * 20f) / 20f).coerceIn(0.25f, 8.0f)
+                                baseUserSpeed = next
+                                playbackSpeed = next
+                                applyHardwarePlaybackSpeed(mediaPlayerRef, next)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = dialogAccent),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                        ) {
+                            Text("+ 0.25x", color = Color.Black, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                        }
+                    }
 
                     // Continuous Slider from 0.25f to 8.0f
                     Slider(
                         value = playbackSpeed.coerceIn(0.25f, 8.0f),
                         onValueChange = { newSp ->
-                            playbackSpeed = (Math.round(newSp * 20f) / 20f).coerceIn(0.25f, 8.0f)
-                            applyHardwarePlaybackSpeed(mediaPlayerRef)
+                            val rounded = (Math.round(newSp * 20f) / 20f).coerceIn(0.25f, 8.0f)
+                            baseUserSpeed = rounded
+                            playbackSpeed = rounded
+                            applyHardwarePlaybackSpeed(mediaPlayerRef, rounded)
                         },
                         valueRange = 0.25f..8.0f,
                         colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = Color.White,
+                            thumbColor = dialogAccent,
+                            activeTrackColor = dialogAccent,
                             inactiveTrackColor = Color(0x38FFFFFF)
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    // Preset Chips (4 per row)
+                    // Enlarged Preset Chips (4 per row)
                     for (row in speedOptions.chunked(4)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             row.forEach { sp ->
-                                val isSelected = Math.abs(playbackSpeed - sp) < 0.05f
+                                val isSelected = kotlin.math.abs(playbackSpeed - sp) < 0.04f
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (isSelected) Color.White else Color(0x28FFFFFF))
-                                        .border(1.dp, if (isSelected) Color.White else Color(0x33FFFFFF), RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (isSelected) dialogAccent else Color(0x24FFFFFF))
+                                        .border(
+                                            1.2.dp,
+                                            if (isSelected) Color.White else Color(0x38FFFFFF),
+                                            RoundedCornerShape(12.dp)
+                                        )
                                         .clickable {
+                                            baseUserSpeed = sp
                                             playbackSpeed = sp
-                                            applyHardwarePlaybackSpeed(mediaPlayerRef)
-                                            gestureOverlayText = "⚡ ${sp}x"
+                                            applyHardwarePlaybackSpeed(mediaPlayerRef, sp)
+                                            gestureOverlayText = "⚡ ${sp}x Speed"
                                         }
-                                        .padding(vertical = 8.dp),
+                                        .padding(vertical = 11.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = "${sp}x",
                                         color = if (isSelected) Color.Black else Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.5.sp
                                     )
                                 }
                             }
@@ -3620,7 +3923,7 @@ fun VideoPlayerView(
             },
             confirmButton = {
                 TextButton(onClick = { showSpeedDialog = false }) {
-                    Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Done", color = dialogAccent, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
                 }
             }
         )

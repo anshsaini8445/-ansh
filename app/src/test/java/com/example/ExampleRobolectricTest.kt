@@ -42,4 +42,43 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("me_saved_mascots_section").assertExists()
     }
+
+    @Test
+    fun `live square QR generator encodes Sync Party and Hybrid Share payloads and decodes 100 percent via QrBarcodeDecoderHelper`() {
+        val payloads = listOf(
+            "HMP1|192.168.43.1|49321|49322|7842|Samsung_Galaxy",
+            "HYBRIDSHARE|Samsung SM-A515F|192.168.43.1|49218"
+        )
+        for (payload in payloads) {
+            val matrix = com.example.helpers.WifiDirectTransferEngine.generateLiveQrMatrix(payload)
+            val rows = matrix.size
+            assertTrue("QR matrix must be non-empty square", rows >= 21)
+            val quiet = 4
+            val scale = 8
+            val totalModules = rows + quiet * 2
+            val imgSize = totalModules * scale
+            val yPlane = ByteArray(imgSize * imgSize) { 255.toByte() }
+
+            for (r in 0 until rows) {
+                for (c in 0 until rows) {
+                    val lum = if (matrix[r][c]) 12.toByte() else 250.toByte()
+                    val startY = (r + quiet) * scale
+                    val startX = (c + quiet) * scale
+                    for (dy in 0 until scale) {
+                        for (dx in 0 until scale) {
+                            yPlane[(startY + dy) * imgSize + (startX + dx)] = lum
+                        }
+                    }
+                }
+            }
+
+            val decoded = com.example.helpers.QrBarcodeDecoderHelper.decodeYPlaneBytes(
+                yBytes = yPlane,
+                width = imgSize,
+                height = imgSize,
+                rowStride = imgSize
+            )
+            assertEquals(payload, decoded)
+        }
+    }
 }

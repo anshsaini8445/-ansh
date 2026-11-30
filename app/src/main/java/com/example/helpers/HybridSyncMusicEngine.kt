@@ -983,24 +983,42 @@ object HybridSyncMusicEngine {
         var socket: DatagramSocket? = null
         try {
             socket = DatagramSocket().apply { broadcast = true }
+            var cycle = 0
             while (isActive && _role.value == SyncPartyRole.HOST) {
+                val freshIp = WifiDirectTransferEngine.getLocalWifiIpAddress(context)
+                if (freshIp.isNotBlank() && freshIp != "127.0.0.1" && freshIp != _hostIpAddress.value) {
+                    _hostIpAddress.value = freshIp
+                }
                 val ip = _hostIpAddress.value
                 if (ip.isNotBlank() && ip != "127.0.0.1") {
                     val hostName = getLocalDeviceName().replace("|", "")
                     val title = hostCurrentTrack?.cleanTitle?.replace("|", "") ?: "Ready to Play"
                     val msg = "HYBRID_PARTY_BEACON|$APP_SIGNATURE|${_roomCode.value}|$hostName|$ip|$SYNC_CTRL_PORT|$SYNC_STREAM_PORT|$title|${activeHostClients.size}|$MAX_GUEST_DEVICES"
                     val bytes = msg.toByteArray(Charsets.UTF_8)
+                    val prefix = ip.substringBeforeLast('.')
                     val targets = listOfNotNull(
                         runCatching { InetAddress.getByName("255.255.255.255") }.getOrNull(),
-                        runCatching { InetAddress.getByName("${ip.substringBeforeLast('.')}.255") }.getOrNull()
+                        runCatching { InetAddress.getByName("$prefix.255") }.getOrNull()
                     )
                     for (addr in targets) {
                         runCatching {
                             socket.send(DatagramPacket(bytes, bytes.size, addr, SYNC_BEACON_UDP_PORT))
                         }
                     }
+                    // Also unicast UDP beacon across active DHCP range so hotspots that drop broadcast still deliver it
+                    val startOctet = ((cycle % 5) * 50) + 1
+                    val endOctet = (startOctet + 49).coerceAtMost(254)
+                    for (octet in startOctet..endOctet) {
+                        val candidate = "$prefix.$octet"
+                        if (candidate != ip) {
+                            runCatching {
+                                socket.send(DatagramPacket(bytes, bytes.size, InetAddress.getByName(candidate), SYNC_BEACON_UDP_PORT))
+                            }
+                        }
+                    }
                 }
-                delay(1200L)
+                cycle++
+                delay(850L)
             }
         } catch (_: Exception) {
         } finally {
@@ -1213,9 +1231,11 @@ object HybridSyncMusicEngine {
                         setReferenceCounted(true)
                         acquire()
                     }
-                    udpSocket = DatagramSocket(SYNC_BEACON_UDP_PORT).apply {
+                    udpSocket = DatagramSocket(null).apply {
                         reuseAddress = true
-                        soTimeout = 1500
+                        broadcast = true
+                        soTimeout = 1200
+                        bind(InetSocketAddress(SYNC_BEACON_UDP_PORT))
                     }
                     val buf = ByteArray(1024)
                     while (isActive && _role.value == SyncPartyRole.IDLE) {
@@ -1225,9 +1245,15 @@ object HybridSyncMusicEngine {
                             val msg = String(pkt.data, 0, pkt.length, Charsets.UTF_8).trim()
                             val p = msg.split("|")
                             if (p.size >= 10 && p[0] == "HYBRID_PARTY_BEACON" && p[1] == APP_SIGNATURE) {
+                                val pktIp = pkt.address?.hostAddress.orEmpty()
+                                val resolvedHostIp = if (pktIp.isNotBlank() && pktIp != "127.0.0.1" && pktIp != "0.0.0.0") {
+                                    pktIp
+                                } else {
+                                    p[4]
+                                }
                                 val party = DiscoveredSyncParty(
                                     hostName = p[3],
-                                    hostIp = p[4].ifBlank { pkt.address?.hostAddress.orEmpty() },
+                                    hostIp = resolvedHostIp,
                                     ctrlPort = p[5].toIntOrNull() ?: SYNC_CTRL_PORT,
                                     streamPort = p[6].toIntOrNull() ?: SYNC_STREAM_PORT,
                                     roomCode = p[2],
@@ -1251,25 +1277,18 @@ object HybridSyncMusicEngine {
                 }
             }
 
-            // 2. Active Fast Subnet TCP Probe on port 49321 (instantly finds Hotspot gateway 192.168.43.1, 192.168.137.1, etc.)
-            val myIp = WifiDirectTransferEngine.getLocalWifiIpAddress(context)
-            val prefix = if (myIp.count { it == '.' } == 3) myIp.substringBeforeLast('.') else "192.168.43"
-            val priorityIps = buildList {
-                add("$prefix.1")
-                add("192.168.43.1")
-                add("192.168.49.1")
-                add("192.168.137.1")
-                for (i in 2..254) {
-                    val candidate = "$prefix.$i"
-                    if (candidate != myIp) add(candidate)
-                }
-            }.distinct()
+            // 2. Continuous Active Fast Subnet TCP Probe on port 49321:
+            // Probes the exact Wi-Fi DHCP gateway (Hotspot host IP!) FIRST in < 50ms, then sweeps all active LAN /24 IPs,
+            // repeating every 2.2 seconds while the Join screen is open so a Host started at any time appears immediately!
+            while (isActive && _role.value == SyncPartyRole.IDLE) {
+                _isScanningParties.value = true
+                val myIp = WifiDirectTransferEngine.getLocalWifiIpAddress(context)
+                val priorityIps = WifiDirectTransferEngine.getPriorityDiscoveryTargets(context, myIp)
 
-            val batches = priorityIps.chunked(32)
-            for (batch in batches) {
-                if (!isActive || _role.value != SyncPartyRole.IDLE) break
+                // Instant burst for top 8 gateway / hotspot host IPs
+                val topGateways = priorityIps.take(8)
                 coroutineScope {
-                    batch.map { targetIp ->
+                    topGateways.map { targetIp ->
                         async(Dispatchers.IO) {
                             probeHostTcp(targetIp, SYNC_CTRL_PORT)
                         }
@@ -1280,9 +1299,28 @@ object HybridSyncMusicEngine {
                         }
                     }
                 }
+
+                // Sweep remaining /24 subnet candidates in fast batches of 48 sockets
+                val batches = priorityIps.drop(8).chunked(48)
+                for (batch in batches) {
+                    if (!isActive || _role.value != SyncPartyRole.IDLE) break
+                    coroutineScope {
+                        batch.map { targetIp ->
+                            async(Dispatchers.IO) {
+                                probeHostTcp(targetIp, SYNC_CTRL_PORT)
+                            }
+                        }.awaitAll().filterNotNull().forEach { party ->
+                            synchronized(foundMap) {
+                                foundMap[party.hostIp] = party
+                                _discoveredParties.value = foundMap.values.toList()
+                            }
+                        }
+                    }
+                }
+                delay(2200L)
             }
             _isScanningParties.value = false
-            udpJob.join()
+            udpJob.cancel()
         }
     }
 
@@ -1296,8 +1334,8 @@ object HybridSyncMusicEngine {
         var sock: Socket? = null
         return try {
             sock = Socket()
-            sock.connect(InetSocketAddress(ip, port), 260)
-            sock.soTimeout = 450
+            sock.connect(InetSocketAddress(ip, port), 220)
+            sock.soTimeout = 350
             val out = sock.getOutputStream()
             out.write("PROBE|$APP_SIGNATURE\n".toByteArray(Charsets.UTF_8))
             out.flush()

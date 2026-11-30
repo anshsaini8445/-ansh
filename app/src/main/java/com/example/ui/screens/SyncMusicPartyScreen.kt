@@ -218,6 +218,8 @@ fun SyncMusicPartyScreen(
     var showSequentialPermWizard by remember { mutableStateOf(false) }
     var pendingPermForJoin by remember { mutableStateOf(false) }
     var lastAutoPromptedSyncPermKey by remember { mutableStateOf<String?>(null) }
+    var activePromptingSyncPermKey by remember { mutableStateOf<String?>(null) }
+    val answeredSyncPermKeys = remember { mutableStateListOf<String>() }
 
     fun refreshPartyPermissions() {
         hasCameraPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -233,6 +235,12 @@ fun SyncMusicPartyScreen(
     val multiPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
+        activePromptingSyncPermKey?.let { key ->
+            if (key !in answeredSyncPermKeys) {
+                answeredSyncPermKeys.add(key)
+            }
+        }
+        activePromptingSyncPermKey = null
         refreshPartyPermissions()
     }
 
@@ -240,25 +248,28 @@ fun SyncMusicPartyScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasCameraPermission = granted
+        if ("SYNC_CAMERA_QR" !in answeredSyncPermKeys) {
+            answeredSyncPermKeys.add("SYNC_CAMERA_QR")
+        }
         refreshPartyPermissions()
     }
 
     fun getMissingSequentialSyncPermSteps(forJoin: Boolean): List<SequentialSyncPermStep> {
         val steps = mutableListOf<SequentialSyncPermStep>()
         val wifiPerms = WifiDirectTransferEngine.getRequiredWifiPermissions()
-        if (!hasWifiPermission && wifiPerms.isNotEmpty()) {
+        if (!hasWifiPermission && wifiPerms.isNotEmpty() && "SYNC_WIFI_NEARBY" !in answeredSyncPermKeys) {
             steps.add(
                 SequentialSyncPermStep(
                     key = "SYNC_WIFI_NEARBY",
                     icon = Icons.Default.Wifi,
-                    title = if (isHindi) "Wi-Fi और नज़दीकी डिवाइस अनुमति" else "Nearby Wi-Fi Devices Permission",
+                    title = if (isHindi) "नज़दीकी Wi-Fi डिवाइस अनुमति" else "Nearby Wi-Fi Devices Permission",
                     subtitle = if (isHindi) "हाई-स्पीड सिंक म्यूज़िक कनेक्शन के लिए" else "For direct zero-drift multi-phone audio sync",
                     permissions = wifiPerms
                 )
             )
         }
         val locPerms = WifiDirectTransferEngine.getRequiredLocationPermissions()
-        if (!hasLocationPermission && locPerms.isNotEmpty()) {
+        if (!hasLocationPermission && locPerms.isNotEmpty() && "SYNC_LOCATION_NEARBY" !in answeredSyncPermKeys) {
             steps.add(
                 SequentialSyncPermStep(
                     key = "SYNC_LOCATION_NEARBY",
@@ -269,7 +280,7 @@ fun SyncMusicPartyScreen(
                 )
             )
         }
-        if (forJoin && !hasCameraPermission) {
+        if (forJoin && !hasCameraPermission && "SYNC_CAMERA_QR" !in answeredSyncPermKeys) {
             steps.add(
                 SequentialSyncPermStep(
                     key = "SYNC_CAMERA_QR",
@@ -286,13 +297,21 @@ fun SyncMusicPartyScreen(
     fun finishSequentialPermWizardAndProceed() {
         showSequentialPermWizard = false
         lastAutoPromptedSyncPermKey = null
+        activePromptingSyncPermKey = null
         val pending = pendingActionAfterPerm
         pendingActionAfterPerm = null
         pending?.invoke()
     }
 
-    // Auto-hide sequential permission wizard & auto-advance the instant all required steps are granted!
-    LaunchedEffect(showSequentialPermWizard, hasWifiPermission, hasLocationPermission, hasCameraPermission, pendingPermForJoin) {
+    // Auto-hide sequential permission wizard & auto-advance the instant all required steps are granted or answered!
+    LaunchedEffect(
+        showSequentialPermWizard,
+        hasWifiPermission,
+        hasLocationPermission,
+        hasCameraPermission,
+        answeredSyncPermKeys.size,
+        pendingPermForJoin
+    ) {
         if (showSequentialPermWizard) {
             val remaining = getMissingSequentialSyncPermSteps(pendingPermForJoin)
             if (remaining.isEmpty()) {
@@ -303,6 +322,7 @@ fun SyncMusicPartyScreen(
 
     fun runWithCorePartyPermissions(forJoin: Boolean = false, action: () -> Unit) {
         refreshPartyPermissions()
+        answeredSyncPermKeys.clear()
         val missingSteps = getMissingSequentialSyncPermSteps(forJoin)
         if (missingSteps.isEmpty()) {
             action()
@@ -310,6 +330,7 @@ fun SyncMusicPartyScreen(
             pendingPermForJoin = forJoin
             pendingActionAfterPerm = action
             lastAutoPromptedSyncPermKey = null
+            activePromptingSyncPermKey = null
             showSequentialPermWizard = true
         }
     }
@@ -674,9 +695,14 @@ fun SyncMusicPartyScreen(
                         LaunchedEffect(currentStep?.key) {
                             if (currentStep != null && lastAutoPromptedSyncPermKey != currentStep.key) {
                                 lastAutoPromptedSyncPermKey = currentStep.key
-                                kotlinx.coroutines.delay(140L)
+                                activePromptingSyncPermKey = currentStep.key
+                                kotlinx.coroutines.delay(110L)
                                 runCatching {
                                     multiPermLauncher.launch(currentStep.permissions)
+                                }.onFailure {
+                                    if (currentStep.key !in answeredSyncPermKeys) {
+                                        answeredSyncPermKeys.add(currentStep.key)
+                                    }
                                 }
                             } else if (currentStep == null) {
                                 finishSequentialPermWizardAndProceed()
@@ -758,8 +784,13 @@ fun SyncMusicPartyScreen(
 
                                     Button(
                                         onClick = {
+                                            activePromptingSyncPermKey = currentStep.key
                                             runCatching {
                                                 multiPermLauncher.launch(currentStep.permissions)
+                                            }.onFailure {
+                                                if (currentStep.key !in answeredSyncPermKeys) {
+                                                    answeredSyncPermKeys.add(currentStep.key)
+                                                }
                                             }
                                         },
                                         colors = ButtonDefaults.buttonColors(
@@ -2656,8 +2687,8 @@ private fun SyncCameraQrScannerBox(
     onOpticalBarcodeLocked: () -> Unit
 ) {
     val currentOnQrDecoded by rememberUpdatedState(onQrPayloadDecoded)
+    @Suppress("UNUSED_VARIABLE")
     val currentOnLocked by rememberUpdatedState(onOpticalBarcodeLocked)
-    var hasTriggered by remember { mutableStateOf(false) }
     val scanAnim = rememberInfiniteTransition(label = "qr_laser")
     val laserPos by scanAnim.animateFloat(
         initialValue = 0.12f,
@@ -2673,7 +2704,10 @@ private fun SyncCameraQrScannerBox(
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
-                val previewView = PreviewView(ctx)
+                val previewView = PreviewView(ctx).apply {
+                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                }
                 val executor = Executors.newSingleThreadExecutor()
                 val future = ProcessCameraProvider.getInstance(ctx)
                 future.addListener({
@@ -2685,46 +2719,14 @@ private fun SyncCameraQrScannerBox(
                         val analysis = ImageAnalysis.Builder()
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                             .build()
-                        var consecutiveHighContrast = 0
+                        var lastTriggerMs = 0L
                         analysis.setAnalyzer(executor) { imageProxy ->
                             try {
-                                if (!hasTriggered) {
-                                    val decodedText = QrBarcodeDecoderHelper.decodeImageProxy(imageProxy)
-                                    if (!decodedText.isNullOrBlank()) {
-                                        hasTriggered = true
-                                        previewView.post { currentOnQrDecoded(decodedText) }
-                                    } else {
-                                        val plane = imageProxy.planes.firstOrNull()
-                                        if (plane != null) {
-                                            val buf = plane.buffer
-                                            val w = imageProxy.width
-                                            val h = imageProxy.height
-                                            val rowStride = plane.rowStride
-                                            val midRow = h / 2
-                                            var transitions = 0
-                                            var prevDark = false
-                                            val startX = w / 4
-                                            val endX = (w * 3) / 4
-                                            for (x in startX until endX step 3) {
-                                                val idx = midRow * rowStride + x
-                                                if (idx < buf.limit()) {
-                                                    val luma = buf.get(idx).toInt() and 0xFF
-                                                    val isDark = luma < 110
-                                                    if (x > startX && isDark != prevDark) transitions++
-                                                    prevDark = isDark
-                                                }
-                                            }
-                                            if (transitions >= 18) {
-                                                consecutiveHighContrast++
-                                                if (consecutiveHighContrast >= 5) {
-                                                    hasTriggered = true
-                                                    previewView.post { currentOnLocked() }
-                                                }
-                                            } else {
-                                                consecutiveHighContrast = (consecutiveHighContrast - 1).coerceAtLeast(0)
-                                            }
-                                        }
-                                    }
+                                val now = System.currentTimeMillis()
+                                val decodedText = QrBarcodeDecoderHelper.decodeImageProxy(imageProxy)
+                                if (!decodedText.isNullOrBlank() && now - lastTriggerMs > 1200L) {
+                                    lastTriggerMs = now
+                                    previewView.post { currentOnQrDecoded(decodedText) }
                                 }
                             } catch (_: Exception) {
                             } finally {

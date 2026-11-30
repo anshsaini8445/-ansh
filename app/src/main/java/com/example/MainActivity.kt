@@ -128,6 +128,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         handleNotificationLaunchIntent(intent)
         try {
+            requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        } catch (_: Throwable) {
+        }
+        try {
             enableEdgeToEdge()
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                 window.attributes = window.attributes.apply {

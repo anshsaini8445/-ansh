@@ -302,13 +302,23 @@ fun ShareKaroTransferScreen(
         }
     }
 
-    // Sequential One-by-One Permission Wizard State
+    // Sequential One-by-One Permission Wizard State (marks each answered step immediately so it NEVER hangs!)
     var pendingActionAfterPermissions by remember { mutableStateOf<(() -> Unit)?>(null) }
     var lastAutoPromptedStepKey by remember { mutableStateOf<String?>(null) }
+    var activePromptingStepKey by remember { mutableStateOf<String?>(null) }
+    val answeredPermStepKeys = remember { mutableStateListOf<String>() }
+    // Sub-tab inside RECEIVE_LIVE_QR: 0 = Single Live Square QR Code (default, no radar!), 1 = Scan / Mini Radar
+    var receiveSubTab by remember { mutableIntStateOf(0) }
 
     val multiPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
+        activePromptingStepKey?.let { key ->
+            if (key !in answeredPermStepKeys) {
+                answeredPermStepKeys.add(key)
+            }
+        }
+        activePromptingStepKey = null
         refreshAllPermissionsAndRadios()
         val action = pendingActionAfterPermissions
         pendingActionAfterPermissions = null
@@ -319,6 +329,9 @@ fun ShareKaroTransferScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasCameraPermission = granted
+        if ("CAMERA_QR" !in answeredPermStepKeys) {
+            answeredPermStepKeys.add("CAMERA_QR")
+        }
         refreshAllPermissionsAndRadios()
         if (!granted) {
             Toast.makeText(
@@ -348,24 +361,24 @@ fun ShareKaroTransferScreen(
     }
 
     // Build the ordered list of sequential 1-by-1 permission steps for the target display.
-    // As soon as a step's permission is granted, that step is immediately removed from this list!
+    // As soon as a step is granted OR answered by the user, that step is immediately removed from this list!
     fun getMissingSequentialPermSteps(target: HybridShareStage): List<SequentialSharePermStep> {
         val raw = mutableListOf<Triple<String, Pair<ImageVector, Array<String>>, Pair<String, String>>>()
 
         val wifiPerms = WifiDirectTransferEngine.getRequiredWifiPermissions()
-        if (!hasWifiPerm && wifiPerms.isNotEmpty()) {
+        if (!hasWifiPerm && wifiPerms.isNotEmpty() && "WIFI_NEARBY" !in answeredPermStepKeys) {
             raw.add(
                 Triple(
                     "WIFI_NEARBY",
                     Icons.Default.Wifi to wifiPerms,
-                    (if (isHindi) "Wi-Fi और नज़दीकी डिवाइस अनुमति" else "Nearby Wi-Fi Devices Permission") to
+                    (if (isHindi) "नज़दीकी Wi-Fi डिवाइस अनुमति" else "Nearby Wi-Fi Devices Permission") to
                         (if (isHindi) "हाई-स्पीड डायरेक्ट ट्रांसफर के लिए अनुमति दें" else "Allow direct high-speed Wi-Fi connection")
                 )
             )
         }
 
         val locPerms = WifiDirectTransferEngine.getRequiredLocationPermissions()
-        if (!hasLocationPerm && locPerms.isNotEmpty()) {
+        if (!hasLocationPerm && locPerms.isNotEmpty() && "LOCATION_NEARBY" !in answeredPermStepKeys) {
             raw.add(
                 Triple(
                     "LOCATION_NEARBY",
@@ -376,8 +389,7 @@ fun ShareKaroTransferScreen(
             )
         }
 
-        // For Send / Join (Scanner + Mini Radar), also include Camera in the 1-by-1 sequential flow
-        if (target == HybridShareStage.SEND_CONNECT_RADAR && !hasCameraPermission) {
+        if (!hasCameraPermission && "CAMERA_QR" !in answeredPermStepKeys) {
             raw.add(
                 Triple(
                     "CAMERA_QR",
@@ -406,17 +418,27 @@ fun ShareKaroTransferScreen(
         val target = pendingTargetStageAfterPerm ?: HybridShareStage.RECEIVE_LIVE_QR
         pendingTargetStageAfterPerm = null
         lastAutoPromptedStepKey = null
+        activePromptingStepKey = null
         if (target == HybridShareStage.SEND_CONNECT_RADAR) {
-            // Joiner / Sender opens directly on Mini Compact Radar + Square QR Scanner
-            connectMethodTab = 1
+            // Always open directly on the Single Square Live QR Code first so the barcode is immediately visible!
+            connectMethodTab = 0
+        } else if (target == HybridShareStage.RECEIVE_LIVE_QR) {
+            receiveSubTab = 0
         }
         stage = target
     }
 
     // AUTO-ADVANCE & AUTO-HIDE PERMISSION GATE:
-    // The instant all sequential permissions for the target display are granted, remove PERMISSION_GATE
+    // The instant all sequential permissions for the target display are granted or answered, remove PERMISSION_GATE
     // and transition automatically to the next display!
-    LaunchedEffect(stage, hasWifiPerm, hasLocationPerm, hasCameraPermission, pendingTargetStageAfterPerm) {
+    LaunchedEffect(
+        stage,
+        hasWifiPerm,
+        hasLocationPerm,
+        hasCameraPermission,
+        answeredPermStepKeys.size,
+        pendingTargetStageAfterPerm
+    ) {
         if (stage == HybridShareStage.PERMISSION_GATE) {
             val target = pendingTargetStageAfterPerm ?: HybridShareStage.RECEIVE_LIVE_QR
             val remaining = getMissingSequentialPermSteps(target)
@@ -426,29 +448,33 @@ fun ShareKaroTransferScreen(
         }
     }
 
-    // Periodic 2.5s live monitor on Dispatchers.IO so IP & radio toggles stay fresh
+    // Periodic 2.0s live monitor on Dispatchers.IO so IP & radio toggles stay fresh
     LaunchedEffect(stage) {
         while (true) {
             refreshAllPermissionsAndRadios()
-            delay(2500L)
+            delay(2000L)
         }
     }
 
     // Sequential 1-by-1 Permission Gate Entry:
     // If all required permissions for targetStage are already granted -> jumps immediately (0ms).
-    // Otherwise opens PERMISSION_GATE which prompts one permission at a time, hides each as granted,
+    // Otherwise opens PERMISSION_GATE which prompts one permission at a time, hides each as answered,
     // and auto-navigates to targetStage once complete!
     fun enterStageWithPermissionGate(targetStage: HybridShareStage) {
         refreshAllPermissionsAndRadios()
+        answeredPermStepKeys.clear()
         val missingSteps = getMissingSequentialPermSteps(targetStage)
         if (missingSteps.isEmpty()) {
             if (targetStage == HybridShareStage.SEND_CONNECT_RADAR) {
-                connectMethodTab = 1
+                connectMethodTab = 0
+            } else if (targetStage == HybridShareStage.RECEIVE_LIVE_QR) {
+                receiveSubTab = 0
             }
             stage = targetStage
         } else {
             pendingTargetStageAfterPerm = targetStage
             lastAutoPromptedStepKey = null
+            activePromptingStepKey = null
             stage = HybridShareStage.PERMISSION_GATE
         }
     }
@@ -499,7 +525,7 @@ fun ShareKaroTransferScreen(
     var currentSpeedMbps by remember { mutableFloatStateOf(0f) }
     val transferItems = remember { mutableStateListOf<TransferQueueEntry>() }
 
-    // Real discovered Receiver phones on local Wi-Fi / Hotspot via UDP beacon + Active TCP Subnet Radar
+    // Real discovered nearby phones on local Wi-Fi / Hotspot via UDP beacon + Active TCP Subnet Radar
     val discoveredPeers = remember { mutableStateListOf<DiscoveredPeerDevice>() }
 
     // Strictly ONE Unified Square Live QR Code Matrix (Zero 2nd QR, Zero Flat 1D Barcode!)
@@ -511,6 +537,7 @@ fun ShareKaroTransferScreen(
     }
 
     fun registerDiscoveredPeer(peer: DiscoveredPeerDevice) {
+        if (peer.ipAddress.isBlank() || peer.ipAddress == localIpAddress || peer.ipAddress == "127.0.0.1") return
         val existingIdx = discoveredPeers.indexOfFirst { it.ipAddress == peer.ipAddress }
         if (existingIdx >= 0) {
             discoveredPeers[existingIdx] = peer
@@ -523,10 +550,14 @@ fun ShareKaroTransferScreen(
         if (isScanningSubnet) return
         isScanningSubnet = true
         scope.launch {
-            localIpAddress = WifiDirectTransferEngine.getLocalWifiIpAddress(context)
+            val freshIp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                WifiDirectTransferEngine.getLocalWifiIpAddress(context)
+            }
+            if (freshIp.isNotBlank()) localIpAddress = freshIp
             WifiDirectTransferEngine.scanSubnetForActivePeers(
                 localIp = localIpAddress,
                 port = transferPort,
+                context = context,
                 onPeerDiscovered = { peer ->
                     registerDiscoveredPeer(peer)
                 }
@@ -588,12 +619,46 @@ fun ShareKaroTransferScreen(
             isConnectingHandshake = false
             if (!success && stage != HybridShareStage.CONNECTED_TRANSFER) {
                 connectionErrorText = if (isHindi) {
-                    "रिसीवर फ़ोन (${peer.ipAddress}) से कनेक्ट नहीं हो सका। सुनिश्चित करें कि दूसरे फ़ोन पर 'Receive' खुला है और दोनों एक ही Wi-Fi या Hotspot से जुड़े हैं।"
+                    "दूसरे फ़ोन (${peer.ipAddress}) से कनेक्ट नहीं हो सका। सुनिश्चित करें कि दूसरे फ़ोन पर 'Receive' खुला है और दोनों एक ही Wi-Fi या Hotspot से जुड़े हैं।"
                 } else {
-                    "Could not connect to Receiver (${peer.ipAddress}). Ensure the other phone has 'Receive' open on the same Wi-Fi or Hotspot."
+                    "Could not connect to peer (${peer.ipAddress}). Ensure the other phone has 'Receive' open on the same Wi-Fi or Hotspot."
                 }
             } else if (success) {
                 currentSpeedMbps = 0f
+            }
+        }
+    }
+
+    // Allows a Receiver phone to initiate connection by scanning the Sender's QR code or tapping the Sender on the Receiver's Mini Radar!
+    fun connectFromReceiverToSender(senderPeer: DiscoveredPeerDevice) {
+        if (isConnectingHandshake) return
+        isConnectingHandshake = true
+        connectionErrorText = null
+        scope.launch {
+            val freshIp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                WifiDirectTransferEngine.getLocalWifiIpAddress(context)
+            }
+            if (freshIp.isNotBlank()) localIpAddress = freshIp
+            val pulled = WifiDirectTransferEngine.requestSenderToPushFiles(
+                senderIp = senderPeer.ipAddress,
+                senderPort = senderPeer.port,
+                receiverDeviceName = localDeviceName,
+                receiverIp = localIpAddress,
+                receiverPort = transferPort
+            )
+            isConnectingHandshake = false
+            if (pulled) {
+                Toast.makeText(
+                    context,
+                    if (isHindi) "✅ सेंडर फ़ोन से जुड़ गया! फ़ाइलें आ रही हैं..." else "✅ Connected to Sender! Receiving files...",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                connectionErrorText = if (isHindi) {
+                    "सेंडर फ़ोन (${senderPeer.ipAddress}) से कनेक्ट नहीं हो सका। सुनिश्चित करें कि दोनों एक ही Hotspot/Wi-Fi पर हैं।"
+                } else {
+                    "Could not reach Sender (${senderPeer.ipAddress}). Make sure both phones are on the same Hotspot/Wi-Fi."
+                }
             }
         }
     }
@@ -643,14 +708,63 @@ fun ShareKaroTransferScreen(
         }
     }
 
-    // 2. Receiver UDP Presence Broadcast (runs only while waiting on Live QR screen)
-    LaunchedEffect(stage == HybridShareStage.RECEIVE_LIVE_QR, localIpAddress) {
-        if (stage == HybridShareStage.RECEIVE_LIVE_QR) {
-            WifiDirectTransferEngine.broadcastReceiverPresence(
-                deviceName = localDeviceName,
-                localIp = localIpAddress,
-                tcpPort = transferPort
-            )
+    // 2. UDP Presence Broadcast + Background Discovery on BOTH Send & Receive screens!
+    LaunchedEffect(stage == HybridShareStage.RECEIVE_LIVE_QR || stage == HybridShareStage.SEND_CONNECT_RADAR, localIpAddress) {
+        if (stage == HybridShareStage.RECEIVE_LIVE_QR || stage == HybridShareStage.SEND_CONNECT_RADAR) {
+            connectionErrorText = null
+            // A. Broadcast our presence over UDP + direct gateway unicasts
+            launch {
+                WifiDirectTransferEngine.broadcastReceiverPresence(
+                    deviceName = localDeviceName,
+                    localIp = localIpAddress,
+                    tcpPort = transferPort,
+                    context = context
+                )
+            }
+            // B. Listen for UDP beacons from the other phone
+            launch {
+                WifiDirectTransferEngine.listenForReceiverBeacons(
+                    context = context,
+                    localIp = localIpAddress,
+                    onPeerDiscovered = { peer ->
+                        registerDiscoveredPeer(peer)
+                    }
+                )
+            }
+            // C. If we are the Sender waiting on SEND_CONNECT_RADAR, run Sender Control Server so Receiver can scan our QR or tap us on Radar!
+            if (stage == HybridShareStage.SEND_CONNECT_RADAR) {
+                launch {
+                    WifiDirectTransferEngine.startSenderControlServer(
+                        context = context,
+                        senderDeviceName = localDeviceName,
+                        port = transferPort,
+                        onReceiverRequestedPull = { receiverPeer ->
+                            registerDiscoveredPeer(receiverPeer)
+                            connectAndSendToRealPeer(receiverPeer)
+                        }
+                    )
+                }
+            }
+            // D. Continuously sweep priority DHCP gateway (Hotspot host!) + active LAN /24 every 2.5 seconds
+            launch {
+                while (stage == HybridShareStage.RECEIVE_LIVE_QR || stage == HybridShareStage.SEND_CONNECT_RADAR) {
+                    isScanningSubnet = true
+                    val freshIp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        WifiDirectTransferEngine.getLocalWifiIpAddress(context)
+                    }
+                    if (freshIp.isNotBlank()) localIpAddress = freshIp
+                    WifiDirectTransferEngine.scanSubnetForActivePeers(
+                        localIp = localIpAddress,
+                        port = transferPort,
+                        context = context,
+                        onPeerDiscovered = { peer ->
+                            registerDiscoveredPeer(peer)
+                        }
+                    )
+                    isScanningSubnet = false
+                    delay(2500L)
+                }
+            }
         }
     }
 
@@ -691,36 +805,6 @@ fun ShareKaroTransferScreen(
                     ).show()
                 }
             )
-        }
-    }
-
-    // 3B. Sender Nearby Radar Discovery (ONLY runs while on Scan / Nearby tab!)
-    LaunchedEffect(stage == HybridShareStage.SEND_CONNECT_RADAR && connectMethodTab == 1, localIpAddress) {
-        if (stage == HybridShareStage.SEND_CONNECT_RADAR && connectMethodTab == 1) {
-            connectionErrorText = null
-            launch {
-                WifiDirectTransferEngine.listenForReceiverBeacons(
-                    context = context,
-                    localIp = localIpAddress,
-                    onPeerDiscovered = { peer ->
-                        registerDiscoveredPeer(peer)
-                    }
-                )
-            }
-            launch {
-                while (stage == HybridShareStage.SEND_CONNECT_RADAR && connectMethodTab == 1) {
-                    isScanningSubnet = true
-                    WifiDirectTransferEngine.scanSubnetForActivePeers(
-                        localIp = localIpAddress,
-                        port = transferPort,
-                        onPeerDiscovered = { peer ->
-                            registerDiscoveredPeer(peer)
-                        }
-                    )
-                    isScanningSubnet = false
-                    delay(4000L)
-                }
-            }
         }
     }
 
@@ -1110,7 +1194,7 @@ fun ShareKaroTransferScreen(
 
             // =====================================================================
             // 1B. SEQUENTIAL ONE-BY-ONE PERMISSION WIZARD
-            //     (Asks 1 permission at a time -> hides immediately on grant -> auto-opens target display!)
+            //     (Asks 1 permission at a time -> hides immediately on answer -> auto-opens target display!)
             // =====================================================================
             HybridShareStage.PERMISSION_GATE -> {
                 val target = pendingTargetStageAfterPerm ?: HybridShareStage.RECEIVE_LIVE_QR
@@ -1123,9 +1207,14 @@ fun ShareKaroTransferScreen(
                 LaunchedEffect(currentStep?.key) {
                     if (currentStep != null && lastAutoPromptedStepKey != currentStep.key) {
                         lastAutoPromptedStepKey = currentStep.key
-                        delay(140L)
+                        activePromptingStepKey = currentStep.key
+                        delay(110L)
                         runCatching {
                             multiPermissionLauncher.launch(currentStep.permissions)
+                        }.onFailure {
+                            if (currentStep.key !in answeredPermStepKeys) {
+                                answeredPermStepKeys.add(currentStep.key)
+                            }
                         }
                     } else if (currentStep == null) {
                         finishPermissionGateAndOpenTarget()
@@ -1221,8 +1310,13 @@ fun ShareKaroTransferScreen(
 
                                 Button(
                                     onClick = {
+                                        activePromptingStepKey = currentStep.key
                                         runCatching {
                                             multiPermissionLauncher.launch(currentStep.permissions)
+                                        }.onFailure {
+                                            if (currentStep.key !in answeredPermStepKeys) {
+                                                answeredPermStepKeys.add(currentStep.key)
+                                            }
                                         }
                                     },
                                     colors = ButtonDefaults.buttonColors(
@@ -1552,7 +1646,6 @@ fun ShareKaroTransferScreen(
             }
 
             // =====================================================================
-            // =====================================================================
             // 3. SEND STEP 2: SINGLE LIVE SQUARE QR (NO RADAR!) | COMPACT RADAR & SCAN | CODE/IP
             // =====================================================================
             HybridShareStage.SEND_CONNECT_RADAR -> {
@@ -1607,7 +1700,51 @@ fun ShareKaroTransferScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // If a nearby Receiver phone is already discovered in the background, show an instant 1-tap connect card right at the top!
+                if (discoveredPeers.isNotEmpty() && connectMethodTab == 0) {
+                    val topPeer = discoveredPeers.first()
+                    Surface(
+                        onClick = { connectAndSendToRealPeer(topPeer) },
+                        color = secondary.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                            .border(1.5.dp, secondary, RoundedCornerShape(16.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Smartphone, contentDescription = null, tint = secondary, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isHindi) "📱 ${topPeer.deviceName} मिल गया!" else "📱 ${topPeer.deviceName} Found!",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.5.sp
+                                )
+                                Text(
+                                    text = "${topPeer.ipAddress} • ${if (isHindi) "तुरंत भेजने के लिए टैप करें" else "Tap to Send Immediately"}",
+                                    color = secondary,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                            Surface(color = secondary, shape = RoundedCornerShape(50)) {
+                                Text(
+                                    text = if (isHindi) "भेजें" else "SEND NOW",
+                                    color = Color.Black,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 10.5.sp,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
 
                 when (connectMethodTab) {
                     // TAB 0 (DEFAULT): SINGLE LIVE SQUARE QR CODE ONLY (ZERO RADAR, ZERO 1D BARCODE!)
@@ -1694,9 +1831,9 @@ fun ShareKaroTransferScreen(
 
                                     Text(
                                         text = if (isHindi) {
-                                            "दूसरे फ़ोन (5 फ़ोन तक) से यह लाइव QR कोड स्कैन करें — कनेक्ट होते ही यह हट जाएगा"
+                                            "दूसरे फ़ोन से यह लाइव QR कोड स्कैन करें या ऊपर 'रडार / स्कैन' टैब से दूसरे फ़ोन का QR स्कैन करें"
                                         } else {
-                                            "Scan this Live QR Code on up to 5 phones — auto-closes once connected"
+                                            "Scan this Live QR Code from the other phone, or tap 'Radar / Scan' above to scan their QR"
                                         },
                                         color = Color.White.copy(alpha = 0.78f),
                                         fontSize = 12.sp,
@@ -1707,14 +1844,14 @@ fun ShareKaroTransferScreen(
                         }
                     }
 
-                    // TAB 1: COMPACT RADAR BAR (~82dp) + 1-TAP NEARBY PHONES + LIVE SQUARE QR SCANNER
+                    // TAB 1: MINI RADAR (26dp) + 1-TAP NEARBY PHONES + LIVE SQUARE QR SCANNER
                     1 -> {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             contentPadding = PaddingValues(bottom = 18.dp)
                         ) {
-                            // 1. Sleek Compact Radar Strip (NOT half the screen!)
+                            // 1. Super-Compact Mini Radar Strip (26.dp orb inside 44.dp pill!)
                             item(key = "share_compact_radar_strip") {
                                 DeviceNameRadarView(
                                     discoveredPeers = discoveredPeers,
@@ -1818,13 +1955,6 @@ fun ShareKaroTransferScreen(
                                                     val parsedPeer = WifiDirectTransferEngine.parsePairingInput(decodedPayload, localIpAddress)
                                                     if (parsedPeer != null && !isConnectingHandshake) {
                                                         connectAndSendToRealPeer(parsedPeer)
-                                                    } else {
-                                                        val readyPeer = discoveredPeers.firstOrNull()
-                                                        if (readyPeer != null && !isConnectingHandshake) {
-                                                            connectAndSendToRealPeer(readyPeer)
-                                                        } else {
-                                                            triggerActiveSubnetRadarSweep()
-                                                        }
                                                     }
                                                 },
                                                 onOpticalBarcodeDetected = {
@@ -1951,111 +2081,320 @@ fun ShareKaroTransferScreen(
             }
 
             // =====================================================================
-            // 4. RECEIVE: SINGLE LIVE SQUARE QR CODE ONLY (ZERO RADAR, ZERO 1D BARCODE!)
+            // 4. RECEIVE: SINGLE LIVE SQUARE QR CODE (DEFAULT) OR SCAN / MINI RADAR
             // =====================================================================
             HybridShareStage.RECEIVE_LIVE_QR -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState()),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    LiquidGlassBox(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = 26.dp,
-                        tintColor = secondary,
-                        glassAlpha = 0.18f,
-                        isActive = true
-                    ) {
-                        Column(
+                    val recvTabs = listOf(
+                        Triple(0, Icons.Default.QrCode2, if (isHindi) "लाइव QR दिखाएँ" else "Show Live QR"),
+                        Triple(1, Icons.Default.Radar, if (isHindi) "रडार / QR स्कैन" else "Radar / Scan QR")
+                    )
+                    recvTabs.forEach { (idx, icon, label) ->
+                        val active = receiveSubTab == idx
+                        LiquidGlassBox(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .weight(1f)
+                                .height(42.dp),
+                            cornerRadius = 14.dp,
+                            tintColor = if (active) secondary else Color.White,
+                            glassAlpha = if (active) 0.28f else 0.08f,
+                            isActive = active,
+                            onClick = {
+                                receiveSubTab = idx
+                                if (idx == 1 && !hasCameraPermission) {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            }
                         ) {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier.padding(horizontal = 6.dp)
                             ) {
-                                Surface(
-                                    color = secondary.copy(alpha = 0.16f),
-                                    shape = RoundedCornerShape(50)
-                                ) {
-                                    Text(
-                                        text = if (isHindi) "पेयरिंग कोड #$localPairingCode" else "Pairing Code #$localPairingCode",
-                                        color = secondary,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 11.5.sp,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                                    )
-                                }
-                                Surface(
-                                    color = accent.copy(alpha = 0.16f),
-                                    shape = RoundedCornerShape(50)
-                                ) {
-                                    Text(
-                                        text = if (isHindi) "5 फ़ोन तक" else "Up to $maxSharePhones Phones",
-                                        color = accent,
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            // Crisp Single Live Square QR Code ONLY (Zero 1D barcode, Zero Radar!)
-                            Column(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(Color.White)
-                                    .padding(16.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Box(
-                                    modifier = Modifier.size(220.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    LiveQrMatrixCanvas(
-                                        matrix = qrMatrix,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(8.dp))
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    tint = if (active) secondary else Color.White.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = "CODE #$localPairingCode • $localIpAddress",
-                                    color = Color(0xFF0A101D),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 11.sp
+                                    text = label,
+                                    color = Color.White,
+                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
+                    }
+                }
 
-                            Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                            Text(
-                                text = if (isHindi) {
-                                    "भेजने वाले फ़ोन से यह लाइव QR कोड स्कैन करें"
-                                } else {
-                                    "Scan this Live QR Code from the Sender phone"
-                                },
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center
+                // If a Sender phone is already discovered in the background while on Receive QR tab, show 1-tap connect card!
+                if (discoveredPeers.isNotEmpty() && receiveSubTab == 0) {
+                    val topPeer = discoveredPeers.first()
+                    Surface(
+                        onClick = { connectFromReceiverToSender(topPeer) },
+                        color = secondary.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                            .border(1.5.dp, secondary, RoundedCornerShape(16.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Smartphone, contentDescription = null, tint = secondary, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isHindi) "📱 ${topPeer.deviceName} मिल गया!" else "📱 ${topPeer.deviceName} Found!",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.5.sp
+                                )
+                                Text(
+                                    text = "${topPeer.ipAddress} • ${if (isHindi) "फ़ाइलें रिसीव करने के लिए टैप करें" else "Tap to Receive Files Immediately"}",
+                                    color = secondary,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                            Surface(color = secondary, shape = RoundedCornerShape(50)) {
+                                Text(
+                                    text = if (isHindi) "रिसीव करें" else "CONNECT",
+                                    color = Color.Black,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 10.5.sp,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (receiveSubTab == 0) {
+                    // DEFAULT: SINGLE LIVE SQUARE QR CODE ONLY (ZERO RADAR, ZERO 1D BARCODE!)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        LiquidGlassBox(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 26.dp,
+                            tintColor = secondary,
+                            glassAlpha = 0.18f,
+                            isActive = true
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        color = secondary.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text(
+                                            text = if (isHindi) "पेयरिंग कोड #$localPairingCode" else "Pairing Code #$localPairingCode",
+                                            color = secondary,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 11.5.sp,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        color = accent.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text(
+                                            text = if (isHindi) "5 फ़ोन तक" else "Up to $maxSharePhones Phones",
+                                            color = accent,
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(14.dp))
+
+                                // Crisp Single Live Square QR Code ONLY (Zero 1D barcode, Zero Radar!)
+                                Column(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .background(Color.White)
+                                        .padding(16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Box(
+                                        modifier = Modifier.size(220.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        LiveQrMatrixCanvas(
+                                            matrix = qrMatrix,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = "CODE #$localPairingCode • $localIpAddress",
+                                        color = Color(0xFF0A101D),
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 11.sp
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(14.dp))
+
+                                Text(
+                                    text = if (isHindi) {
+                                        "भेजने वाले फ़ोन से यह लाइव QR कोड स्कैन करें या ऊपर 'रडार / QR स्कैन' से सेंडर का QR स्कैन करें"
+                                    } else {
+                                        "Scan this Live QR Code from the Sender phone, or tap 'Radar / Scan QR' above"
+                                    },
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = if (isHindi) {
+                                        "कनेक्शन की प्रतीक्षा में... ($localDeviceName)"
+                                    } else {
+                                        "Waiting for sender connection... ($localDeviceName)"
+                                    },
+                                    color = secondary,
+                                    fontSize = 11.5.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // RECEIVE SUB-TAB 1: MINI RADAR (26dp) + SCAN SENDER'S QR CODE
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 18.dp)
+                    ) {
+                        item(key = "recv_compact_radar_strip") {
+                            DeviceNameRadarView(
+                                discoveredPeers = discoveredPeers,
+                                isScanning = isScanningSubnet,
+                                isHindi = isHindi,
+                                accentColor = secondary,
+                                onRescan = { triggerActiveSubnetRadarSweep() }
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = if (isHindi) {
-                                    "कनेक्शन की प्रतीक्षा में... ($localDeviceName)"
-                                } else {
-                                    "Waiting for sender connection... ($localDeviceName)"
-                                },
-                                color = secondary,
-                                fontSize = 11.5.sp,
-                                textAlign = TextAlign.Center
-                            )
+                        }
+
+                        if (discoveredPeers.isNotEmpty()) {
+                            items(discoveredPeers, key = { it.ipAddress }) { peer ->
+                                Surface(
+                                    onClick = { connectFromReceiverToSender(peer) },
+                                    color = secondary.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, secondary.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Default.Smartphone, contentDescription = null, tint = secondary, modifier = Modifier.size(22.dp))
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(peer.deviceName, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
+                                            Text("${peer.ipAddress} • ${peer.discoveryMethod}", color = secondary, fontSize = 11.sp)
+                                        }
+                                        Surface(color = secondary, shape = RoundedCornerShape(50)) {
+                                            Text(
+                                                text = if (isHindi) "कनेक्ट करें" else "CONNECT",
+                                                color = Color.Black,
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = 11.sp,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "recv_live_qr_scanner") {
+                            LiquidGlassBox(
+                                modifier = Modifier.fillMaxWidth(),
+                                cornerRadius = 22.dp,
+                                tintColor = secondary,
+                                isActive = true
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    if (!hasCameraPermission) {
+                                        Button(
+                                            onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = Color.Black),
+                                            shape = RoundedCornerShape(14.dp)
+                                        ) {
+                                            Text(if (isHindi) "कैमरा चालू करें" else "Enable Camera Scanner", fontWeight = FontWeight.ExtraBold)
+                                        }
+                                    } else {
+                                        LiveCameraQrBarcodeScannerView(
+                                            accentColor = secondary,
+                                            isHindi = isHindi,
+                                            discoveredPeers = discoveredPeers,
+                                            onQrPayloadDecoded = { decodedPayload ->
+                                                val parsedPeer = WifiDirectTransferEngine.parsePairingInput(decodedPayload, localIpAddress)
+                                                if (parsedPeer != null && !isConnectingHandshake) {
+                                                    connectFromReceiverToSender(parsedPeer)
+                                                }
+                                            },
+                                            onOpticalBarcodeDetected = {
+                                                val readyPeer = discoveredPeers.firstOrNull()
+                                                if (readyPeer != null && !isConnectingHandshake) {
+                                                    connectFromReceiverToSender(readyPeer)
+                                                } else {
+                                                    triggerActiveSubnetRadarSweep()
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (connectionErrorText != null) {
+                            item(key = "recv_conn_error") {
+                                Text(
+                                    text = connectionErrorText!!,
+                                    color = Color(0xFFFF5252),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                     }
                 }
@@ -2309,10 +2648,9 @@ fun ShareKaroTransferScreen(
 
 
 /**
- * Real Live CameraX Barcode & QR Optical Viewfinder with Real-Time Frame Luminance Analyzer:
+ * Real Live CameraX 2D Square QR Optical Viewfinder with Multi-Pass ZXing QR Decoder:
  * Streams the back camera into a sleek viewfinder with animated laser line, flash toggle,
- * and a real-time `ImageAnalysis.Analyzer` that inspects the center scanline for high-contrast
- * QR/Barcode finder transitions and triggers immediate peer lock!
+ * and decodes real 2D Square QR Codes via `QrBarcodeDecoderHelper.decodeImageProxy`.
  */
 @Composable
 private fun LiveCameraQrBarcodeScannerView(
@@ -2377,7 +2715,6 @@ private fun LiveCameraQrBarcodeScannerView(
                                 it.setSurfaceProvider(previewView.surfaceProvider)
                             }
                             var lastTriggerMs = 0L
-                            var consecutiveQrHits = 0
                             val imageAnalysis = ImageAnalysis.Builder()
                                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                 .build()
@@ -2386,63 +2723,10 @@ private fun LiveCameraQrBarcodeScannerView(
                                         try {
                                             val now = System.currentTimeMillis()
                                             val decodedText = QrBarcodeDecoderHelper.decodeImageProxy(imageProxy)
-                                            if (!decodedText.isNullOrBlank() && now - lastTriggerMs > 2400L) {
-                                                consecutiveQrHits = 0
+                                            if (!decodedText.isNullOrBlank() && now - lastTriggerMs > 1200L) {
                                                 lastTriggerMs = now
                                                 previewView.post {
                                                     currentOnQrDecoded(decodedText)
-                                                }
-                                            } else {
-                                                val plane = imageProxy.planes.firstOrNull()
-                                                val buf = plane?.buffer
-                                                val w = imageProxy.width
-                                                val h = imageProxy.height
-                                                if (buf != null && w > 64 && h > 64) {
-                                                    val rowStride = plane.rowStride
-                                                    val midY = h / 2
-                                                    val midX = w / 2
-                                                    val startX = w / 4
-                                                    val endX = (w * 3) / 4
-                                                    val startY = h / 4
-                                                    val endY = (h * 3) / 4
-                                                    var horizTransitions = 0
-                                                    var lastBrightH = false
-                                                    for (x in startX until endX step 2) {
-                                                        val idx = midY * rowStride + x
-                                                        if (idx in 0 until buf.limit()) {
-                                                            val lum = buf.get(idx).toInt() and 0xFF
-                                                            val isBright = lum > 128
-                                                            if (isBright != lastBrightH) {
-                                                                horizTransitions++
-                                                                lastBrightH = isBright
-                                                            }
-                                                        }
-                                                    }
-                                                    var vertTransitions = 0
-                                                    var lastBrightV = false
-                                                    for (y in startY until endY step 2) {
-                                                        val idx = y * rowStride + midX
-                                                        if (idx in 0 until buf.limit()) {
-                                                            val lum = buf.get(idx).toInt() and 0xFF
-                                                            val isBright = lum > 128
-                                                            if (isBright != lastBrightV) {
-                                                                vertTransitions++
-                                                                lastBrightV = isBright
-                                                            }
-                                                        }
-                                                    }
-                                                    if (horizTransitions >= 20 && vertTransitions >= 16) {
-                                                        consecutiveQrHits++
-                                                        if (consecutiveQrHits >= 2 && now - lastTriggerMs > 2400L) {
-                                                            consecutiveQrHits = 0
-                                                            lastTriggerMs = now
-                                                            previewView.post {
-                                                                currentOnDetected()
-                                                            }
-                                                        }
-                                                    } else {
-                                                        consecutiveQrHits = 0
-                                                    }
                                                 }
                                             }
                                         } catch (_: Exception) {

@@ -13,8 +13,9 @@ import com.google.zxing.common.HybridBinarizer
 import java.util.EnumMap
 
 /**
- * Real ZXing Square QR Code Decoder for CameraX YUV frames and ARGB Bitmaps.
- * Supports upright, rotated (portrait camera sensors), and inverted dark-theme square QR codes.
+ * High-Speed Real ZXing Square QR Code Decoder for CameraX YUV frames and ARGB Bitmaps.
+ * Supports full-frame, center-reticle cropped (eliminating surrounding room/screen glare),
+ * 90-degree rotated portrait camera sensors, and inverted dark-theme square QR codes.
  */
 object QrBarcodeDecoderHelper {
 
@@ -27,6 +28,7 @@ object QrBarcodeDecoderHelper {
         )
         put(DecodeHintType.TRY_HARDER, true)
         put(DecodeHintType.ALSO_INVERTED, true)
+        put(DecodeHintType.CHARACTER_SET, "UTF-8")
     }
 
     private val threadLocalReader = ThreadLocal<MultiFormatReader>()
@@ -48,14 +50,44 @@ object QrBarcodeDecoderHelper {
 
         val buffer = plane.buffer
         buffer.rewind()
-        val yBytes = ByteArray(buffer.remaining())
-        buffer.get(yBytes)
+        val remaining = buffer.remaining()
+        if (remaining <= 0) return null
+        val rawBytes = ByteArray(remaining)
+        buffer.get(rawBytes)
+
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride.coerceAtLeast(1)
+
+        // Normalize to tightly-packed 1-byte-per-pixel Y luminance plane
+        val packedY: ByteArray = if (pixelStride == 1 && rowStride == width && rawBytes.size >= width * height) {
+            rawBytes
+        } else {
+            val dense = ByteArray(width * height)
+            for (y in 0 until height) {
+                val rowStart = y * rowStride
+                val dstRow = y * width
+                if (pixelStride == 1) {
+                    val copyLen = minOf(width, (rawBytes.size - rowStart).coerceAtLeast(0))
+                    if (copyLen > 0) {
+                        System.arraycopy(rawBytes, rowStart, dense, dstRow, copyLen)
+                    }
+                } else {
+                    for (x in 0 until width) {
+                        val srcIdx = rowStart + x * pixelStride
+                        if (srcIdx < rawBytes.size) {
+                            dense[dstRow + x] = rawBytes[srcIdx]
+                        }
+                    }
+                }
+            }
+            dense
+        }
 
         return decodeYPlaneBytes(
-            yBytes = yBytes,
+            yBytes = packedY,
             width = width,
             height = height,
-            rowStride = plane.rowStride,
+            rowStride = width,
             tryRotated90 = true
         )
     }
@@ -69,7 +101,6 @@ object QrBarcodeDecoderHelper {
     ): String? {
         if (width <= 16 || height <= 16 || yBytes.isEmpty()) return null
 
-        // Normalize tightly-packed Y array when rowStride > width (common on CameraX ImageProxy)
         val packedY: ByteArray = if (rowStride == width && yBytes.size >= width * height) {
             yBytes
         } else {
@@ -77,7 +108,7 @@ object QrBarcodeDecoderHelper {
             val safeRowStride = rowStride.coerceAtLeast(width)
             for (y in 0 until height) {
                 val srcStart = y * safeRowStride
-                val copyLen = minOf(width, yBytes.size - srcStart)
+                val copyLen = minOf(width, (yBytes.size - srcStart).coerceAtLeast(0))
                 if (copyLen > 0) {
                     System.arraycopy(yBytes, srcStart, dense, y * width, copyLen)
                 }
@@ -85,10 +116,19 @@ object QrBarcodeDecoderHelper {
             dense
         }
 
-        decodePackedGray(packedY, width, height)?.let { return it }
+        // 1. Try full frame upright
+        decodePackedGray(packedY, width, height, 0, 0, width, height)?.let { return it }
+
+        // 2. Try center-cropped square (72% of minDimension) to isolate the glowing QR screen from room glare
+        val cropSize = (minOf(width, height) * 0.72f).toInt().coerceAtLeast(32)
+        if (cropSize < width || cropSize < height) {
+            val left = (width - cropSize) / 2
+            val top = (height - cropSize) / 2
+            decodePackedGray(packedY, width, height, left, top, cropSize, cropSize)?.let { return it }
+        }
 
         if (tryRotated90) {
-            // Rotate 90 deg clockwise for vertical/1D barcodes scanned in portrait orientation
+            // Rotate 90 deg clockwise for portrait camera sensors
             val rotated = ByteArray(width * height)
             for (y in 0 until height) {
                 val srcRow = y * width
@@ -97,24 +137,47 @@ object QrBarcodeDecoderHelper {
                     rotated[x * height + dstCol] = packedY[srcRow + x]
                 }
             }
-            decodePackedGray(rotated, height, width)?.let { return it }
+            val rotW = height
+            val rotH = width
+
+            // 3. Try full frame rotated 90 deg
+            decodePackedGray(rotated, rotW, rotH, 0, 0, rotW, rotH)?.let { return it }
+
+            // 4. Try center-cropped square rotated 90 deg
+            if (cropSize < rotW || cropSize < rotH) {
+                val left = (rotW - cropSize) / 2
+                val top = (rotH - cropSize) / 2
+                decodePackedGray(rotated, rotW, rotH, left, top, cropSize, cropSize)?.let { return it }
+            }
         }
 
         return null
     }
 
-    private fun decodePackedGray(gray: ByteArray, width: Int, height: Int): String? {
+    private fun decodePackedGray(
+        gray: ByteArray,
+        dataWidth: Int,
+        dataHeight: Int,
+        left: Int,
+        top: Int,
+        cropWidth: Int,
+        cropHeight: Int
+    ): String? {
         val reader = getReader()
-        val source = PlanarYUVLuminanceSource(
-            gray,
-            width,
-            height,
-            0,
-            0,
-            width,
-            height,
-            false
-        )
+        val source = try {
+            PlanarYUVLuminanceSource(
+                gray,
+                dataWidth,
+                dataHeight,
+                left,
+                top,
+                cropWidth,
+                cropHeight,
+                false
+            )
+        } catch (_: Throwable) {
+            return null
+        }
         return try {
             reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text?.takeIf { it.isNotBlank() }
         } catch (_: Throwable) {
