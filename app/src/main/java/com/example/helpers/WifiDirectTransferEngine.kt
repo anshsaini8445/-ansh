@@ -7,6 +7,14 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.BluetoothLeAdvertiser
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -19,6 +27,7 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelUuid
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -59,7 +68,8 @@ data class DiscoveredPeerDevice(
     val ipAddress: String,
     val port: Int = WifiDirectTransferEngine.DEFAULT_PORT,
     val discoveryMethod: String = "Active Radar",
-    val bluetoothDevice: BluetoothDevice? = null
+    val bluetoothDevice: BluetoothDevice? = null,
+    val bleL2capPsm: Int = 0
 )
 
 data class TransferItemProgress(
@@ -98,8 +108,16 @@ object WifiDirectTransferEngine {
     const val HTTP_SHARE_PORT = 49220
     const val BT_SHARE_SERVICE = "HybridPlayerFileShare"
     val BT_SHARE_UUID: UUID = UUID.fromString("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")
+    val BLE_SHARE_SERVICE_UUID: UUID = UUID.fromString("0000fd82-0000-1000-8000-00805f9b34fb")
     private const val CHUNK_BUFFER_SIZE = 256 * 1024 // 256KB high-speed socket buffer
     private val discoveredBtCache = ConcurrentHashMap<String, BluetoothDevice>()
+    private val discoveredBleSharePsmCache = ConcurrentHashMap<String, Int>()
+    private val discoveredBleShareNameCache = ConcurrentHashMap<String, String>()
+    @Volatile
+    var activeSenderBleL2capPsm: Int = 0
+        private set
+    private var shareBleAdvertiser: BluetoothLeAdvertiser? = null
+    private var shareBleAdvCallback: AdvertiseCallback? = null
 
     private fun isCellularOrTunnelInterface(name: String): Boolean {
         val lower = name.lowercase(Locale.US)
@@ -450,9 +468,40 @@ object WifiDirectTransferEngine {
             }
         }
 
-        // 3. Trigger live Bluetooth discovery for 3.5 seconds to catch nearby un-paired phones
+        // 3. Trigger live BLE + Classic Bluetooth discovery for 3.2 seconds to catch nearby un-paired phones
         var receiver: BroadcastReceiver? = null
+        var bleScanner: BluetoothLeScanner? = null
+        var bleCallback: ScanCallback? = null
         try {
+            val parcelUuid = ParcelUuid(BLE_SHARE_SERVICE_UUID)
+            bleScanner = adapter.bluetoothLeScanner
+            if (bleScanner != null) {
+                bleCallback = object : ScanCallback() {
+                    override fun onScanResult(callbackType: Int, result: ScanResult?) {
+                        val dev = result?.device ?: return
+                        val addr = runCatching { dev.address }.getOrNull().orEmpty()
+                        if (addr.isBlank()) return
+                        discoveredBtCache[addr] = dev
+                        val bytes = result.scanRecord?.getServiceData(parcelUuid) ?: return
+                        if (bytes.size < 3) return
+                        val psm = (bytes[1].toInt() and 0xFF) or ((bytes[2].toInt() and 0xFF) shl 8)
+                        val name = if (bytes.size > 3) {
+                            String(bytes, 3, bytes.size - 3, Charsets.UTF_8).trim()
+                        } else {
+                            ""
+                        }.ifBlank {
+                            runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Hybrid Sender" }
+                        }
+                        if (psm > 0) discoveredBleSharePsmCache[addr] = psm
+                        discoveredBleShareNameCache[addr] = name
+                    }
+                }
+                val settings = ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                    .build()
+                runCatching { bleScanner.startScan(emptyList(), settings, bleCallback) }
+            }
+
             receiver = object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context?, intent: Intent?) {
                     if (intent?.action == BluetoothDevice.ACTION_FOUND) {
@@ -464,7 +513,6 @@ object WifiDirectTransferEngine {
                         }
                         if (dev != null) {
                             val addr = dev.address.orEmpty()
-                            val name = runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Phone ($addr)" }
                             if (addr.isNotBlank()) {
                                 discoveredBtCache[addr] = dev
                             }
@@ -480,31 +528,88 @@ object WifiDirectTransferEngine {
             }
             if (adapter.isDiscovering) adapter.cancelDiscovery()
             adapter.startDiscovery()
-            delay(2800L)
-            discoveredBtCache.values.forEach { dev ->
-                val addr = dev.address.orEmpty()
-                val name = runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Phone ($addr)" }
-                if (addr.isNotBlank()) {
-                    withContext(Dispatchers.Main) {
-                        onPeerDiscovered(
-                            DiscoveredPeerDevice(
-                                deviceName = name,
-                                ipAddress = "bt://$addr",
-                                port = DEFAULT_PORT,
-                                discoveryMethod = "Bluetooth",
-                                bluetoothDevice = dev
+            repeat(6) {
+                delay(450L)
+                discoveredBtCache.values.forEach { dev ->
+                    val addr = dev.address.orEmpty()
+                    val name = discoveredBleShareNameCache[addr]
+                        ?: runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Phone ($addr)" }
+                    val psm = discoveredBleSharePsmCache[addr] ?: 0
+                    if (addr.isNotBlank()) {
+                        withContext(Dispatchers.Main) {
+                            onPeerDiscovered(
+                                DiscoveredPeerDevice(
+                                    deviceName = name,
+                                    ipAddress = "bt://$addr",
+                                    port = DEFAULT_PORT,
+                                    discoveryMethod = if (psm > 0) "Bluetooth Radar" else "Bluetooth",
+                                    bluetoothDevice = dev,
+                                    bleL2capPsm = psm
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
         } catch (_: Exception) {
         } finally {
+            runCatching {
+                if (bleScanner != null && bleCallback != null) {
+                    bleScanner.stopScan(bleCallback)
+                }
+            }
             runCatching { if (adapter.isDiscovering) adapter.cancelDiscovery() }
             runCatching {
                 if (receiver != null) context.applicationContext.unregisterReceiver(receiver)
             }
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startBleShareAdvertising(context: Context, senderDeviceName: String, l2capPsm: Int) {
+        if (!hasBluetoothPermissions(context) || !isBluetoothRadioEnabled(context)) return
+        stopBleShareAdvertising()
+        runCatching {
+            val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            val advertiser = bm?.adapter?.bluetoothLeAdvertiser ?: return
+            val psmVal = l2capPsm.coerceIn(0, 65535)
+            val nameBytes = senderDeviceName
+                .replace("|", "")
+                .trim()
+                .toByteArray(Charsets.UTF_8)
+                .let { if (it.size > 17) it.copyOf(17) else it }
+            val payload = ByteArray(3 + nameBytes.size)
+            payload[0] = 'S'.code.toByte()
+            payload[1] = (psmVal and 0xFF).toByte()
+            payload[2] = ((psmVal ushr 8) and 0xFF).toByte()
+            System.arraycopy(nameBytes, 0, payload, 3, nameBytes.size)
+
+            val settings = AdvertiseSettings.Builder()
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+                .setConnectable(true)
+                .build()
+            val data = AdvertiseData.Builder()
+                .setIncludeDeviceName(false)
+                .setIncludeTxPowerLevel(false)
+                .addServiceData(ParcelUuid(BLE_SHARE_SERVICE_UUID), payload)
+                .build()
+            val cb = object : AdvertiseCallback() {}
+            shareBleAdvertiser = advertiser
+            shareBleAdvCallback = cb
+            advertiser.startAdvertising(settings, data, cb)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopBleShareAdvertising() {
+        runCatching {
+            val adv = shareBleAdvertiser
+            val cb = shareBleAdvCallback
+            if (adv != null && cb != null) adv.stopAdvertising(cb)
+        }
+        shareBleAdvertiser = null
+        shareBleAdvCallback = null
     }
 
     /**
@@ -608,7 +713,7 @@ object WifiDirectTransferEngine {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return null
 
-        // 1. Standard HYBRIDSHARE|Name|IP|Port payload
+        // 1. Standard HYBRIDSHARE|Name|IP|Port|BlePsm payload
         if (trimmed.contains("HYBRIDSHARE|", ignoreCase = true)) {
             val clean = trimmed.substringAfter("HYBRIDSHARE|", "")
             val parts = clean.split("|")
@@ -616,8 +721,9 @@ object WifiDirectTransferEngine {
                 val name = parts[0].ifBlank { "Receiver Phone" }
                 val ip = parts[1].trim()
                 val port = parts.getOrNull(2)?.trim()?.toIntOrNull() ?: DEFAULT_PORT
+                val psm = parts.getOrNull(3)?.trim()?.toIntOrNull() ?: 0
                 if (ip.count { it == '.' } == 3) {
-                    return DiscoveredPeerDevice(name, ip, port, "QR Scan")
+                    return DiscoveredPeerDevice(name, ip, port, "QR Scan", bleL2capPsm = psm)
                 }
             }
         }
@@ -1146,46 +1252,78 @@ object WifiDirectTransferEngine {
                 continue
             }
             var btServer: BluetoothServerSocket? = null
+            var l2capServer: BluetoothServerSocket? = null
+
+            suspend fun handleBtShareSocket(btSocket: BluetoothSocket) {
+                try {
+                    val input = DataInputStream(BufferedInputStream(btSocket.inputStream))
+                    val out = DataOutputStream(BufferedOutputStream(btSocket.outputStream, 64 * 1024))
+                    val header = runCatching { input.readUTF() }.getOrDefault("")
+                    if (header.startsWith("PULL_STREAM|")) {
+                        val recvName = header.substringAfter("PULL_STREAM|").ifBlank {
+                            runCatching { btSocket.remoteDevice?.name }.getOrNull().orEmpty().ifBlank { "Bluetooth Phone" }
+                        }
+                        out.writeUTF("PULL_STREAM_OK|$senderDeviceName")
+                        out.flush()
+                        withContext(Dispatchers.Main) {
+                            onHandshakeConnected("$recvName (Bluetooth)")
+                        }
+                        streamItemsToDataOutput(
+                            context = context,
+                            out = out,
+                            items = itemsProvider(),
+                            onProgress = onProgress
+                        )
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    runCatching { btSocket.close() }
+                }
+            }
+
             try {
                 btServer = runCatching {
                     adapter.listenUsingInsecureRfcommWithServiceRecord(BT_SHARE_SERVICE, BT_SHARE_UUID)
                 }.getOrNull() ?: adapter.listenUsingRfcommWithServiceRecord(BT_SHARE_SERVICE, BT_SHARE_UUID)
 
-                while (isActive && adapter.isEnabled) {
-                    val btSocket: BluetoothSocket = try {
-                        btServer.accept(2500)
-                    } catch (_: Exception) {
-                        continue
-                    } ?: continue
-
-                    try {
-                        val input = DataInputStream(BufferedInputStream(btSocket.inputStream))
-                        val out = DataOutputStream(BufferedOutputStream(btSocket.outputStream, 64 * 1024))
-                        val header = runCatching { input.readUTF() }.getOrDefault("")
-                        if (header.startsWith("PULL_STREAM|")) {
-                            val recvName = header.substringAfter("PULL_STREAM|").ifBlank {
-                                runCatching { btSocket.remoteDevice?.name }.getOrNull().orEmpty().ifBlank { "Bluetooth Phone" }
-                            }
-                            out.writeUTF("PULL_STREAM_OK|$senderDeviceName")
-                            out.flush()
-                            withContext(Dispatchers.Main) {
-                                onHandshakeConnected("$recvName (Bluetooth)")
-                            }
-                            streamItemsToDataOutput(
-                                context = context,
-                                out = out,
-                                items = itemsProvider(),
-                                onProgress = onProgress
-                            )
-                        }
-                    } catch (_: Exception) {
-                    } finally {
-                        runCatching { btSocket.close() }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    runCatching {
+                        val srv = adapter.listenUsingInsecureL2capChannel()
+                        l2capServer = srv
+                        activeSenderBleL2capPsm = srv.psm
                     }
+                }
+                startBleShareAdvertising(context, senderDeviceName, activeSenderBleL2capPsm)
+
+                coroutineScope {
+                    val l2capJob = launch {
+                        val srv = l2capServer ?: return@launch
+                        while (isActive && adapter.isEnabled) {
+                            val l2capSock = try {
+                                srv.accept(2500)
+                            } catch (_: Exception) {
+                                continue
+                            } ?: continue
+                            handleBtShareSocket(l2capSock)
+                        }
+                    }
+
+                    while (isActive && adapter.isEnabled) {
+                        val btSocket: BluetoothSocket = try {
+                            btServer.accept(2500)
+                        } catch (_: Exception) {
+                            continue
+                        } ?: continue
+                        handleBtShareSocket(btSocket)
+                    }
+                    l2capJob.cancel()
                 }
             } catch (_: Exception) {
                 delay(1500L)
             } finally {
+                stopBleShareAdvertising()
+                activeSenderBleL2capPsm = 0
+                runCatching { l2capServer?.close() }
                 runCatching { btServer?.close() }
             }
         }
@@ -1318,10 +1456,17 @@ object WifiDirectTransferEngine {
 
         suspend fun attemptBtDevice(dev: BluetoothDevice): Boolean {
             runCatching { if (adapter.isDiscovering) adapter.cancelDiscovery() }
-            val socketsToTry = listOf(
-                runCatching { dev.createInsecureRfcommSocketToServiceRecord(BT_SHARE_UUID) }.getOrNull(),
-                runCatching { dev.createRfcommSocketToServiceRecord(BT_SHARE_UUID) }.getOrNull()
-            ).filterNotNull()
+            val addr = runCatching { dev.address }.getOrNull().orEmpty()
+            val psmToTry = senderPeer.bleL2capPsm.takeIf { it > 0 }
+                ?: discoveredBleSharePsmCache[addr]
+                ?: 0
+            val socketsToTry = mutableListOf<BluetoothSocket>()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && psmToTry > 0) {
+                runCatching { dev.createInsecureL2capChannel(psmToTry) }.getOrNull()?.let { socketsToTry.add(it) }
+            }
+            runCatching { dev.createInsecureRfcommSocketToServiceRecord(BT_SHARE_UUID) }.getOrNull()?.let { socketsToTry.add(it) }
+            runCatching { dev.createRfcommSocketToServiceRecord(BT_SHARE_UUID) }.getOrNull()?.let { socketsToTry.add(it) }
+
             for (btSocket in socketsToTry) {
                 try {
                     btSocket.connect()
@@ -1332,7 +1477,8 @@ object WifiDirectTransferEngine {
                     val ack = runCatching { input.readUTF() }.getOrDefault("")
                     if (ack.startsWith("PULL_STREAM_OK")) {
                         val realSenderName = ack.substringAfter("PULL_STREAM_OK|").ifBlank {
-                            runCatching { dev.name }.getOrNull().orEmpty().ifBlank { senderPeer.deviceName }
+                            discoveredBleShareNameCache[addr]
+                                ?: runCatching { dev.name }.getOrNull().orEmpty().ifBlank { senderPeer.deviceName }
                         }
                         withContext(Dispatchers.Main) {
                             onClientConnected("$realSenderName (Bluetooth)")
@@ -1354,15 +1500,41 @@ object WifiDirectTransferEngine {
             return false
         }
 
-        // First try known/bonded candidates immediately
+        // First try known/bonded/BLE candidates immediately
         for (dev in candidates.values) {
             if (attemptBtDevice(dev)) return@withContext true
         }
 
-        // If not found yet, run a quick live Bluetooth discovery scan (up to 4s) for un-paired Sender phone
+        // If not found yet, run a quick live BLE + Classic Bluetooth discovery scan (up to 4s) for un-paired Sender phone
         var receiver: BroadcastReceiver? = null
+        var bleScanner: BluetoothLeScanner? = null
+        var bleCallback: ScanCallback? = null
         try {
             val newlyFound = ConcurrentHashMap<String, BluetoothDevice>()
+            val parcelUuid = ParcelUuid(BLE_SHARE_SERVICE_UUID)
+            bleScanner = adapter.bluetoothLeScanner
+            if (bleScanner != null) {
+                bleCallback = object : ScanCallback() {
+                    override fun onScanResult(callbackType: Int, result: ScanResult?) {
+                        val dev = result?.device ?: return
+                        val addr = runCatching { dev.address }.getOrNull().orEmpty()
+                        if (addr.isBlank()) return
+                        val bytes = result.scanRecord?.getServiceData(parcelUuid) ?: return
+                        if (bytes.size >= 3) {
+                            val psm = (bytes[1].toInt() and 0xFF) or ((bytes[2].toInt() and 0xFF) shl 8)
+                            val name = if (bytes.size > 3) String(bytes, 3, bytes.size - 3, Charsets.UTF_8).trim() else ""
+                            if (psm > 0) discoveredBleSharePsmCache[addr] = psm
+                            if (name.isNotBlank()) discoveredBleShareNameCache[addr] = name
+                            discoveredBtCache[addr] = dev
+                            newlyFound[addr] = dev
+                        }
+                    }
+                }
+                val settings = ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                    .build()
+                runCatching { bleScanner.startScan(emptyList(), settings, bleCallback) }
+            }
             receiver = object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context?, intent: Intent?) {
                     if (intent?.action == BluetoothDevice.ACTION_FOUND) {
@@ -1390,17 +1562,22 @@ object WifiDirectTransferEngine {
             repeat(8) {
                 delay(500L)
                 for (dev in newlyFound.values) {
-                    val devName = runCatching { dev.name }.getOrNull().orEmpty()
-                    if (expectedName.isBlank() || devName.equals(expectedName, true) || devName.contains(expectedName, true)) {
+                    val addr = runCatching { dev.address }.getOrNull().orEmpty()
+                    val devName = discoveredBleShareNameCache[addr] ?: runCatching { dev.name }.getOrNull().orEmpty()
+                    val hasBleShareBeacon = discoveredBleSharePsmCache.containsKey(addr)
+                    if (hasBleShareBeacon || expectedName.isBlank() || devName.equals(expectedName, true) || devName.contains(expectedName, true)) {
+                        runCatching { if (bleScanner != null && bleCallback != null) bleScanner.stopScan(bleCallback) }
                         if (attemptBtDevice(dev)) return@withContext true
                     }
                 }
             }
             for (dev in newlyFound.values) {
+                runCatching { if (bleScanner != null && bleCallback != null) bleScanner.stopScan(bleCallback) }
                 if (attemptBtDevice(dev)) return@withContext true
             }
         } catch (_: Exception) {
         } finally {
+            runCatching { if (bleScanner != null && bleCallback != null) bleScanner.stopScan(bleCallback) }
             runCatching { if (adapter.isDiscovering) adapter.cancelDiscovery() }
             runCatching { if (receiver != null) context.applicationContext.unregisterReceiver(receiver) }
         }

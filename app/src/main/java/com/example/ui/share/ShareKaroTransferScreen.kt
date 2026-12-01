@@ -555,12 +555,19 @@ fun ShareKaroTransferScreen(
     // Real discovered nearby phones on local Wi-Fi / Hotspot / Bluetooth via UDP beacon + Active TCP Subnet Radar + Bluetooth Radar
     val discoveredPeers = remember { mutableStateListOf<DiscoveredPeerDevice>() }
 
-    // Strictly ONE Unified Square Live QR Code Matrix encoding the phone's real Bluetooth name + Local IP
+    // Strictly ONE Unified Square Live QR Code Matrix encoding the phone's real Bluetooth name + Local IP + BLE L2CAP PSM
     val localBluetoothName = remember(hasBtPerm, isBtRadioOn) {
         WifiDirectTransferEngine.getLocalBluetoothName(context).ifBlank { localDeviceName }
     }
-    val liveQrPayload = remember(localBluetoothName, localIpAddress) {
-        "HYBRIDSHARE|$localBluetoothName|$localIpAddress|$transferPort"
+    var senderBlePsm by remember { mutableIntStateOf(WifiDirectTransferEngine.activeSenderBleL2capPsm) }
+    LaunchedEffect(stage, isHttpSharingSession) {
+        while (stage == HybridShareStage.SEND_CONNECT_RADAR || isHttpSharingSession) {
+            senderBlePsm = WifiDirectTransferEngine.activeSenderBleL2capPsm
+            delay(600L)
+        }
+    }
+    val liveQrPayload = remember(localBluetoothName, localIpAddress, senderBlePsm) {
+        "HYBRIDSHARE|$localBluetoothName|$localIpAddress|$transferPort|$senderBlePsm"
     }
     val qrMatrix = remember(liveQrPayload) {
         WifiDirectTransferEngine.generateLiveQrMatrix(liveQrPayload, 0)
@@ -2000,13 +2007,14 @@ fun ShareKaroTransferScreen(
                         }
                     }
 
-                    // 2. COMPACT SHAREIT-STYLE BOTTOM RADAR + 1-TAP DISCOVERED PHONES (Wi-Fi/Hotspot + Bluetooth)
+                    // 2. INTERACTIVE SONAR RADAR SYSTEM + 1-TAP DISCOVERED PHONES (Wi-Fi/Hotspot + BLE/Bluetooth)
                     item(key = "recv_compact_radar_strip") {
                         DeviceNameRadarView(
                             discoveredPeers = discoveredPeers,
                             isScanning = isScanningSubnet,
                             isHindi = isHindi,
                             accentColor = secondary,
+                            onPeerTap = { peer -> connectFromReceiverToSender(peer) },
                             onRescan = { triggerActiveSubnetRadarSweep() }
                         )
                     }
@@ -2548,6 +2556,7 @@ private fun DeviceNameRadarView(
     isScanning: Boolean,
     isHindi: Boolean,
     accentColor: Color,
+    onPeerTap: (DiscoveredPeerDevice) -> Unit = {},
     onRescan: () -> Unit
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "compact_share_radar")
@@ -2555,90 +2564,231 @@ private fun DeviceNameRadarView(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = LinearEasing),
+            animation = tween(durationMillis = 2000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "radar_angle"
     )
+    val pulseFrac by infiniteTransition.animateFloat(
+        initialValue = 0.22f,
+        targetValue = 0.96f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1550, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "radar_pulse"
+    )
+    val nodeAnglesDeg = remember { floatArrayOf(40f, 145f, 225f, 315f, 95f) }
+    val nodeRadiusFracs = remember { floatArrayOf(0.64f, 0.70f, 0.62f, 0.72f, 0.56f) }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
-            .clip(RoundedCornerShape(50))
-            .background(Color(0xFF0D1B2C))
-            .border(1.dp, accentColor.copy(alpha = 0.48f), RoundedCornerShape(50))
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xFF0A1626))
+            .border(1.2.dp, accentColor.copy(alpha = 0.50f), RoundedCornerShape(22.dp))
+            .padding(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Canvas(modifier = Modifier.size(26.dp)) {
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val maxR = size.minDimension / 2f
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(accentColor)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (discoveredPeers.isNotEmpty()) {
+                        if (isHindi) "लाइव रडार: ${discoveredPeers.size} फ़ोन मिला • टैप करके कनेक्ट करें"
+                        else "Live Sonar Radar: ${discoveredPeers.size} Phone Found • Tap to Connect"
+                    } else if (isScanning) {
+                        if (isHindi) "लाइव रडार: पास के सेंडर फ़ोन खोज रहे हैं..."
+                        else "Live Sonar Radar: Scanning nearby phones..."
+                    } else {
+                        if (isHindi) "लाइव रडार तैयार • 1-टैप कनेक्ट"
+                        else "Live Sonar Radar Ready • 1-Tap Connect"
+                    },
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
 
-            drawCircle(
-                color = accentColor.copy(alpha = 0.30f),
-                radius = maxR,
-                center = center,
-                style = Stroke(width = 1.4f)
-            )
-            drawCircle(
-                color = accentColor.copy(alpha = 0.22f),
-                radius = maxR * 0.52f,
-                center = center,
-                style = Stroke(width = 1.2f)
-            )
+            Spacer(modifier = Modifier.width(6.dp))
 
-            val rad = Math.toRadians(radarSweepAngle.toDouble())
-            val endX = center.x + (maxR * cos(rad)).toFloat()
-            val endY = center.y + (maxR * sin(rad)).toFloat()
-            drawLine(
-                color = accentColor,
-                start = center,
-                end = Offset(endX, endY),
-                strokeWidth = 2.2f
-            )
-            drawCircle(
-                color = accentColor,
-                radius = 3.2f,
-                center = center
-            )
+            Surface(
+                onClick = onRescan,
+                color = accentColor.copy(alpha = 0.18f),
+                shape = RoundedCornerShape(50)
+            ) {
+                Text(
+                    text = if (isHindi) "री-स्कैन" else "Rescan",
+                    color = accentColor,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 10.5.sp,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
         }
 
-        Spacer(modifier = Modifier.width(8.dp))
-
-        Text(
-            text = if (discoveredPeers.isNotEmpty()) {
-                if (isHindi) "${discoveredPeers.size} फ़ोन मिला • 1-टैप कनेक्ट (5 फ़ोन तक)"
-                else "${discoveredPeers.size} Phone Found • 1-Tap Connect (Up to 5)"
-            } else if (isScanning) {
-                if (isHindi) "मिनी रडार: पास के फ़ोन खोज रहे हैं..."
-                else "Mini Radar: Scanning nearby phones..."
-            } else {
-                if (isHindi) "मिनी रडार तैयार • दूसरे फ़ोन पर Receive खोलें"
-                else "Mini Radar Ready • Open Receive on peer"
-            },
-            color = Color.White,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 11.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-
-        Spacer(modifier = Modifier.width(6.dp))
-
-        Surface(
-            onClick = onRescan,
-            color = accentColor.copy(alpha = 0.18f),
-            shape = RoundedCornerShape(50)
+        // Compact Interactive Circular Sonar Radar Dish (152.dp)
+        Box(
+            modifier = Modifier
+                .size(152.dp)
+                .padding(2.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = if (isHindi) "री-स्कैन" else "Rescan",
-                color = accentColor,
-                fontWeight = FontWeight.Black,
-                fontSize = 10.5.sp,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-            )
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val maxR = size.minDimension / 2f
+
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            accentColor.copy(alpha = 0.18f),
+                            Color(0xFF07111E).copy(alpha = 0.92f)
+                        ),
+                        center = center,
+                        radius = maxR
+                    ),
+                    radius = maxR,
+                    center = center
+                )
+
+                for (frac in floatArrayOf(0.33f, 0.65f, 0.96f)) {
+                    drawCircle(
+                        color = accentColor.copy(alpha = 0.28f),
+                        radius = maxR * frac,
+                        center = center,
+                        style = Stroke(width = 1.2.dp.toPx())
+                    )
+                }
+
+                drawCircle(
+                    color = accentColor.copy(alpha = (1f - pulseFrac).coerceIn(0f, 0.55f)),
+                    radius = maxR * pulseFrac,
+                    center = center,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+
+                drawLine(
+                    color = accentColor.copy(alpha = 0.18f),
+                    start = Offset(center.x - maxR, center.y),
+                    end = Offset(center.x + maxR, center.y),
+                    strokeWidth = 1.dp.toPx()
+                )
+                drawLine(
+                    color = accentColor.copy(alpha = 0.18f),
+                    start = Offset(center.x, center.y - maxR),
+                    end = Offset(center.x, center.y + maxR),
+                    strokeWidth = 1.dp.toPx()
+                )
+
+                drawArc(
+                    brush = Brush.sweepGradient(
+                        0f to Color.Transparent,
+                        0.82f to Color.Transparent,
+                        0.95f to accentColor.copy(alpha = 0.24f),
+                        1f to accentColor.copy(alpha = 0.48f),
+                        center = center
+                    ),
+                    startAngle = radarSweepAngle - 48f,
+                    sweepAngle = 48f,
+                    useCenter = true,
+                    topLeft = Offset(center.x - maxR, center.y - maxR),
+                    size = Size(maxR * 2f, maxR * 2f)
+                )
+
+                val rad = Math.toRadians(radarSweepAngle.toDouble())
+                val endX = center.x + (maxR * cos(rad)).toFloat()
+                val endY = center.y + (maxR * sin(rad)).toFloat()
+                drawLine(
+                    color = accentColor,
+                    start = center,
+                    end = Offset(endX, endY),
+                    strokeWidth = 2.3.dp.toPx()
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(accentColor)
+                    .border(1.5.dp, Color.White, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Smartphone,
+                    contentDescription = "Receiver",
+                    tint = Color.Black,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+
+            // Live clickable phone blips on the radar dish
+            discoveredPeers.take(5).forEachIndexed { idx, peer ->
+                val angleDeg = nodeAnglesDeg[idx % nodeAnglesDeg.size]
+                val rFrac = nodeRadiusFracs[idx % nodeRadiusFracs.size]
+                val rad = Math.toRadians(angleDeg.toDouble())
+                val offsetX = (60f * rFrac * cos(rad)).dp
+                val offsetY = (60f * rFrac * sin(rad)).dp
+                val isBt = peer.bluetoothDevice != null || peer.discoveryMethod.contains("Bluetooth", true)
+                val blipColor = if (isBt) Color(0xFF448AFF) else accentColor
+
+                Column(
+                    modifier = Modifier
+                        .offset(x = offsetX, y = offsetY)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onPeerTap(peer) }
+                        .padding(2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(blipColor)
+                            .border(1.5.dp, Color.White, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isBt) Icons.Default.BluetoothConnected else Icons.Default.PhoneAndroid,
+                            contentDescription = peer.deviceName,
+                            tint = if (isBt) Color.White else Color.Black,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .border(0.7.dp, blipColor.copy(alpha = 0.8f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = peer.deviceName.take(10),
+                            color = Color.White,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 8.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
         }
     }
 }

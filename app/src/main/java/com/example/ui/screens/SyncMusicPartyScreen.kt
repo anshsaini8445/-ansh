@@ -403,10 +403,10 @@ fun SyncMusicPartyScreen(
         }
     }
 
-    // Run bottom radar discovery both when Joiner panel is active AND when Host QR screen is waiting for phones!
+    // Always run live radar discovery on Sync Music Party Home, Join screen, and Host QR waiting screen!
     val isHostQrWaitingScreen = role == SyncPartyRole.HOST && (showHostQrExpanded || connectedGuests.isEmpty())
-    LaunchedEffect(showJoinPanel, role, isHostQrWaitingScreen) {
-        if ((showJoinPanel && role == SyncPartyRole.IDLE) || isHostQrWaitingScreen) {
+    LaunchedEffect(showJoinPanel, role, isHostQrWaitingScreen, hasBtPermission, hasWifiPermission, hasLocationPermission) {
+        if (role == SyncPartyRole.IDLE || isHostQrWaitingScreen) {
             HybridSyncMusicEngine.startDiscoveringParties(context)
             pairedBtDevices = HybridSyncMusicEngine.getPairedBluetoothDevices(context)
         } else {
@@ -638,92 +638,12 @@ fun SyncMusicPartyScreen(
             }
         }
 
-        // Main Scrollable Body
+        // Main Scrollable Body (Zero top clutter — starts directly with main content!)
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 42.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Live Status Pill
-            item(key = "sync_status_banner") {
-                val badgeColor = when {
-                    isReconnecting -> HybridGold
-                    role == SyncPartyRole.HOST -> HybridEmerald
-                    role == SyncPartyRole.GUEST -> HybridCyan
-                    else -> if (isSimpleMode) simpleAccent else HybridGold
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (isSimpleMode) simpleSurface else badgeColor.copy(alpha = 0.12f))
-                        .border(1.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = when {
-                            isReconnecting -> Icons.Default.Sync
-                            role == SyncPartyRole.HOST -> Icons.Default.Podcasts
-                            role == SyncPartyRole.GUEST -> Icons.Default.SpeakerGroup
-                            else -> Icons.Default.MusicNote
-                        },
-                        contentDescription = null,
-                        tint = badgeColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = statusMessage,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            // Quick Connectivity Bar: Only show on Home choice or after Host is connected (NEVER clutter Host QR waiting screen or Join Scanner screen!)
-            if (!isHostQrWaitingScreen && !showJoinPanel && !showSequentialPermWizard) {
-                item(key = "sync_quick_radios") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SyncRadioQuickChip(
-                            icon = Icons.Default.WifiTethering,
-                            label = if (isHindi) "हॉटस्पॉट" else "Hotspot",
-                            tint = HybridGold,
-                            onClick = { HybridSyncMusicEngine.openHotspotSettings(context) }
-                        )
-                        SyncRadioQuickChip(
-                            icon = Icons.Default.Wifi,
-                            label = if (isHindi) "वाई-फाई" else "Wi-Fi",
-                            tint = HybridCyan,
-                            onClick = { HybridSyncMusicEngine.openWifiSettings(context) }
-                        )
-                        SyncRadioQuickChip(
-                            icon = Icons.Default.Bluetooth,
-                            label = if (isHindi) "ब्लूटूथ" else "Bluetooth",
-                            tint = Color(0xFF448AFF),
-                            onClick = { HybridSyncMusicEngine.openBluetoothSettings(context) }
-                        )
-                        if (needsCorePermissions) {
-                            SyncRadioQuickChip(
-                                icon = Icons.Default.VerifiedUser,
-                                label = if (isHindi) "अनुमति दें" else "Allow Access",
-                                tint = HybridEmerald,
-                                onClick = { runWithCorePartyPermissions {} }
-                            )
-                        }
-                    }
-                }
-            }
-
             when {
                 // =============================================================
                 // SEQUENTIAL ONE-BY-ONE PERMISSION WIZARD
@@ -981,26 +901,18 @@ fun SyncMusicPartyScreen(
                             }
                         }
 
-                        // 2. COMPACT SHAREIT-STYLE BOTTOM RADAR (Right below QR code in the smallest area!)
+                        // 2. INTERACTIVE SONAR RADAR SYSTEM (Right below QR code with live clickable phone blips!)
                         item(key = "host_bottom_compact_radar") {
-                            CompactSyncRadarStrip(
+                            InteractiveSyncRadarSystem(
+                                discoveredParties = discoveredParties,
                                 isScanning = isScanningParties,
-                                foundCount = discoveredParties.size,
                                 isHindi = isHindi,
+                                isHostMode = true,
+                                onPartyTap = { party ->
+                                    HybridSyncMusicEngine.connectFromRadarSmart(context, party)
+                                },
                                 onRescan = { HybridSyncMusicEngine.startDiscoveringParties(context) }
                             )
-                        }
-
-                        if (discoveredParties.isNotEmpty()) {
-                            items(discoveredParties, key = { "host_radar_${it.hostIp}_${it.hostName}" }) { party ->
-                                DiscoveredPartyCard(
-                                    party = party,
-                                    isHindi = isHindi,
-                                    onJoinClick = {
-                                        HybridSyncMusicEngine.connectFromRadarSmart(context, party)
-                                    }
-                                )
-                            }
                         }
                     } else {
                         // CONNECTED HOST DJ DECK & DIRECT AUDIO/VIDEO LIBRARY
@@ -1832,26 +1744,18 @@ fun SyncMusicPartyScreen(
                         }
                     }
 
-                    // 2. COMPACT SHAREIT-STYLE BOTTOM RADAR + 1-TAP NEARBY PHONES (Wi-Fi/Hotspot + Bluetooth)
+                    // 2. INTERACTIVE SONAR RADAR SYSTEM + 1-TAP NEARBY PHONES (Wi-Fi/Hotspot + BLE/Bluetooth)
                     item(key = "compact_join_radar_bar") {
-                        CompactSyncRadarStrip(
+                        InteractiveSyncRadarSystem(
+                            discoveredParties = discoveredParties,
                             isScanning = isScanningParties,
-                            foundCount = discoveredParties.size,
                             isHindi = isHindi,
+                            isHostMode = false,
+                            onPartyTap = { party ->
+                                HybridSyncMusicEngine.connectFromRadarSmart(context, party)
+                            },
                             onRescan = { HybridSyncMusicEngine.startDiscoveringParties(context) }
                         )
-                    }
-
-                    if (discoveredParties.isNotEmpty()) {
-                        items(discoveredParties, key = { "join_radar_${it.hostIp}_${it.hostName}" }) { party ->
-                            DiscoveredPartyCard(
-                                party = party,
-                                isHindi = isHindi,
-                                onJoinClick = {
-                                    HybridSyncMusicEngine.connectFromRadarSmart(context, party)
-                                }
-                            )
-                        }
                     }
                 }
 
@@ -2035,6 +1939,26 @@ fun SyncMusicPartyScreen(
                                 }
                             }
                         }
+                    }
+
+                    // Live Interactive Sonar Radar System right on the Sync Music Party Home screen!
+                    item(key = "sync_home_live_radar") {
+                        InteractiveSyncRadarSystem(
+                            discoveredParties = discoveredParties,
+                            isScanning = isScanningParties,
+                            isHindi = isHindi,
+                            isHostMode = false,
+                            onPartyTap = { party ->
+                                runWithCorePartyPermissions(forJoin = true) {
+                                    HybridSyncMusicEngine.connectFromRadarSmart(context, party)
+                                }
+                            },
+                            onRescan = {
+                                runWithCorePartyPermissions(forJoin = false) {
+                                    HybridSyncMusicEngine.startDiscoveringParties(context)
+                                }
+                            }
+                        )
                     }
 
                     // 3-Step Quick Guide Card
@@ -2458,89 +2382,283 @@ private fun SyncPartyQrMatrixCanvas(
 }
 
 @Composable
-private fun CompactSyncRadarStrip(
+private fun InteractiveSyncRadarSystem(
+    discoveredParties: List<DiscoveredSyncParty>,
     isScanning: Boolean,
-    foundCount: Int,
     isHindi: Boolean,
+    isHostMode: Boolean,
+    onPartyTap: (DiscoveredSyncParty) -> Unit,
     onRescan: () -> Unit
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "compact_sync_radar")
+    val infiniteTransition = rememberInfiniteTransition(label = "interactive_sync_radar")
     val sweepAngle by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = LinearEasing),
+            animation = tween(durationMillis = 2100, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "sync_radar_angle"
+        label = "sync_radar_sweep"
     )
-    Row(
+    val pulseRadiusFrac by infiniteTransition.animateFloat(
+        initialValue = 0.20f,
+        targetValue = 0.96f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "sync_radar_pulse"
+    )
+
+    val radarAccent = if (isHostMode) HybridEmerald else HybridCyan
+    val nodeAnglesDeg = remember { floatArrayOf(35f, 145f, 225f, 310f, 90f) }
+    val nodeRadiusFracs = remember { floatArrayOf(0.64f, 0.70f, 0.62f, 0.72f, 0.56f) }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
-            .clip(RoundedCornerShape(50))
-            .background(Color(0xFF0D1B2C))
-            .border(1.dp, HybridCyan.copy(alpha = 0.48f), RoundedCornerShape(50))
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xFF0A1626))
+            .border(1.2.dp, radarAccent.copy(alpha = 0.50f), RoundedCornerShape(22.dp))
+            .padding(14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Canvas(modifier = Modifier.size(26.dp)) {
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val maxR = size.minDimension / 2f
-            drawCircle(
-                color = HybridCyan.copy(alpha = 0.30f),
-                radius = maxR,
-                center = center,
-                style = Stroke(width = 1.4f)
-            )
-            drawCircle(
-                color = HybridCyan.copy(alpha = 0.22f),
-                radius = maxR * 0.52f,
-                center = center,
-                style = Stroke(width = 1.2f)
-            )
-            val rad = Math.toRadians(sweepAngle.toDouble())
-            drawLine(
-                color = HybridEmerald,
-                start = center,
-                end = Offset(center.x + (maxR * cos(rad)).toFloat(), center.y + (maxR * sin(rad)).toFloat()),
-                strokeWidth = 2.2f
-            )
-            drawCircle(color = HybridEmerald, radius = 3.2f, center = center)
+        // Radar Header Bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(if (discoveredParties.isNotEmpty()) HybridEmerald else radarAccent)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = if (discoveredParties.isNotEmpty()) {
+                            if (isHindi) "लाइव रडार • ${discoveredParties.size} फ़ोन मिला (टैप करके जोड़ें)"
+                            else "Live Sonar Radar • ${discoveredParties.size} Phone Found (Tap to Connect)"
+                        } else if (isScanning) {
+                            if (isHindi) "लाइव रडार सिस्टम • पास के फ़ोन खोज रहे हैं..."
+                            else "Live Sonar Radar • Scanning nearby phones..."
+                        } else {
+                            if (isHindi) "लाइव रडार तैयार • 1-टैप कनेक्ट"
+                            else "Live Sonar Radar Ready • 1-Tap Connect"
+                        },
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (isHindi) "Wi-Fi • Hotspot • Bluetooth Auto-Radar (5 फ़ोन तक)"
+                        else "Wi-Fi • Hotspot • Bluetooth Auto-Radar (Up to 5 Phones)",
+                        color = radarAccent.copy(alpha = 0.82f),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(radarAccent.copy(alpha = 0.18f))
+                    .border(1.dp, radarAccent.copy(alpha = 0.65f), RoundedCornerShape(50))
+                    .clickable(onClick = onRescan)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("sync_radar_rescan_btn")
+            ) {
+                Text(
+                    text = if (isHindi) "री-स्कैन" else "Rescan",
+                    color = radarAccent,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 11.sp
+                )
+            }
         }
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = if (foundCount > 0) {
-                if (isHindi) "$foundCount होस्ट फ़ोन मिला • 1-टैप कनेक्ट (5 फ़ोन तक)"
-                else "$foundCount Host Phone Found • 1-Tap Connect (Up to 5)"
-            } else if (isScanning) {
-                if (isHindi) "मिनी रडार: पास के होस्ट फ़ोन खोज रहे हैं..."
-                else "Mini Radar: Scanning nearby Host phones..."
-            } else {
-                if (isHindi) "मिनी रडार तैयार • 1-टैप कनेक्ट"
-                else "Mini Radar Ready • 1-Tap Connect"
-            },
-            color = Color.White,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = 11.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        Spacer(modifier = Modifier.width(6.dp))
+
+        // Circular Sonar Radar Dish with Clickable Phone Nodes plotted on the radar!
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(HybridEmerald.copy(alpha = 0.20f))
-                .clickable(onClick = onRescan)
-                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .size(164.dp)
+                .padding(4.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = if (isHindi) "री-स्कैन" else "Rescan",
-                color = HybridEmerald,
-                fontWeight = FontWeight.Black,
-                fontSize = 10.5.sp
-            )
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val maxR = size.minDimension / 2f
+
+                // Outer glow & radar background
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            radarAccent.copy(alpha = 0.18f),
+                            Color(0xFF07111E).copy(alpha = 0.92f)
+                        ),
+                        center = center,
+                        radius = maxR
+                    ),
+                    radius = maxR,
+                    center = center
+                )
+
+                // Concentric Sonar Rings
+                for (frac in floatArrayOf(0.32f, 0.64f, 0.96f)) {
+                    drawCircle(
+                        color = radarAccent.copy(alpha = 0.28f),
+                        radius = maxR * frac,
+                        center = center,
+                        style = Stroke(width = 1.3.dp.toPx())
+                    )
+                }
+
+                // Expanding Sonar Pulse Wave
+                drawCircle(
+                    color = HybridEmerald.copy(alpha = (1f - pulseRadiusFrac).coerceIn(0f, 0.55f)),
+                    radius = maxR * pulseRadiusFrac,
+                    center = center,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+
+                // Crosshair grid lines
+                drawLine(
+                    color = radarAccent.copy(alpha = 0.18f),
+                    start = Offset(center.x - maxR, center.y),
+                    end = Offset(center.x + maxR, center.y),
+                    strokeWidth = 1.dp.toPx()
+                )
+                drawLine(
+                    color = radarAccent.copy(alpha = 0.18f),
+                    start = Offset(center.x, center.y - maxR),
+                    end = Offset(center.x, center.y + maxR),
+                    strokeWidth = 1.dp.toPx()
+                )
+
+                // Rotating Radar Sweep Cone (45-degree trailing glow)
+                drawArc(
+                    brush = Brush.sweepGradient(
+                        0f to Color.Transparent,
+                        0.82f to Color.Transparent,
+                        0.95f to radarAccent.copy(alpha = 0.22f),
+                        1f to HybridEmerald.copy(alpha = 0.46f),
+                        center = center
+                    ),
+                    startAngle = sweepAngle - 50f,
+                    sweepAngle = 50f,
+                    useCenter = true,
+                    topLeft = Offset(center.x - maxR, center.y - maxR),
+                    size = Size(maxR * 2f, maxR * 2f)
+                )
+
+                // Rotating Radar Laser Beam
+                val rad = Math.toRadians(sweepAngle.toDouble())
+                drawLine(
+                    color = HybridEmerald,
+                    start = center,
+                    end = Offset(
+                        center.x + (maxR * cos(rad)).toFloat(),
+                        center.y + (maxR * sin(rad)).toFloat()
+                    ),
+                    strokeWidth = 2.4.dp.toPx()
+                )
+            }
+
+            // Center Core ("YOU")
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(HybridEmerald, HybridCyan)))
+                    .border(1.5.dp, Color.White, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isHostMode) Icons.Default.Podcasts else Icons.Default.Smartphone,
+                    contentDescription = "This Phone",
+                    tint = Color.Black,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            // Live Clickable Phone Blips plotted directly on the Circular Radar!
+            discoveredParties.take(5).forEachIndexed { idx, party ->
+                val angleDeg = nodeAnglesDeg[idx % nodeAnglesDeg.size]
+                val rFrac = nodeRadiusFracs[idx % nodeRadiusFracs.size]
+                val rad = Math.toRadians(angleDeg.toDouble())
+                val offsetX = (66f * rFrac * cos(rad)).dp
+                val offsetY = (66f * rFrac * sin(rad)).dp
+                val isBt = party.bluetoothDevice != null || party.transport.contains("Bluetooth", ignoreCase = true)
+                val blipColor = if (isBt) Color(0xFF448AFF) else HybridEmerald
+
+                Column(
+                    modifier = Modifier
+                        .offset(x = offsetX, y = offsetY)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onPartyTap(party) }
+                        .padding(2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(blipColor)
+                            .border(1.5.dp, Color.White, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isBt) Icons.Default.BluetoothAudio else Icons.Default.PhoneAndroid,
+                            contentDescription = party.hostName,
+                            tint = if (isBt) Color.White else Color.Black,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .border(0.7.dp, blipColor.copy(alpha = 0.8f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = party.hostName.take(10),
+                            color = Color.White,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 8.5.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // 1-Tap Connect Cards for every discovered phone right inside the Radar Box
+        if (discoveredParties.isNotEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                discoveredParties.forEach { party ->
+                    DiscoveredPartyCard(
+                        party = party,
+                        isHindi = isHindi,
+                        onJoinClick = { onPartyTap(party) }
+                    )
+                }
+            }
         }
     }
 }
