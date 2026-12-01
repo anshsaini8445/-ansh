@@ -282,19 +282,23 @@ object DeepMediaScanner {
 
         val currentRam = if (isVideo) ramVideoCache else ramAudioCache
         if (currentRam.isNotEmpty()) {
-            return currentRam.filterNot {
-                it.path.startsWith("http", ignoreCase = true) ||
-                    PermanentDeleteHelper.isHiddenByTrash(context, it.id, it.path)
-            }.distinctBy { it.path }.distinctBy { it.id }
+            return deduplicateMediaItems(
+                currentRam.filterNot {
+                    it.path.startsWith("http", ignoreCase = true) ||
+                        PermanentDeleteHelper.isHiddenByTrash(context, it.id, it.path)
+                }
+            )
         }
 
         val prefs = context.getSharedPreferences(SNAPSHOT_PREFS, Context.MODE_PRIVATE)
         val raw = prefs.getString(if (isVideo) KEY_VIDEO_SNAPSHOT else KEY_AUDIO_SNAPSHOT, null)
         if (!raw.isNullOrBlank()) {
-            val parsed = deserializeSnapshot(raw, isVideo).filterNot {
-                it.path.startsWith("http", ignoreCase = true) ||
-                    PermanentDeleteHelper.isHiddenByTrash(context, it.id, it.path)
-            }.distinctBy { it.path }.distinctBy { it.id }
+            val parsed = deduplicateMediaItems(
+                deserializeSnapshot(raw, isVideo).filterNot {
+                    it.path.startsWith("http", ignoreCase = true) ||
+                        PermanentDeleteHelper.isHiddenByTrash(context, it.id, it.path)
+                }
+            )
             if (parsed.isNotEmpty()) {
                 if (isVideo) ramVideoCache = parsed else ramAudioCache = parsed
                 return parsed
@@ -302,6 +306,104 @@ object DeepMediaScanner {
         }
 
         return emptyList()
+    }
+
+    /**
+     * Merges duplicate entries for the same physical media file (e.g., when MediaStore returns a
+     * `content://media/...` URI with full duration while direct folder scanning or MediaStore.Files
+     * returns `/storage/emulated/0/...` with a 45-second fallback estimate).
+     * Always keeps a single playable entry with the real full duration.
+     */
+    private fun deduplicateMediaItems(items: Collection<MediaItem>): List<MediaItem> {
+        if (items.isEmpty()) return emptyList()
+        val bySignature = LinkedHashMap<String, MediaItem>()
+
+        fun normalizeTitleKey(raw: String): String {
+            return raw
+                .lowercase(Locale.US)
+                .substringAfterLast('/')
+                .substringAfterLast(':')
+                .removePrefix(".pending-")
+                .replace(Regex("\\.(mp4|mkv|webm|avi|mov|3gp|flv|ts|m4v|mpg|mpeg|wmv|mp3|m4a|wav|flac|ogg|aac|opus|amr|wma)$"), "")
+                .replace(Regex("[^a-z0-9\\u0900-\\u097F]+"), "")
+                .trim()
+        }
+
+        fun buildDedupeKey(item: MediaItem): String {
+            val pathStr = item.path.trim()
+            if (!pathStr.startsWith("content://", ignoreCase = true)) {
+                try {
+                    val f = File(pathStr)
+                    val fileStem = normalizeTitleKey(f.nameWithoutExtension.ifBlank { item.cleanTitle })
+                    if (fileStem.isNotEmpty() && item.size > 0L) {
+                        return "sig_${fileStem}_${item.size}"
+                    }
+                    return "path_${f.canonicalPath.lowercase(Locale.US)}"
+                } catch (_: Exception) {
+                }
+            }
+            val titleStem = normalizeTitleKey(item.cleanTitle.ifBlank { item.title })
+            if (titleStem.isNotEmpty() && item.size > 0L) {
+                return "sig_${titleStem}_${item.size}"
+            }
+            if (titleStem.isNotEmpty()) {
+                return "title_${titleStem}_${item.folderName.lowercase(Locale.US)}"
+            }
+            return "raw_${pathStr.lowercase(Locale.US)}"
+        }
+
+        fun chooseBetterItem(first: MediaItem, second: MediaItem): MediaItem {
+            val firstIsMediaStore = first.id.startsWith("ms_")
+            val secondIsMediaStore = second.id.startsWith("ms_")
+            val firstHasFakeEstimate = !firstIsMediaStore && (first.duration == 45_000L || first.duration == 120_000L)
+            val secondHasFakeEstimate = !secondIsMediaStore && (second.duration == 45_000L || second.duration == 120_000L)
+
+            val primary = when {
+                firstIsMediaStore && !secondIsMediaStore -> first
+                secondIsMediaStore && !firstIsMediaStore -> second
+                !firstHasFakeEstimate && secondHasFakeEstimate -> first
+                !secondHasFakeEstimate && firstHasFakeEstimate -> second
+                second.duration > first.duration -> second
+                else -> first
+            }
+            val secondary = if (primary === first) second else first
+
+            // Prefer a directly readable filesystem path if primary had a content:// URI and secondary is a readable File
+            val bestPath = if (
+                primary.path.startsWith("content://", ignoreCase = true) &&
+                !secondary.path.startsWith("content://", ignoreCase = true) &&
+                try { File(secondary.path).let { it.exists() && it.canRead() && it.length() > 0L } } catch (_: Exception) { false }
+            ) {
+                secondary.path
+            } else {
+                primary.path
+            }
+
+            val bestDuration = when {
+                primary.duration > 0L && !(primary === first && firstHasFakeEstimate && second.duration > 0L) ->
+                    maxOf(primary.duration, if (secondary.id.startsWith("ms_")) secondary.duration else 0L)
+                else -> maxOf(primary.duration, secondary.duration)
+            }
+
+            return primary.copy(
+                path = bestPath,
+                duration = bestDuration
+            )
+        }
+
+        for (item in items) {
+            val key = buildDedupeKey(item)
+            val existing = bySignature[key]
+            if (existing == null) {
+                bySignature[key] = item
+            } else {
+                bySignature[key] = chooseBetterItem(existing, item)
+            }
+        }
+
+        return bySignature.values
+            .distinctBy { it.path }
+            .distinctBy { it.id }
     }
 
     /**
@@ -328,9 +430,7 @@ object DeepMediaScanner {
                 }
             }
         }
-        val fastList = discoveredMap.values
-            .distinctBy { it.path }
-            .distinctBy { it.id }
+        val fastList = deduplicateMediaItems(discoveredMap.values)
             .sortedWith(
                 compareByDescending<MediaItem> { it.isPartialDownload }
                     .thenByDescending { it.dateAdded }
@@ -354,12 +454,44 @@ object DeepMediaScanner {
         purgeLegacyDummySnapshot(context)
 
         val discoveredMap = LinkedHashMap<String, MediaItem>()
+        val indexedCanonicalPaths = HashSet<String>()
+        val indexedNameSizeKeys = HashSet<String>()
+
+        fun registerIndexedItem(item: MediaItem) {
+            if (!item.path.startsWith("content://", ignoreCase = true)) {
+                try {
+                    indexedCanonicalPaths.add(File(item.path).canonicalPath.lowercase(Locale.US))
+                } catch (_: Exception) {
+                }
+            }
+            val cleanKey = item.cleanTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9\\u0900-\\u097F]+"), "")
+            if (cleanKey.isNotEmpty() && item.size > 0L) {
+                indexedNameSizeKeys.add("${cleanKey}_${item.size}")
+            }
+        }
+
+        fun isAlreadyIndexedInMediaStore(item: MediaItem): Boolean {
+            if (discoveredMap.containsKey(item.path)) return true
+            if (!item.path.startsWith("content://", ignoreCase = true)) {
+                try {
+                    val canonical = File(item.path).canonicalPath.lowercase(Locale.US)
+                    if (indexedCanonicalPaths.contains(canonical)) return true
+                } catch (_: Exception) {
+                }
+            }
+            val cleanKey = item.cleanTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9\\u0900-\\u097F]+"), "")
+            if (cleanKey.isNotEmpty() && item.size > 0L && indexedNameSizeKeys.contains("${cleanKey}_${item.size}")) {
+                return true
+            }
+            return false
+        }
 
         // 1. Query MediaStore (External + Internal volumes)
         val mediaStoreList = queryMediaStore(context, isVideo)
         for (item in mediaStoreList) {
             if (PermanentDeleteHelper.isHiddenByTrash(context, item.id, item.path)) continue
             discoveredMap[item.path] = item
+            registerIndexedItem(item)
         }
 
         // 2. Query MediaStore.Files for partial / pending browser downloads if scanning videos
@@ -367,20 +499,26 @@ object DeepMediaScanner {
             val pendingFiles = queryPendingAndPartialVideoFiles(context)
             for (item in pendingFiles) {
                 if (PermanentDeleteHelper.isHiddenByTrash(context, item.id, item.path)) continue
-                val existing = discoveredMap[item.path]
-                if (existing == null || !existing.isPartialDownload) {
-                    discoveredMap[item.path] = item
+                if (!isAlreadyIndexedInMediaStore(item) || item.isPartialDownload) {
+                    val existing = discoveredMap[item.path]
+                    if (existing == null || !existing.isPartialDownload) {
+                        discoveredMap[item.path] = item
+                        registerIndexedItem(item)
+                    }
                 }
             }
         }
 
-        // 3. Fast Direct Directory & Partial File Scanner
-        val directFiles = scanRealDeviceDirectories(context, isVideo)
+        // 3. Fast Direct Directory & Partial File Scanner (skips files already indexed in MediaStore)
+        val directFiles = scanRealDeviceDirectories(context, isVideo, indexedCanonicalPaths, indexedNameSizeKeys)
         for (item in directFiles) {
             if (PermanentDeleteHelper.isHiddenByTrash(context, item.id, item.path)) continue
-            val existing = discoveredMap[item.path]
-            if (existing == null || (item.isPartialDownload && !existing.isPartialDownload)) {
-                discoveredMap[item.path] = item
+            if (!isAlreadyIndexedInMediaStore(item) || item.isPartialDownload) {
+                val existing = discoveredMap[item.path]
+                if (existing == null || (item.isPartialDownload && !existing.isPartialDownload)) {
+                    discoveredMap[item.path] = item
+                    registerIndexedItem(item)
+                }
             }
         }
 
@@ -389,9 +527,12 @@ object DeepMediaScanner {
             val safItems = scanAllPersistedSafVideos(context)
             for (item in safItems) {
                 if (PermanentDeleteHelper.isHiddenByTrash(context, item.id, item.path)) continue
-                val existing = discoveredMap[item.path]
-                if (existing == null || (item.isPartialDownload && !existing.isPartialDownload)) {
-                    discoveredMap[item.path] = item
+                if (!isAlreadyIndexedInMediaStore(item) || item.isPartialDownload) {
+                    val existing = discoveredMap[item.path]
+                    if (existing == null || (item.isPartialDownload && !existing.isPartialDownload)) {
+                        discoveredMap[item.path] = item
+                        registerIndexedItem(item)
+                    }
                 }
             }
         }
@@ -400,15 +541,14 @@ object DeepMediaScanner {
         val pickedItems = loadUserPickedUris(context, isVideo)
         for (item in pickedItems) {
             if (PermanentDeleteHelper.isHiddenByTrash(context, item.id, item.path)) continue
-            if (!discoveredMap.containsKey(item.path)) {
+            if (!isAlreadyIndexedInMediaStore(item)) {
                 discoveredMap[item.path] = item
+                registerIndexedItem(item)
             }
         }
 
-        // Sort: All Pending/Partial downloads at the top (newest first), then by dateAdded descending
-        val finalList = discoveredMap.values
-            .distinctBy { it.path }
-            .distinctBy { it.id }
+        // Deduplicate & Sort: All Pending/Partial downloads at the top (newest first), then by dateAdded descending
+        val finalList = deduplicateMediaItems(discoveredMap.values)
             .sortedWith(
                 compareByDescending<MediaItem> { it.isPartialDownload }
                     .thenByDescending { it.dateAdded }
@@ -841,8 +981,8 @@ object DeepMediaScanner {
 
     private fun estimatePartialDurationMs(sizeBytes: Long): Long {
         if (sizeBytes <= 0L) return 1000L
-        // Approximate ~200 KB/sec for typical mobile video stream, minimum 1000ms (1 second)
-        return ((sizeBytes / (200 * 1024f)) * 1000L).toLong().coerceIn(1000L, 7_200_000L)
+        // Approximate ~200 KB/sec for typical mobile video stream, minimum 1000ms (1 second), up to 6 hours (21,600,000ms)
+        return ((sizeBytes / (200 * 1024f)) * 1000L).toLong().coerceIn(1000L, 21_600_000L)
     }
 
     private fun estimateResolutionLabel(width: Int, height: Int, sizeBytes: Long): String {
@@ -1295,66 +1435,110 @@ object DeepMediaScanner {
     }
 
     /**
-     * Ultra-Fast Direct File & Partial Download Scanner (>512B threshold, zero blocking Retriever calls).
+     * Ultra-Fast Direct File & Partial Download Scanner (>512B threshold).
+     * Skips files already indexed in MediaStore so duplicate 45-second entries are never created,
+     * and probes real duration via MediaMetadataRetriever for genuinely unindexed files.
      */
-    private fun scanRealDeviceDirectories(context: Context, isVideo: Boolean): List<MediaItem> {
+    private fun scanRealDeviceDirectories(
+        context: Context,
+        isVideo: Boolean,
+        indexedCanonicalPaths: Set<String> = emptySet(),
+        indexedNameSizeKeys: Set<String> = emptySet()
+    ): List<MediaItem> {
         val results = mutableListOf<MediaItem>()
-        val targetDirs = mutableSetOf<File>()
+        val targetDirs = LinkedHashSet<File>()
+
+        fun addUniqueDir(dir: File?) {
+            if (dir == null) return
+            try {
+                if (dir.exists() && dir.canRead()) {
+                    targetDirs.add(dir.canonicalFile)
+                }
+            } catch (_: Exception) {
+                targetDirs.add(dir)
+            }
+        }
 
         try {
             val externalRoot = Environment.getExternalStorageDirectory()
             if (externalRoot != null && externalRoot.exists()) {
-                targetDirs.add(File(externalRoot, "Download"))
-                targetDirs.add(File(externalRoot, "Downloads"))
-                targetDirs.add(File(externalRoot, "Download/Chrome"))
-                targetDirs.add(File(externalRoot, "Download/1DM"))
-                targetDirs.add(File(externalRoot, "Download/ADM"))
-                targetDirs.add(File(externalRoot, "Download/Telegram"))
-                targetDirs.add(File(externalRoot, "1DM"))
-                targetDirs.add(File(externalRoot, "ADM"))
-                targetDirs.add(File(externalRoot, "UCDownloads"))
-                targetDirs.add(File(externalRoot, "Opera"))
-                targetDirs.add(File(externalRoot, "Browser"))
-                targetDirs.add(File(externalRoot, "Movies"))
-                targetDirs.add(File(externalRoot, "DCIM"))
-                targetDirs.add(File(externalRoot, "DCIM/Camera"))
-                targetDirs.add(File(externalRoot, "DCIM/Screenshots"))
-                targetDirs.add(File(externalRoot, "Pictures"))
-                targetDirs.add(File(externalRoot, "Video"))
-                targetDirs.add(File(externalRoot, "Videos"))
-                targetDirs.add(File(externalRoot, "Music"))
-                targetDirs.add(File(externalRoot, "Recordings"))
-                targetDirs.add(File(externalRoot, "WhatsApp/Media/WhatsApp Video"))
-                targetDirs.add(File(externalRoot, "WhatsApp/Media/WhatsApp Audio"))
-                targetDirs.add(File(externalRoot, "WhatsApp/Media/.Statuses"))
-                targetDirs.add(File(externalRoot, "WhatsApp Business/Media/WhatsApp Business Video"))
-                targetDirs.add(File(externalRoot, "WhatsApp Business/Media/.Statuses"))
-                targetDirs.add(File(externalRoot, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video"))
-                targetDirs.add(File(externalRoot, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Audio"))
-                targetDirs.add(File(externalRoot, "Android/media/com.whatsapp/WhatsApp/Media/.Statuses"))
-                targetDirs.add(File(externalRoot, "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Video"))
-                targetDirs.add(File(externalRoot, "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses"))
-                targetDirs.add(File(externalRoot, "DualApp/Android/media/com.whatsapp/WhatsApp/Media/.Statuses"))
-                targetDirs.add(File(externalRoot, "DualApp/Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses"))
-                targetDirs.add(File(externalRoot, "Telegram/Telegram Video"))
-                targetDirs.add(File(externalRoot, "Telegram/Telegram Audio"))
-                targetDirs.add(File(externalRoot, "Snaptube"))
-                targetDirs.add(File(externalRoot, "VidMate"))
+                addUniqueDir(File(externalRoot, "Download"))
+                addUniqueDir(File(externalRoot, "Downloads"))
+                addUniqueDir(File(externalRoot, "1DM"))
+                addUniqueDir(File(externalRoot, "ADM"))
+                addUniqueDir(File(externalRoot, "UCDownloads"))
+                addUniqueDir(File(externalRoot, "Opera"))
+                addUniqueDir(File(externalRoot, "Browser"))
+                addUniqueDir(File(externalRoot, "Movies"))
+                addUniqueDir(File(externalRoot, "DCIM"))
+                addUniqueDir(File(externalRoot, "Pictures"))
+                addUniqueDir(File(externalRoot, "Video"))
+                addUniqueDir(File(externalRoot, "Videos"))
+                addUniqueDir(File(externalRoot, "Music"))
+                addUniqueDir(File(externalRoot, "Recordings"))
+                addUniqueDir(File(externalRoot, "WhatsApp/Media/WhatsApp Video"))
+                addUniqueDir(File(externalRoot, "WhatsApp/Media/WhatsApp Audio"))
+                addUniqueDir(File(externalRoot, "WhatsApp/Media/.Statuses"))
+                addUniqueDir(File(externalRoot, "WhatsApp Business/Media/WhatsApp Business Video"))
+                addUniqueDir(File(externalRoot, "WhatsApp Business/Media/.Statuses"))
+                addUniqueDir(File(externalRoot, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video"))
+                addUniqueDir(File(externalRoot, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Audio"))
+                addUniqueDir(File(externalRoot, "Android/media/com.whatsapp/WhatsApp/Media/.Statuses"))
+                addUniqueDir(File(externalRoot, "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Video"))
+                addUniqueDir(File(externalRoot, "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses"))
+                addUniqueDir(File(externalRoot, "DualApp/Android/media/com.whatsapp/WhatsApp/Media/.Statuses"))
+                addUniqueDir(File(externalRoot, "DualApp/Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses"))
+                addUniqueDir(File(externalRoot, "Telegram/Telegram Video"))
+                addUniqueDir(File(externalRoot, "Telegram/Telegram Audio"))
+                addUniqueDir(File(externalRoot, "Snaptube"))
+                addUniqueDir(File(externalRoot, "VidMate"))
             }
-            context.getExternalFilesDir(null)?.let { targetDirs.add(it) }
-            context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)?.let { targetDirs.add(it) }
-            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { targetDirs.add(it) }
-            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { targetDirs.add(it) }
+            addUniqueDir(context.getExternalFilesDir(null))
+            addUniqueDir(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES))
+            addUniqueDir(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS))
+            addUniqueDir(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC))
         } catch (_: Exception) {
         }
 
         val validExtensions = if (isVideo) VIDEO_EXTENSIONS else AUDIO_EXTENSIONS
+        val visitedFiles = HashSet<String>()
 
         for (dir in targetDirs) {
             if (!dir.exists() || !dir.canRead()) continue
-            scanDirectoryRecursive(dir, depth = 0, maxDepth = 3, isVideo = isVideo, validExtensions = validExtensions, out = results)
+            scanDirectoryRecursive(
+                dir = dir,
+                depth = 0,
+                maxDepth = 3,
+                isVideo = isVideo,
+                validExtensions = validExtensions,
+                indexedCanonicalPaths = indexedCanonicalPaths,
+                indexedNameSizeKeys = indexedNameSizeKeys,
+                visitedFiles = visitedFiles,
+                out = results
+            )
         }
         return results
+    }
+
+    private fun probeRealFileDurationMs(file: File, isVideo: Boolean, isStatusDir: Boolean): Long {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            val parsed = durStr?.toLongOrNull() ?: 0L
+            if (parsed > 0L) return parsed
+        } catch (_: Exception) {
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+        return when {
+            isStatusDir -> 30_000L
+            isVideo -> estimatePartialDurationMs(file.length())
+            else -> ((file.length() / (16 * 1024f)) * 1000L).toLong().coerceIn(10_000L, 21_600_000L)
+        }
     }
 
     private fun scanDirectoryRecursive(
@@ -1363,6 +1547,9 @@ object DeepMediaScanner {
         maxDepth: Int,
         isVideo: Boolean,
         validExtensions: Set<String>,
+        indexedCanonicalPaths: Set<String>,
+        indexedNameSizeKeys: Set<String>,
+        visitedFiles: MutableSet<String>,
         out: MutableList<MediaItem>
     ) {
         if (depth > maxDepth) return
@@ -1377,12 +1564,36 @@ object DeepMediaScanner {
         for (file in children) {
             if (file.isDirectory) {
                 if (!file.name.startsWith(".trashed") && (isVideo || !isRingtoneOrSystemSoundPath(file.name))) {
-                    scanDirectoryRecursive(file, depth + 1, maxDepth, isVideo, validExtensions, out)
+                    scanDirectoryRecursive(
+                        dir = file,
+                        depth = depth + 1,
+                        maxDepth = maxDepth,
+                        isVideo = isVideo,
+                        validExtensions = validExtensions,
+                        indexedCanonicalPaths = indexedCanonicalPaths,
+                        indexedNameSizeKeys = indexedNameSizeKeys,
+                        visitedFiles = visitedFiles,
+                        out = out
+                    )
                 }
             } else if (file.isFile && file.length() >= if (isVideo) 512L else 24_000L) {
                 val ext = file.extension.lowercase(Locale.US)
                 val isPartial = isVideo && isFileNamePartialDownload(file.name, file)
                 if (ext in validExtensions || isPartial) {
+                    val canonicalPath = try {
+                        file.canonicalPath.lowercase(Locale.US)
+                    } catch (_: Exception) {
+                        file.absolutePath.lowercase(Locale.US)
+                    }
+                    if (!visitedFiles.add(canonicalPath)) continue
+
+                    val cleanTitle = if (isPartial) cleanPartialFileName(file.name) else file.nameWithoutExtension
+                    val cleanKey = cleanTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9\\u0900-\\u097F]+"), "")
+                    if (!isPartial) {
+                        if (indexedCanonicalPaths.contains(canonicalPath)) continue
+                        if (cleanKey.isNotEmpty() && indexedNameSizeKeys.contains("${cleanKey}_${file.length()}")) continue
+                    }
+
                     val pathLower = dir.absolutePath.lowercase(Locale.US)
                     val isStatusDir = dir.name == ".Statuses" || pathLower.contains(".statuses")
                     val isWaBizDir = pathLower.contains("com.whatsapp.w4b") || pathLower.contains("whatsapp business")
@@ -1406,19 +1617,17 @@ object DeepMediaScanner {
                         isStatusDir -> "wa_status"
                         else -> "file"
                     }
-                    // Estimate duration lightweightly or set to <=100s for Status clips
-                    val estimatedDuration = when {
-                        isPartial -> estimatePartialDurationMs(file.length())
-                        isStatusDir -> 30_000L
-                        file.length() < 8_000_000L -> 45_000L
-                        else -> 120_000L
+                    val realOrEstimatedDuration = if (isPartial) {
+                        estimatePartialDurationMs(file.length())
+                    } else {
+                        probeRealFileDurationMs(file, isVideo, isStatusDir)
                     }
                     out.add(
                         MediaItem(
-                            id = "${idPrefix}_${file.absolutePath.hashCode()}",
-                            title = if (isPartial) cleanPartialFileName(file.name) else file.nameWithoutExtension,
+                            id = "${idPrefix}_${canonicalPath.hashCode()}",
+                            title = cleanTitle,
                             artist = artistLabel,
-                            duration = estimatedDuration,
+                            duration = realOrEstimatedDuration,
                             size = file.length(),
                             path = file.absolutePath,
                             isVideo = isVideo,

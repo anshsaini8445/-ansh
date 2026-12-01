@@ -13,16 +13,18 @@ package com.example.helpers
  */
 object VideoPlaybackRecoveryPolicy {
 
-    const val MAX_AUTO_FORWARD_SKIPS = 4
+    const val MAX_AUTO_FORWARD_SKIPS = 6
     private const val PREMATURE_END_MIN_DURATION_MS = 30_000L
     private const val PREMATURE_END_TOLERANCE_MS = 8_000L
     private const val END_OF_FILE_GUARD_MS = 4_000L
 
     private val FORWARD_SKIP_OFFSETS_MS = longArrayOf(
+        1_000L,
         2_500L,
         6_000L,
         15_000L,
-        30_000L
+        30_000L,
+        60_000L
     )
 
     /**

@@ -907,8 +907,8 @@ fun MeToolkitScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = if (isHindi) "सक्रिय: $selectedCompanionName" else "Saved Active: $selectedCompanionName",
-                                                color = Color(0xFFFF80AB),
+                                                text = if (isHindi) "3D डांसिंग मैस्कॉट • उल्टा फोन करने पर ऊपर जाता है" else "3D Dancing Mascot • Upside-Down Gravity Ready",
+                                                color = Color(0xFF00E676),
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 11.sp,
                                                 maxLines = 1,
@@ -917,15 +917,18 @@ fun MeToolkitScreen(
                                         }
                                     }
 
-                                    TextButton(
-                                        onClick = { subScreen = MeSubScreen.COMPANION_GALLERY },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF00E676).copy(alpha = 0.16f))
+                                            .border(1.dp, Color(0xFF00E676), RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
                                     ) {
                                         Text(
-                                            text = if (isHindi) "सभी (${CompanionBreed.entries.size})" else "All (${CompanionBreed.entries.size})",
-                                            color = accent,
+                                            text = "3D LIVE",
+                                            color = Color(0xFF00E676),
                                             fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 11.5.sp
+                                            fontSize = 10.sp
                                         )
                                     }
                                 }
@@ -1074,94 +1077,6 @@ fun MeToolkitScreen(
                                                 fontWeight = FontWeight.ExtraBold,
                                                 fontSize = 10.sp
                                             )
-                                        }
-                                    }
-                                }
-
-                                LazyRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    items(studioMascots, key = { it.name }) { breed ->
-                                        val isSavedActive = breed.displayName == selectedCompanionName || breed.name == selectedCompanionName
-                                        LiquidGlassBox(
-                                            modifier = Modifier
-                                                .width(128.dp)
-                                                .testTag("me_mascot_card_${breed.name.lowercase()}"),
-                                            cornerRadius = 18.dp,
-                                            tintColor = breed.headphoneAccent,
-                                            glassAlpha = if (isSavedActive) 0.34f else 0.16f,
-                                            isActive = isSavedActive,
-                                            onClick = {
-                                                viewModel.selectCompanionBreed(breed.displayName)
-                                            }
-                                        ) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(8.dp),
-                                                horizontalAlignment = Alignment.CenterHorizontally
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(112.dp)
-                                                        .clip(RoundedCornerShape(14.dp))
-                                                        .background(Color(0xFF0E1628))
-                                                        .border(
-                                                            width = if (isSavedActive) 2.5.dp else 1.dp,
-                                                            color = if (isSavedActive) breed.headphoneAccent else Color.White.copy(alpha = 0.28f),
-                                                            shape = RoundedCornerShape(14.dp)
-                                                        )
-                                                ) {
-                                                    FluffyMascot3DStudioPortrait(
-                                                        breed = breed,
-                                                        showStudioBackdrop = true,
-                                                        animateReels = isMusicPlaying,
-                                                        isMusicPlaying = isMusicPlaying,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    )
-                                                }
-                                                Spacer(modifier = Modifier.height(6.dp))
-                                                Text(
-                                                    text = breed.displayName,
-                                                    color = Color.White,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 11.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = breed.cassetteLabel,
-                                                    color = breed.headphoneAccent,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 9.5.sp,
-                                                    maxLines = 1
-                                                )
-                                                Spacer(modifier = Modifier.height(4.dp))
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(50))
-                                                        .background(
-                                                            if (isSavedActive) breed.headphoneAccent
-                                                            else Color.White.copy(alpha = 0.12f)
-                                                        )
-                                                        .padding(vertical = 3.dp),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = if (isSavedActive) {
-                                                            if (isHindi) "सेव है ✓" else "SAVED ✓"
-                                                        } else {
-                                                            if (isHindi) "सेव करें" else "SAVE"
-                                                        },
-                                                        color = if (isSavedActive) Color.Black else Color.White,
-                                                        fontWeight = FontWeight.Black,
-                                                        fontSize = 9.5.sp
-                                                    )
-                                                }
-                                            }
                                         }
                                     }
                                 }

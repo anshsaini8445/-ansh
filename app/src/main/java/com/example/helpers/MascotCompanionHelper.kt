@@ -3875,6 +3875,12 @@ class MascotGravityPhysicsEngine(
             }
         }
 
+        // If phone is turned upside-down (or upright while mascot is still at top), start gravity engine immediately
+        if (tiltGravityEnabled && (tiltAccelY < -2.0f || (tiltAccelY >= -1.5f && state.posY < floorY - 2f))) {
+            start()
+            return
+        }
+
         // Apply real accelerometer tilt gravity even from grounded idle when phone is noticeably tilted
         if (tiltGravityEnabled && abs(tiltAccelX) > 1.8f) {
             state.velX += tiltAccelX * 95f * clampedDt
@@ -3965,20 +3971,32 @@ class MascotGravityPhysicsEngine(
         }
         state.pendulumVelDeg *= 0.82f
 
-        val hasTiltPush = tiltGravityEnabled && (abs(tiltAccelX) > 1.6f || tiltAccelY < -2.4f)
-        val needsGravityStep = state.posY < floorY - 0.5f ||
+        val isUpsideDownGravity = tiltGravityEnabled && tiltAccelY < -2.0f
+        val hasTiltPush = tiltGravityEnabled && (abs(tiltAccelX) > 1.6f || isUpsideDownGravity)
+        val needsGravityStep = (!isUpsideDownGravity && state.posY < floorY - 0.5f) ||
+            (isUpsideDownGravity && state.posY > topBoundY + 0.5f) ||
             abs(state.velY) > 12f ||
             abs(state.velX) > 12f ||
             state.bounceCount > 0 ||
             hasTiltPush
 
         if (needsGravityStep && !state.isEdgePeeking) {
-            state.isAirborne = state.posY < floorY - 1f || abs(state.velY) > 18f
+            state.isAirborne = (state.posY < floorY - 1f && state.posY > topBoundY + 1f) || abs(state.velY) > 18f
             val gravityAccelX = if (tiltGravityEnabled) tiltAccelX * 195f else 0f
-            val gravityAccelY = GRAVITY_PX_PER_SEC_SQ + (if (tiltGravityEnabled) tiltAccelY * 145f else 0f)
+            val gravityAccelY = if (isUpsideDownGravity) {
+                // Phone turned upside-down: pull mascot smoothly UPWARD to the top of the screen
+                (tiltAccelY * 265f).coerceIn(-3200f, -680f)
+            } else {
+                val downwardBoost = if (tiltGravityEnabled && tiltAccelY > 0f) {
+                    (tiltAccelY - 6.5f).coerceAtLeast(0f) * 145f
+                } else {
+                    0f
+                }
+                (GRAVITY_PX_PER_SEC_SQ + downwardBoost).coerceIn(700f, 3600f)
+            }
 
             state.velX = (state.velX + gravityAccelX * clampedDt) * 0.992f
-            state.velY += gravityAccelY.coerceIn(700f, 3600f) * clampedDt
+            state.velY += gravityAccelY * clampedDt
 
             state.posX += state.velX * clampedDt
             state.posY += state.velY * clampedDt
@@ -4004,7 +4022,7 @@ class MascotGravityPhysicsEngine(
                 }
             }
 
-            // Tilt lean when sliding on floor
+            // Tilt lean when sliding on floor or top ceiling
             if (!state.isAirborne && tiltGravityEnabled && abs(state.velX) > 35f && state.shakeSpinRemainingDeg <= 0f) {
                 state.rotationDeg = (state.velX * 0.015f).coerceIn(-16f, 16f)
             }
@@ -4035,11 +4053,22 @@ class MascotGravityPhysicsEngine(
                 }
             }
 
-            // Top screen edge bounce
+            // Top screen edge bounce / upside-down ceiling landing
             if (state.posY <= topBoundY) {
                 state.posY = topBoundY
                 val hitSpeed = abs(state.velY)
-                if (hitSpeed > 45f) {
+                if (isUpsideDownGravity) {
+                    if (hitSpeed > 135f) {
+                        state.velY = hitSpeed * 0.42f
+                        state.scaleX = FLOOR_LANDING_SQUASH_X
+                        state.scaleY = FLOOR_LANDING_SQUASH_Y
+                    } else {
+                        state.velY = 0f
+                        state.velX *= 0.82f
+                        state.bounceCount = 0
+                        state.isAirborne = false
+                    }
+                } else if (hitSpeed > 45f) {
                     state.velY = hitSpeed * BOUNCE_RESTITUTION
                     state.scaleX = FLOOR_LANDING_SQUASH_X
                     state.scaleY = FLOOR_LANDING_SQUASH_Y
@@ -4082,12 +4111,17 @@ class MascotGravityPhysicsEngine(
                     state.isAirborne = false
                 }
             }
-            state.bounceOffsetNormY = 0f
+            state.bounceOffsetNormY = if (isMusicPlaying && !state.isAirborne) {
+                val energy = beatEnergy.coerceIn(0.25f, 1.0f)
+                abs(sin(state.fxClockSec * 6.4f)) * (0.024f + 0.020f * energy)
+            } else {
+                0f
+            }
             return true
         }
 
-        // Grounded cleanly on floor
-        state.posY = floorY
+        // Grounded cleanly on floor (or top ceiling if phone is held upside-down)
+        state.posY = if (isUpsideDownGravity) topBoundY else floorY
         state.velX = 0f
         state.velY = 0f
         state.bounceCount = 0
@@ -4266,16 +4300,6 @@ fun FluffyMascot3DStudioPortrait(
     isMusicPlaying: Boolean = false,
     customFurColor: Color? = null
 ) {
-    val context = LocalContext.current
-    var previewBitmap by remember(breed.drawableResId) {
-        mutableStateOf(MascotTransparentBitmapCache.getCachedStudioCardSync(breed.drawableResId))
-    }
-    LaunchedEffect(breed.drawableResId) {
-        if (previewBitmap == null) {
-            previewBitmap = MascotTransparentBitmapCache.getOrLoadStudioCardBitmap(context, breed)
-        }
-    }
-
     Box(
         modifier = modifier.background(
             if (showStudioBackdrop) {
@@ -4283,7 +4307,7 @@ fun FluffyMascot3DStudioPortrait(
                     colors = listOf(
                         Color(0xFF0D1526),
                         Color(0xFF162442),
-                        (customFurColor ?: breed.primaryFur).copy(alpha = 0.28f)
+                        (customFurColor ?: Color(0xFF00E676)).copy(alpha = 0.28f)
                     )
                 )
             } else {
@@ -4292,15 +4316,13 @@ fun FluffyMascot3DStudioPortrait(
         ),
         contentAlignment = Alignment.Center
     ) {
-        val bmp = previewBitmap
-        if (bmp != null) {
-            Image(
-                bitmap = bmp,
-                contentDescription = breed.displayName,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        ChromaKeyMascotVideoBox(
+            assetPath = MascotAssetScanner.DEFAULT_MASCOT_ASSET,
+            shouldPlayVideo = isMusicPlaying || animateReels,
+            playbackSpeed = 1.0f,
+            useZOrderOnTop = false,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 
@@ -4446,7 +4468,7 @@ fun RealisticCompanionOverlay(
             if (!motion.isEdgePeeking) {
                 motion.posX = motion.posX.coerceIn(minBoundX, maxBoundX)
             }
-            if (!motion.isDragging && !motion.isAirborne) {
+            if (!motion.isDragging && !motion.isAirborne && physicsEngine.tiltAccelY >= -2.0f) {
                 motion.posY = floorY
             } else {
                 motion.posY = motion.posY.coerceIn(topBoundY, floorY)
@@ -4494,6 +4516,7 @@ fun RealisticCompanionOverlay(
         // =========================================================================
         // REAL ACCELEROMETER TILT GRAVITY (Active in Audio, Video List, Search, Me;
         // OFF in Full-Screen Video Player and automatically released on ON_PAUSE)
+        // Supports full upside-down phone gravity (mascot travels to top of screen!)
         // =========================================================================
         DisposableEffect(context, tiltGravityEnabled, isHostResumed, isRobolectricTest) {
             if (!tiltGravityEnabled || !isHostResumed || isRobolectricTest) {
@@ -4516,7 +4539,7 @@ fun RealisticCompanionOverlay(
             }
 
             var filteredGx = 0f
-            var filteredGy = 0f
+            var filteredGy = 9.81f
             val listener = object : SensorEventListener {
                 override fun onSensorChanged(event: SensorEvent?) {
                     if (event?.sensor?.type != Sensor.TYPE_ACCELEROMETER) return
@@ -4533,7 +4556,9 @@ fun RealisticCompanionOverlay(
                     } catch (_: Throwable) {
                         Surface.ROTATION_0
                     }
-                    // Map physical gravity vector into current screen X/Y coordinates
+                    // Map physical gravity vector into current screen X/Y coordinates:
+                    // Positive screenGy = downward toward bottom of screen (floorY)
+                    // Negative screenGy = upward toward top of screen (topBoundY) when phone is turned upside-down!
                     val screenGx: Float
                     val screenGy: Float
                     when (rotation) {
@@ -4551,21 +4576,24 @@ fun RealisticCompanionOverlay(
                         }
                         else -> {
                             screenGx = -rawX
-                            screenGy = rawY - 9.81f
+                            screenGy = rawY
                         }
                     }
                     // Low-pass smooth to prevent sensor jitter
-                    val alpha = 0.80f
+                    val alpha = 0.78f
                     filteredGx = alpha * filteredGx + (1f - alpha) * screenGx
                     filteredGy = alpha * filteredGy + (1f - alpha) * screenGy
 
                     val deadZone = 1.45f
                     val activeX = if (abs(filteredGx) > deadZone) filteredGx else 0f
-                    val activeY = if (abs(filteredGy) > 2.2f) filteredGy else 0f
+                    val activeY = if (abs(filteredGy) > 1.8f) filteredGy else 0f
                     physicsEngine.tiltAccelX = activeX.coerceIn(-9.5f, 9.5f)
-                    physicsEngine.tiltAccelY = activeY.coerceIn(-6.5f, 6.5f)
+                    physicsEngine.tiltAccelY = activeY.coerceIn(-9.5f, 9.5f)
 
-                    if (!motion.isDragging && !motion.isEdgePeeking && abs(activeX) > 2.2f) {
+                    val needsGravityWake = abs(activeX) > 2.0f ||
+                        activeY < -2.0f ||
+                        (activeY >= -1.5f && motion.posY < floorY - 2f)
+                    if (!motion.isDragging && !motion.isEdgePeeking && needsGravityWake) {
                         physicsEngine.resetIdleTimerAndWake(startled = false)
                         physicsEngine.start()
                     }

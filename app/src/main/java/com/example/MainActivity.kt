@@ -16,7 +16,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -124,13 +126,36 @@ class MainActivity : ComponentActivity() {
         handleNotificationLaunchIntent(intent)
     }
 
+    private fun isSystemAutoRotateEnabled(): Boolean {
+        return try {
+            android.provider.Settings.System.getInt(
+                contentResolver,
+                android.provider.Settings.System.ACCELEROMETER_ROTATION,
+                0
+            ) == 1
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun syncOrientationWithSystemSetting(isVideoPlayerActive: Boolean) {
+        try {
+            val targetOrientation = if (isVideoPlayerActive || isSystemAutoRotateEnabled()) {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            } else {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            if (requestedOrientation != targetOrientation) {
+                requestedOrientation = targetOrientation
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleNotificationLaunchIntent(intent)
-        try {
-            requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-        } catch (_: Throwable) {
-        }
+        syncOrientationWithSystemSetting(isVideoPlayerActive = false)
         try {
             enableEdgeToEdge()
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
@@ -210,6 +235,40 @@ class MainActivity : ComponentActivity() {
                 var isFullVideoActivelyPlaying by remember { mutableStateOf(false) }
                 var isMiniVideoActivelyPlaying by remember { mutableStateOf(false) }
                 var showBgVideoFullScreen by remember { mutableStateOf(false) }
+
+                val isForegroundVideoScreen = currentScreen == ActiveScreen.VideoPlayer && activeVideoItem != null
+
+                // Respect phone notification-panel Auto-Rotate toggle for general app screens,
+                // while always allowing full sensor rotation inside the Video Player.
+                LaunchedEffect(isForegroundVideoScreen) {
+                    syncOrientationWithSystemSetting(isVideoPlayerActive = isForegroundVideoScreen)
+                }
+
+                DisposableEffect(isForegroundVideoScreen) {
+                    val observer = object : android.database.ContentObserver(
+                        android.os.Handler(android.os.Looper.getMainLooper())
+                    ) {
+                        override fun onChange(selfChange: Boolean) {
+                            syncOrientationWithSystemSetting(isVideoPlayerActive = isForegroundVideoScreen)
+                        }
+                    }
+                    try {
+                        contentResolver.registerContentObserver(
+                            android.provider.Settings.System.getUriFor(
+                                android.provider.Settings.System.ACCELEROMETER_ROTATION
+                            ),
+                            false,
+                            observer
+                        )
+                    } catch (_: Throwable) {
+                    }
+                    onDispose {
+                        try {
+                            contentResolver.unregisterContentObserver(observer)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
 
                 LaunchedEffect(currentScreen, isFloatingMiniVideoActive, activeVideoItem) {
                     val videoActive = (currentScreen == ActiveScreen.VideoPlayer || isFloatingMiniVideoActive) && activeVideoItem != null
@@ -740,7 +799,9 @@ class MainActivity : ComponentActivity() {
                                         initialPositionMs = activeVideoProgress,
                                         initialSpeed = activeVideoSpeed,
                                         onProgressUpdate = { posMs ->
-                                            activeVideoProgress = posMs
+                                            if (kotlin.math.abs(posMs - activeVideoProgress) >= 2500L) {
+                                                activeVideoProgress = posMs
+                                            }
                                             viewModel.saveVideoProgress(video.id, posMs)
                                         },
                                         onBackClick = {
@@ -1064,54 +1125,75 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // 1. Rich 2-Row Background Video Audio Dock on Main Screen
+                        val liveBgPosMs by viewModel.playbackPosition.collectAsState()
+                        val safeTotalDur = bgVideoPlayingItem.duration.coerceAtLeast(1L)
+                        val liveBgFraction = (liveBgPosMs.toFloat() / safeTotalDur.toFloat()).coerceIn(0f, 1f)
+
+                        // 1. Redesigned Sleek Cinema Background Audio Floating Dock on Main Screen
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(horizontal = 12.dp, vertical = 90.dp)
+                                .padding(horizontal = 10.dp, vertical = 88.dp)
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
+                                .clip(RoundedCornerShape(24.dp))
                                 .background(
-                                    if (simpleModeEnabled) {
-                                        Brush.horizontalGradient(listOf(Color(0xF5151922), Color(0xF51A202C)))
-                                    } else {
-                                        Brush.horizontalGradient(listOf(Color(0xF50A1424), Color(0xF50D2130)))
-                                    }
+                                    Brush.linearGradient(
+                                        listOf(
+                                            Color(0xF808111F),
+                                            Color(0xF80E1F34),
+                                            Color(0xF8091524)
+                                        )
+                                    )
                                 )
                                 .border(
-                                    1.3.dp,
-                                    if (simpleModeEnabled) {
-                                        Brush.horizontalGradient(listOf(Color(0xFF38BDF8), Color(0xFF64748B)))
-                                    } else {
-                                        Brush.horizontalGradient(listOf(HybridEmerald, HybridCyan))
-                                    },
-                                    RoundedCornerShape(20.dp)
+                                    1.4.dp,
+                                    Brush.horizontalGradient(
+                                        listOf(HybridEmerald, HybridCyan, Color(0xFFE040FB))
+                                    ),
+                                    RoundedCornerShape(24.dp)
                                 )
-                                .padding(horizontal = 11.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            // Top Row: Headphone Icon + Title + Prev / Play-Pause / Next + Close (✕)
+                            // Top Row: Real Video Thumbnail + Live Badge + Title & Time + Transport + Close
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(HybridEmerald.copy(alpha = 0.22f))
-                                        .border(1.dp, HybridEmerald.copy(alpha = 0.65f), CircleShape)
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .border(1.2.dp, HybridEmerald, RoundedCornerShape(14.dp))
                                         .clickable { showBgVideoFullScreen = true },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Headphones,
-                                        contentDescription = "Open Audio Studio",
-                                        tint = HybridEmerald,
-                                        modifier = Modifier.size(20.dp)
+                                    com.example.ui.components.GuaranteedAlbumArt(
+                                        mediaPath = bgVideoPlayingItem.path,
+                                        title = bgVideoPlayingItem.cleanTitle,
+                                        isVideo = true,
+                                        cornerRadius = 14.dp,
+                                        accentColor = HybridEmerald,
+                                        modifier = Modifier.fillMaxSize()
                                     )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xE6050B14))
+                                            .border(1.dp, HybridEmerald, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Headphones,
+                                            contentDescription = "Open Cinema Audio Studio",
+                                            tint = HybridEmerald,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                    }
                                 }
-                                Spacer(modifier = Modifier.width(9.dp))
+                                Spacer(modifier = Modifier.width(10.dp))
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
@@ -1120,42 +1202,62 @@ class MainActivity : ComponentActivity() {
                                     Text(
                                         text = bgVideoPlayingItem.cleanTitle,
                                         color = Color.White,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 13.5.sp,
                                         maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = if (isHindi) "🎧 बैकग्राउंड ऑडियो • टैप कर बड़ा प्लेयर खोलें" else "🎧 Background Audio • Tap for Full Screen",
-                                        color = HybridCyan,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 10.sp,
-                                        maxLines = 1
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(HybridEmerald.copy(alpha = 0.20f))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        ) {
+                                            Text(
+                                                text = if (isMusicPlaying) "LIVE AUDIO" else "PAUSED",
+                                                color = HybridEmerald,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 8.5.sp
+                                            )
+                                        }
+                                        Text(
+                                            text = "${formatBgTimeMs(liveBgPosMs)} / ${formatBgTimeMs(safeTotalDur)} • ${bgSpeed}x",
+                                            color = HybridCyan,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.5.sp,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
 
                                 IconButton(
-                                    onClick = { viewModel.playPrevious() },
+                                    onClick = { viewModel.onNotificationRewind10s() },
                                     modifier = Modifier.size(32.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.SkipPrevious,
-                                        contentDescription = "Previous",
-                                        tint = Color.White,
+                                        imageVector = Icons.Default.Replay10,
+                                        contentDescription = "-10s",
+                                        tint = HybridCyan,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
                                 IconButton(
                                     onClick = { viewModel.togglePlayPause() },
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(38.dp)
                                         .clip(CircleShape)
-                                        .background(HybridEmerald.copy(alpha = 0.22f))
+                                        .background(
+                                            Brush.linearGradient(listOf(HybridEmerald, HybridCyan))
+                                        )
                                 ) {
                                     Icon(
                                         imageVector = if (isMusicPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                         contentDescription = "Play/Pause",
-                                        tint = HybridEmerald,
+                                        tint = Color.Black,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
@@ -1170,7 +1272,6 @@ class MainActivity : ComponentActivity() {
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
-                                // Working Close (✕) Button — stops playback AND clears _nowPlaying so dock closes immediately!
                                 IconButton(
                                     onClick = {
                                         showBgVideoQueueSheet = false
@@ -1188,38 +1289,90 @@ class MainActivity : ComponentActivity() {
                                         imageVector = Icons.Default.Close,
                                         contentDescription = "Close Background Video Audio",
                                         tint = Color(0xFFFF8A80),
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
                             }
 
-                            // Bottom Row: 4 Shining Action Chips (1. Back to Video, 2. Convert to MP3, 3. Playing Queue, 4. 3-Dot 8 Features)
+                            // Glowing Live Progress Strip
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White.copy(alpha = 0.12f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(liveBgFraction)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                listOf(HybridEmerald, HybridCyan, Color(0xFFE040FB))
+                                            )
+                                        )
+                                )
+                            }
+
+                            // Bottom Action Strip: 1. Back to Video, 2. Full Studio, 3. To MP3, 4. Queue, 5. 8+ Menu
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                // 1. Back to Video
+                                // 1. Return to Video Screen
                                 Row(
                                     modifier = Modifier
-                                        .weight(1.1f)
+                                        .weight(1.25f)
                                         .clip(RoundedCornerShape(50))
-                                        .background(HybridEmerald.copy(alpha = 0.18f))
-                                        .border(1.dp, HybridEmerald.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                listOf(HybridEmerald, HybridCyan)
+                                            )
+                                        )
                                         .clickable { returnToVideoPlayerNow() }
-                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.OndemandVideo,
                                         contentDescription = "Back to Video",
-                                        tint = HybridEmerald,
+                                        tint = Color.Black,
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = if (isHindi) "वापस वीडियो" else "Back Video",
+                                        text = if (isHindi) "🎬 वीडियो देखें" else "🎬 Watch Video",
+                                        color = Color.Black,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 10.sp,
+                                        maxLines = 1
+                                    )
+                                }
+
+                                // 2. Open Full Studio
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.White.copy(alpha = 0.10f))
+                                        .border(1.dp, HybridCyan.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                        .clickable { showBgVideoFullScreen = true }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.GraphicEq,
+                                        contentDescription = "Studio",
+                                        tint = HybridCyan,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = if (isHindi) "स्टूडियो" else "Studio",
                                         color = Color.White,
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 10.sp,
@@ -1227,13 +1380,13 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
 
-                                // 2. Convert to MP3
+                                // 3. Convert to MP3
                                 Row(
                                     modifier = Modifier
-                                        .weight(1.15f)
+                                        .weight(0.95f)
                                         .clip(RoundedCornerShape(50))
-                                        .background(HybridCyan.copy(alpha = 0.18f))
-                                        .border(1.dp, HybridCyan.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                        .background(Color(0x26E040FB))
+                                        .border(1.dp, Color(0xFFE040FB).copy(alpha = 0.7f), RoundedCornerShape(50))
                                         .clickable { convertPlayingVideoToMp3Now() }
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1242,12 +1395,12 @@ class MainActivity : ComponentActivity() {
                                     Icon(
                                         imageVector = Icons.Default.AudioFile,
                                         contentDescription = "Convert to MP3",
-                                        tint = HybridCyan,
-                                        modifier = Modifier.size(14.dp)
+                                        tint = Color(0xFFE040FB),
+                                        modifier = Modifier.size(13.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
                                     Text(
-                                        text = if (isConvertingBgVideoMp3) "MP3..." else if (isHindi) "MP3 बनाएं" else "To MP3",
+                                        text = if (isConvertingBgVideoMp3) "MP3..." else "MP3",
                                         color = Color.White,
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 10.sp,
@@ -1255,17 +1408,15 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
 
-                                // 3. Upward Playing Queue
+                                // 4. Queue
                                 Row(
                                     modifier = Modifier
-                                        .weight(0.95f)
                                         .clip(RoundedCornerShape(50))
                                         .background(Color(0x26FFD54F))
                                         .border(1.dp, Color(0xFFFFD54F).copy(alpha = 0.65f), RoundedCornerShape(50))
                                         .clickable { showBgVideoQueueSheet = true }
-                                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
+                                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.QueueMusic,
@@ -1273,26 +1424,17 @@ class MainActivity : ComponentActivity() {
                                         tint = Color(0xFFFFD54F),
                                         modifier = Modifier.size(14.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = if (isHindi) "क्यू (${videos.size})" else "Queue",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 10.sp,
-                                        maxLines = 1
-                                    )
                                 }
 
-                                // 4. 3-Dot (8 Features Menu)
+                                // 5. 8+ Features Menu
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
                                         .background(Color(0x26FF4081))
                                         .border(1.dp, Color(0xFFFF80AB).copy(alpha = 0.65f), RoundedCornerShape(50))
                                         .clickable { showBgVideoMoreMenu = true }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
+                                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.MoreVert,
@@ -1300,18 +1442,11 @@ class MainActivity : ComponentActivity() {
                                         tint = Color(0xFFFF80AB),
                                         modifier = Modifier.size(14.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(2.dp))
-                                    Text(
-                                        text = "8+",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 10.sp
-                                    )
                                 }
                             }
                         }
 
-                        // 2. Dedicated Full Background Video Audio Studio Screen ("Dusri Screen")
+                        // 2. Redesigned Full-Screen Cinema Background Audio Studio ("Background Video Audio Lounge")
                         if (showBgVideoFullScreen) {
                             val totalDur = bgVideoPlayingItem.duration.coerceAtLeast(1L)
                             Box(
@@ -1319,12 +1454,17 @@ class MainActivity : ComponentActivity() {
                                     .fillMaxSize()
                                     .background(
                                         Brush.verticalGradient(
-                                            listOf(Color(0xFA07101C), Color(0xFA0C1B2A), Color(0xFC060B12))
+                                            listOf(
+                                                Color(0xFF050B16),
+                                                Color(0xFF0B192E),
+                                                Color(0xFF101328),
+                                                Color(0xFF04070E)
+                                            )
                                         )
                                     )
                                     .clickable(enabled = true) {}
                                     .systemBarsPadding()
-                                    .padding(horizontal = 18.dp, vertical = 12.dp)
+                                    .padding(horizontal = 18.dp, vertical = 10.dp)
                             ) {
                                 Column(
                                     modifier = Modifier.fillMaxSize(),
@@ -1342,7 +1482,8 @@ class MainActivity : ComponentActivity() {
                                             modifier = Modifier
                                                 .size(40.dp)
                                                 .clip(CircleShape)
-                                                .background(Color.White.copy(alpha = 0.1f))
+                                                .background(Color.White.copy(alpha = 0.10f))
+                                                .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.KeyboardArrowDown,
@@ -1351,16 +1492,28 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
                                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Headphones,
+                                                    contentDescription = null,
+                                                    tint = HybridEmerald,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = if (isHindi) "सिनेमा बैकग्राउंड ऑडियो स्टूडियो" else "CINEMA BACKGROUND AUDIO STUDIO",
+                                                    color = HybridEmerald,
+                                                    fontWeight = FontWeight.Black,
+                                                    fontSize = 12.5.sp
+                                                )
+                                            }
                                             Text(
-                                                text = if (isHindi) "🎧 हेडफोन वीडियो ऑडियो मोड" else "🎧 Headphone Video Audio Mode",
-                                                color = HybridEmerald,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 14.sp
-                                            )
-                                            Text(
-                                                text = "${bgVideoPlayingItem.resolution} • ${bgVideoPlayingItem.format}",
-                                                color = Color.White.copy(alpha = 0.65f),
-                                                fontSize = 11.sp
+                                                text = "${bgVideoPlayingItem.resolution} • ${bgVideoPlayingItem.format} • ${bgVideoPlayingItem.folderName}",
+                                                color = Color.White.copy(alpha = 0.68f),
+                                                fontSize = 10.5.sp,
+                                                maxLines = 1
                                             )
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1373,9 +1526,10 @@ class MainActivity : ComponentActivity() {
                                                     .border(1.dp, Color(0xFFFF80AB), CircleShape)
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Default.MoreVert,
-                                                    contentDescription = "8 Features",
-                                                    tint = Color(0xFFFF80AB)
+                                                    imageVector = Icons.Default.Tune,
+                                                    contentDescription = "Audio Tools",
+                                                    tint = Color(0xFFFF80AB),
+                                                    modifier = Modifier.size(19.dp)
                                                 )
                                             }
                                             IconButton(
@@ -1397,47 +1551,90 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
 
-                                    // Center Video Artwork + Headphone Badge
+                                    // Center Glowing Cinema Vinyl Disc Card + Live Audio Spectrum Pill
                                     Box(
                                         modifier = Modifier
-                                            .size(210.dp)
-                                            .clip(RoundedCornerShape(28.dp))
-                                            .border(
-                                                2.dp,
-                                                Brush.linearGradient(listOf(HybridEmerald, HybridCyan)),
-                                                RoundedCornerShape(28.dp)
-                                            ),
+                                            .size(216.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.radialGradient(
+                                                    listOf(
+                                                        HybridEmerald.copy(alpha = 0.25f),
+                                                        HybridCyan.copy(alpha = 0.12f),
+                                                        Color.Transparent
+                                                    )
+                                                )
+                                            )
+                                            .padding(10.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        com.example.ui.components.GuaranteedAlbumArt(
-                                            mediaPath = bgVideoPlayingItem.path,
-                                            title = bgVideoPlayingItem.cleanTitle,
-                                            isVideo = true,
-                                            cornerRadius = 28.dp,
-                                            accentColor = HybridEmerald,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
                                         Box(
                                             modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .padding(10.dp)
-                                                .size(44.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xD908121E))
-                                                .border(1.5.dp, HybridEmerald, CircleShape),
-                                            contentAlignment = Alignment.Center
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(34.dp))
+                                                .border(
+                                                    2.2.dp,
+                                                    Brush.linearGradient(
+                                                        listOf(HybridEmerald, HybridCyan, Color(0xFFE040FB))
+                                                    ),
+                                                    RoundedCornerShape(34.dp)
+                                                )
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Headphones,
-                                                contentDescription = null,
-                                                tint = HybridEmerald,
-                                                modifier = Modifier.size(24.dp)
+                                            com.example.ui.components.GuaranteedAlbumArt(
+                                                mediaPath = bgVideoPlayingItem.path,
+                                                title = bgVideoPlayingItem.cleanTitle,
+                                                isVideo = true,
+                                                cornerRadius = 34.dp,
+                                                accentColor = HybridEmerald,
+                                                modifier = Modifier.fillMaxSize()
                                             )
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(
+                                                        Brush.verticalGradient(
+                                                            listOf(
+                                                                Color.Transparent,
+                                                                Color(0x99040A14)
+                                                            )
+                                                        )
+                                                    )
+                                            )
+                                            // Floating Live Audio Pill inside Artwork
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomCenter)
+                                                    .padding(bottom = 10.dp)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(Color(0xD907111F))
+                                                    .border(1.dp, HybridEmerald.copy(alpha = 0.8f), RoundedCornerShape(50))
+                                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.GraphicEq,
+                                                    contentDescription = null,
+                                                    tint = HybridEmerald,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Text(
+                                                    text = if (isMusicPlaying) {
+                                                        if (isHindi) "बैकग्राउंड ऑडियो चालू है" else "BACKGROUND AUDIO ACTIVE"
+                                                    } else {
+                                                        if (isHindi) "पॉज़ है" else "AUDIO PAUSED"
+                                                    },
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 10.sp
+                                                )
+                                            }
                                         }
                                     }
 
-                                    // Title + Quick Action Buttons (Back to Video + Convert to MP3 + Queue)
+                                    // Title + Primary Cinema Actions + Inline Speed & Boost Strip
                                     Column(
+                                        modifier = Modifier.fillMaxWidth(),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
@@ -1445,10 +1642,13 @@ class MainActivity : ComponentActivity() {
                                             text = bgVideoPlayingItem.cleanTitle,
                                             color = Color.White,
                                             fontWeight = FontWeight.Black,
-                                            fontSize = 18.sp,
+                                            fontSize = 17.5.sp,
                                             maxLines = 2,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                         )
+
+                                        // Primary CTA Row: Return to Video | Extract MP3
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1456,8 +1656,10 @@ class MainActivity : ComponentActivity() {
                                             Button(
                                                 onClick = { returnToVideoPlayerNow() },
                                                 colors = ButtonDefaults.buttonColors(containerColor = HybridEmerald),
-                                                shape = RoundedCornerShape(14.dp),
-                                                modifier = Modifier.weight(1f)
+                                                shape = RoundedCornerShape(16.dp),
+                                                modifier = Modifier
+                                                    .weight(1.15f)
+                                                    .height(46.dp)
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.OndemandVideo,
@@ -1467,17 +1669,20 @@ class MainActivity : ComponentActivity() {
                                                 )
                                                 Spacer(modifier = Modifier.width(6.dp))
                                                 Text(
-                                                    text = if (isHindi) "वापस वीडियो पर जाएं" else "Back to Video",
+                                                    text = if (isHindi) "🎬 वीडियो पर वापस जाएं" else "🎬 Return to Video",
                                                     color = Color.Black,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 12.sp
+                                                    fontWeight = FontWeight.Black,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1
                                                 )
                                             }
                                             Button(
                                                 onClick = { convertPlayingVideoToMp3Now() },
                                                 colors = ButtonDefaults.buttonColors(containerColor = HybridCyan),
-                                                shape = RoundedCornerShape(14.dp),
-                                                modifier = Modifier.weight(1f)
+                                                shape = RoundedCornerShape(16.dp),
+                                                modifier = Modifier
+                                                    .weight(0.95f)
+                                                    .height(46.dp)
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.AudioFile,
@@ -1485,12 +1690,92 @@ class MainActivity : ComponentActivity() {
                                                     tint = Color.Black,
                                                     modifier = Modifier.size(18.dp)
                                                 )
-                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Spacer(modifier = Modifier.width(5.dp))
                                                 Text(
-                                                    text = if (isHindi) "MP3 में बदलें" else "Convert to MP3",
+                                                    text = if (isConvertingBgVideoMp3) "MP3..." else if (isHindi) "MP3 सेव करें" else "Save MP3",
                                                     color = Color.Black,
+                                                    fontWeight = FontWeight.Black,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+
+                                        // Direct Inline Speed + 200% Boost + Sleep Timer Quick Pills
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
+                                                val selectedSpd = kotlin.math.abs(bgSpeed - spd) < 0.04f
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(
+                                                            if (selectedSpd) HybridCyan
+                                                            else Color.White.copy(alpha = 0.09f)
+                                                        )
+                                                        .border(
+                                                            1.dp,
+                                                            if (selectedSpd) Color.White else HybridCyan.copy(alpha = 0.45f),
+                                                            RoundedCornerShape(12.dp)
+                                                        )
+                                                        .clickable { viewModel.setPlaybackSpeed(spd) }
+                                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "${spd}x",
+                                                        color = if (selectedSpd) Color.Black else Color.White,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        fontSize = 11.sp
+                                                    )
+                                                }
+                                            }
+
+                                            // 200% Volume Boost Pill
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(
+                                                        if (bgBoost200) Color(0xFFFFD54F)
+                                                        else Color.White.copy(alpha = 0.09f)
+                                                    )
+                                                    .border(
+                                                        1.dp,
+                                                        Color(0xFFFFD54F).copy(alpha = 0.7f),
+                                                        RoundedCornerShape(12.dp)
+                                                    )
+                                                    .clickable { viewModel.toggle200VolumeBoost() }
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (bgBoost200) "🔊 200% ON" else "🔊 200% Boost",
+                                                    color = if (bgBoost200) Color.Black else Color(0xFFFFD54F),
                                                     fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 12.sp
+                                                    fontSize = 11.sp
+                                                )
+                                            }
+
+                                            // Equalizer Direct Pill
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(Color(0x26E040FB))
+                                                    .border(1.dp, Color(0xFFE040FB), RoundedCornerShape(12.dp))
+                                                    .clickable {
+                                                        showBgVideoFullScreen = false
+                                                        navigationStack.add(ActiveScreen.Equalizer)
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                            ) {
+                                                Text(
+                                                    text = "🎛️ Equalizer",
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 11.sp
                                                 )
                                             }
                                         }
@@ -1537,7 +1822,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                             Box(
                                                 modifier = Modifier
-                                                    .size(64.dp)
+                                                    .size(66.dp)
                                                     .clip(CircleShape)
                                                     .background(
                                                         Brush.linearGradient(listOf(HybridEmerald, HybridCyan))
@@ -1599,10 +1884,10 @@ class MainActivity : ComponentActivity() {
                                                 )
                                                 Spacer(modifier = Modifier.width(8.dp))
                                                 Text(
-                                                    text = if (isHindi) "ऊपर की तरफ प्लेइंग क्यू खोलें (${videos.size} वीडियो)" else "Open Upward Playing Queue (${videos.size} Videos)",
+                                                    text = if (isHindi) "प्लेइंग क्यू खोलें (${videos.size} वीडियो)" else "Open Video Audio Queue (${videos.size} Videos)",
                                                     color = Color.White,
                                                     fontWeight = FontWeight.Bold,
-                                                    fontSize = 13.sp
+                                                    fontSize = 12.5.sp
                                                 )
                                             }
                                             Icon(
@@ -2347,13 +2632,13 @@ private fun BgVideoSeekProgressBar(
         val curSec = (bgPositionMs / 1000L).coerceAtLeast(0L)
         val totSec = (totalDur / 1000L).coerceAtLeast(0L)
         Text(
-            text = String.format("%02d:%02d", curSec / 60, curSec % 60),
+            text = formatBgTimeMs(bgPositionMs),
             color = HybridEmerald,
             fontWeight = FontWeight.Bold,
             fontSize = 12.sp
         )
         Text(
-            text = String.format("%02d:%02d", totSec / 60, totSec % 60),
+            text = formatBgTimeMs(totalDur),
             color = Color.White.copy(alpha = 0.7f),
             fontWeight = FontWeight.Bold,
             fontSize = 12.sp
@@ -2361,4 +2646,14 @@ private fun BgVideoSeekProgressBar(
     }
 }
 
-
+private fun formatBgTimeMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val hrs = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hrs > 0L) {
+        String.format("%d:%02d:%02d", hrs, mins, secs)
+    } else {
+        String.format("%02d:%02d", mins, secs)
+    }
+}

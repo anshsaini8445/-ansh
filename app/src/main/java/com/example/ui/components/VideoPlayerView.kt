@@ -992,8 +992,20 @@ fun VideoPlayerView(
                     androidx.core.view.WindowCompat.getInsetsController(win, hostView)
                         .show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
                 }
-                activity?.requestedOrientation =
+                val sysAutoRotateEnabled = try {
+                    android.provider.Settings.System.getInt(
+                        context.contentResolver,
+                        android.provider.Settings.System.ACCELEROMETER_ROTATION,
+                        0
+                    ) == 1
+                } catch (_: Exception) {
+                    false
+                }
+                activity?.requestedOrientation = if (sysAutoRotateEnabled) {
                     android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                } else {
+                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
             } catch (_: Exception) {
             }
         }
@@ -1900,7 +1912,7 @@ fun VideoPlayerView(
                                                             totalDurationMs = effectiveDur,
                                                             attemptIndex = corruptSkipAttempts
                                                         )
-                                                        if (forwardTarget != null && corruptSkipAttempts < 2) {
+                                                        if (forwardTarget != null) {
                                                             corruptSkipAttempts++
                                                             lastRecoveryOriginMs = forwardTarget
                                                             latestKnownPositionMs = forwardTarget
@@ -1940,7 +1952,7 @@ fun VideoPlayerView(
                                                 streamErrorMessage = error.localizedMessage ?: "Unable to connect to stream. Tap Retry to reconnect."
                                                 return
                                             }
-                                            // SMART PROGRESSIVE FORWARD RECOVERY FOR 3-HOUR & INCOMPLETE MOVIES:
+                                            // SMART PROGRESSIVE FORWARD RECOVERY FOR 2.5 - 3+ HOUR & INCOMPLETE MOVIES:
                                             // Never jump backwards to 0:00 and never kick back to the video list!
                                             val lastGoodPos = maxOf(
                                                 exo.currentPosition.coerceAtLeast(0L),
@@ -1972,20 +1984,24 @@ fun VideoPlayerView(
                                                 }
                                             }
 
-                                            // If error occurred right at 0:00 (unsupported container/codec), fall back to FileDescriptor player
+                                            // Hand off to direct FileDescriptor player (preserving lastGoodPos) before showing any error banner
+                                            latestKnownPositionMs = lastGoodPos
+                                            currentPosMs = lastGoodPos
+                                            try {
+                                                exo.clearVideoSurfaceHolder(holder)
+                                                exo.release()
+                                            } catch (_: Exception) {
+                                            }
+                                            if (exoPlayerRef === exo) {
+                                                exoPlayerRef = null
+                                            }
+                                            if (startDirectFileDescriptorFallback()) {
+                                                incompleteRecoveryMessage = null
+                                                return
+                                            }
                                             if (lastGoodPos == 0L) {
-                                                try {
-                                                    exo.clearVideoSurfaceHolder(holder)
-                                                    exo.release()
-                                                } catch (_: Exception) {
-                                                }
-                                                if (exoPlayerRef === exo) {
-                                                    exoPlayerRef = null
-                                                }
-                                                if (!startDirectFileDescriptorFallback()) {
-                                                    isSoftwareFallbackActive = true
-                                                    isPlaying = true
-                                                }
+                                                isSoftwareFallbackActive = true
+                                                isPlaying = true
                                             } else {
                                                 // Mid-movie unrecoverable gap: keep player open RIGHT HERE with 1-tap Skip +15s / Retry!
                                                 isPlaying = false

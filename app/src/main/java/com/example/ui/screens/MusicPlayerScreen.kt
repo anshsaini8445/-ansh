@@ -406,7 +406,7 @@ fun MusicPlayerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val activePillColor = if (isSimpleMode) simpleAccent else HybridEmerald
-                            val coverSelected = centerMode == CenterDisplayMode.TURNTABLE || (isSimpleMode && centerMode == CenterDisplayMode.MASCOT_STAGE)
+                            val coverSelected = centerMode != CenterDisplayMode.LYRICS
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(if (isSimpleMode) 9.dp else 15.dp))
@@ -421,23 +421,6 @@ fun MusicPlayerScreen(
                                     tint = if (coverSelected) Color.Black else Color.White,
                                     modifier = Modifier.size(17.dp)
                                 )
-                            }
-                            if (!isSimpleMode) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(15.dp))
-                                        .background(if (centerMode == CenterDisplayMode.MASCOT_STAGE) HybridEmerald else Color.Transparent)
-                                        .clickable { centerMode = CenterDisplayMode.MASCOT_STAGE }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "🧸 3D",
-                                        color = if (centerMode == CenterDisplayMode.MASCOT_STAGE) Color.Black else Color.White,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 11.sp
-                                    )
-                                }
                             }
                             Box(
                                 modifier = Modifier
@@ -464,7 +447,7 @@ fun MusicPlayerScreen(
                     modifier = stageModifier,
                     contentAlignment = Alignment.Center
                 ) {
-                    val effectiveCenterMode = if (isSimpleMode && centerMode == CenterDisplayMode.MASCOT_STAGE) {
+                    val effectiveCenterMode = if (centerMode == CenterDisplayMode.MASCOT_STAGE) {
                         CenterDisplayMode.TURNTABLE
                     } else {
                         centerMode
