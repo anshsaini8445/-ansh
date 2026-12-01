@@ -302,6 +302,14 @@ fun ShareKaroTransferScreen(
         }
     }
 
+    fun ensureBluetoothRadioOnIfPermitted() {
+        if (WifiDirectTransferEngine.hasBluetoothPermissions(context) &&
+            !WifiDirectTransferEngine.isBluetoothRadioEnabled(context)
+        ) {
+            promptTurnOnBluetoothRadio()
+        }
+    }
+
     // Sequential One-by-One Permission Wizard State (marks each answered step immediately so it NEVER hangs!)
     var pendingActionAfterPermissions by remember { mutableStateOf<(() -> Unit)?>(null) }
     var lastAutoPromptedStepKey by remember { mutableStateOf<String?>(null) }
@@ -313,13 +321,17 @@ fun ShareKaroTransferScreen(
     val multiPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
-        activePromptingStepKey?.let { key ->
+        val finishedKey = activePromptingStepKey
+        finishedKey?.let { key ->
             if (key !in answeredPermStepKeys) {
                 answeredPermStepKeys.add(key)
             }
         }
         activePromptingStepKey = null
         refreshAllPermissionsAndRadios()
+        if (finishedKey == "BT_NEARBY" || WifiDirectTransferEngine.hasBluetoothPermissions(context)) {
+            ensureBluetoothRadioOnIfPermitted()
+        }
         val action = pendingActionAfterPermissions
         pendingActionAfterPermissions = null
         action?.invoke()
@@ -365,6 +377,18 @@ fun ShareKaroTransferScreen(
     fun getMissingSequentialPermSteps(target: HybridShareStage): List<SequentialSharePermStep> {
         val raw = mutableListOf<Triple<String, Pair<ImageVector, Array<String>>, Pair<String, String>>>()
 
+        val btPerms = WifiDirectTransferEngine.getRequiredBluetoothPermissions()
+        if (!hasBtPerm && btPerms.isNotEmpty() && "BT_NEARBY" !in answeredPermStepKeys) {
+            raw.add(
+                Triple(
+                    "BT_NEARBY",
+                    Icons.Default.Bluetooth to btPerms,
+                    (if (isHindi) "ब्लूटूथ डिवाइस अनुमति" else "Bluetooth Nearby Devices Permission") to
+                        (if (isHindi) "बिना Wi-Fi के भी ब्लूटूथ और QR से तुरंत फ़ाइलें भेजने के लिए" else "For direct QR & Radar file transfer over Bluetooth or Hotspot")
+                )
+            )
+        }
+
         val wifiPerms = WifiDirectTransferEngine.getRequiredWifiPermissions()
         if (!hasWifiPerm && wifiPerms.isNotEmpty() && "WIFI_NEARBY" !in answeredPermStepKeys) {
             raw.add(
@@ -389,13 +413,14 @@ fun ShareKaroTransferScreen(
             )
         }
 
-        if (!hasCameraPermission && "CAMERA_QR" !in answeredPermStepKeys) {
+        // Only Receiver needs Camera QR Scanner! Sender only displays a QR code.
+        if (target == HybridShareStage.RECEIVE_LIVE_QR && !hasCameraPermission && "CAMERA_QR" !in answeredPermStepKeys) {
             raw.add(
                 Triple(
                     "CAMERA_QR",
                     Icons.Default.QrCodeScanner to arrayOf(Manifest.permission.CAMERA),
                     (if (isHindi) "कैमरा (लाइव QR स्कैनर)" else "Camera (Live Square QR Scanner)") to
-                        (if (isHindi) "दूसरे फ़ोन का लाइव QR कोड स्कैन करने के लिए" else "To scan the other phone's single square QR code")
+                        (if (isHindi) "सेंडर फ़ोन का लाइव QR कोड स्कैन करने के लिए" else "To scan the Sender phone's single square QR code")
                 )
             )
         }
@@ -419,11 +444,11 @@ fun ShareKaroTransferScreen(
         pendingTargetStageAfterPerm = null
         lastAutoPromptedStepKey = null
         activePromptingStepKey = null
+        ensureBluetoothRadioOnIfPermitted()
         if (target == HybridShareStage.SEND_CONNECT_RADAR) {
-            // Always open directly on the Single Square Live QR Code first so the barcode is immediately visible!
             connectMethodTab = 0
         } else if (target == HybridShareStage.RECEIVE_LIVE_QR) {
-            receiveSubTab = 0
+            receiveSubTab = 1
         }
         stage = target
     }
@@ -433,6 +458,7 @@ fun ShareKaroTransferScreen(
     // and transition automatically to the next display!
     LaunchedEffect(
         stage,
+        hasBtPerm,
         hasWifiPerm,
         hasLocationPerm,
         hasCameraPermission,
@@ -465,10 +491,11 @@ fun ShareKaroTransferScreen(
         answeredPermStepKeys.clear()
         val missingSteps = getMissingSequentialPermSteps(targetStage)
         if (missingSteps.isEmpty()) {
+            ensureBluetoothRadioOnIfPermitted()
             if (targetStage == HybridShareStage.SEND_CONNECT_RADAR) {
                 connectMethodTab = 0
             } else if (targetStage == HybridShareStage.RECEIVE_LIVE_QR) {
-                receiveSubTab = 0
+                receiveSubTab = 1
             }
             stage = targetStage
         } else {
@@ -525,12 +552,15 @@ fun ShareKaroTransferScreen(
     var currentSpeedMbps by remember { mutableFloatStateOf(0f) }
     val transferItems = remember { mutableStateListOf<TransferQueueEntry>() }
 
-    // Real discovered nearby phones on local Wi-Fi / Hotspot via UDP beacon + Active TCP Subnet Radar
+    // Real discovered nearby phones on local Wi-Fi / Hotspot / Bluetooth via UDP beacon + Active TCP Subnet Radar + Bluetooth Radar
     val discoveredPeers = remember { mutableStateListOf<DiscoveredPeerDevice>() }
 
-    // Strictly ONE Unified Square Live QR Code Matrix (Zero 2nd QR, Zero Flat 1D Barcode!)
-    val liveQrPayload = remember(localDeviceName, localIpAddress) {
-        "HYBRIDSHARE|$localDeviceName|$localIpAddress|$transferPort"
+    // Strictly ONE Unified Square Live QR Code Matrix encoding the phone's real Bluetooth name + Local IP
+    val localBluetoothName = remember(hasBtPerm, isBtRadioOn) {
+        WifiDirectTransferEngine.getLocalBluetoothName(context).ifBlank { localDeviceName }
+    }
+    val liveQrPayload = remember(localBluetoothName, localIpAddress) {
+        "HYBRIDSHARE|$localBluetoothName|$localIpAddress|$transferPort"
     }
     val qrMatrix = remember(liveQrPayload) {
         WifiDirectTransferEngine.generateLiveQrMatrix(liveQrPayload, 0)
@@ -538,7 +568,9 @@ fun ShareKaroTransferScreen(
 
     fun registerDiscoveredPeer(peer: DiscoveredPeerDevice) {
         if (peer.ipAddress.isBlank() || peer.ipAddress == localIpAddress || peer.ipAddress == "127.0.0.1") return
-        val existingIdx = discoveredPeers.indexOfFirst { it.ipAddress == peer.ipAddress }
+        val existingIdx = discoveredPeers.indexOfFirst {
+            it.ipAddress == peer.ipAddress || (it.deviceName.equals(peer.deviceName, ignoreCase = true) && peer.deviceName.isNotBlank())
+        }
         if (existingIdx >= 0) {
             discoveredPeers[existingIdx] = peer
         } else {
@@ -554,6 +586,12 @@ fun ShareKaroTransferScreen(
                 WifiDirectTransferEngine.getLocalWifiIpAddress(context)
             }
             if (freshIp.isNotBlank()) localIpAddress = freshIp
+            launch {
+                WifiDirectTransferEngine.scanBluetoothDevicesForRadar(
+                    context = context,
+                    onPeerDiscovered = { btPeer -> registerDiscoveredPeer(btPeer) }
+                )
+            }
             WifiDirectTransferEngine.scanSubnetForActivePeers(
                 localIp = localIpAddress,
                 port = transferPort,
@@ -588,7 +626,7 @@ fun ShareKaroTransferScreen(
 
             val success = WifiDirectTransferEngine.sendFilesOverTcpSocket(
                 context = context,
-                senderDeviceName = localDeviceName,
+                senderDeviceName = localBluetoothName,
                 targetIp = peer.ipAddress,
                 port = peer.port,
                 items = chosenMedia,
@@ -619,9 +657,9 @@ fun ShareKaroTransferScreen(
             isConnectingHandshake = false
             if (!success && stage != HybridShareStage.CONNECTED_TRANSFER) {
                 connectionErrorText = if (isHindi) {
-                    "दूसरे फ़ोन (${peer.ipAddress}) से कनेक्ट नहीं हो सका। सुनिश्चित करें कि दूसरे फ़ोन पर 'Receive' खुला है और दोनों एक ही Wi-Fi या Hotspot से जुड़े हैं।"
+                    "दूसरे फ़ोन (${peer.ipAddress}) से कनेक्ट नहीं हो सका। सुनिश्चित करें कि दूसरे फ़ोन पर 'Receive' खुला है।"
                 } else {
-                    "Could not connect to peer (${peer.ipAddress}). Ensure the other phone has 'Receive' open on the same Wi-Fi or Hotspot."
+                    "Could not connect to peer (${peer.ipAddress}). Ensure the other phone has 'Receive' open."
                 }
             } else if (success) {
                 currentSpeedMbps = 0f
@@ -629,7 +667,8 @@ fun ShareKaroTransferScreen(
         }
     }
 
-    // Allows a Receiver phone to initiate connection by scanning the Sender's QR code or tapping the Sender on the Receiver's Mini Radar!
+    // Allows a Receiver phone to initiate connection by scanning the Sender's QR code or tapping the Sender on the Receiver's Compact Bottom Radar:
+    // Automatically transfers over Wi-Fi/Hotspot TCP OR Bluetooth RFCOMM!
     fun connectFromReceiverToSender(senderPeer: DiscoveredPeerDevice) {
         if (isConnectingHandshake) return
         isConnectingHandshake = true
@@ -639,26 +678,57 @@ fun ShareKaroTransferScreen(
                 WifiDirectTransferEngine.getLocalWifiIpAddress(context)
             }
             if (freshIp.isNotBlank()) localIpAddress = freshIp
-            val pulled = WifiDirectTransferEngine.requestSenderToPushFiles(
-                senderIp = senderPeer.ipAddress,
-                senderPort = senderPeer.port,
-                receiverDeviceName = localDeviceName,
-                receiverIp = localIpAddress,
-                receiverPort = transferPort
+            val pulled = WifiDirectTransferEngine.connectAndReceiveFromSenderSmart(
+                context = context,
+                senderPeer = senderPeer,
+                receiverDeviceName = localBluetoothName,
+                localIp = localIpAddress,
+                port = transferPort,
+                onClientConnected = { peerNameAndTransport ->
+                    isConnectingHandshake = false
+                    currentSpeedMbps = 0f
+                    registerConnectedPeerAndCelebrate(peerNameAndTransport)
+                    Toast.makeText(
+                        context,
+                        if (isHindi) "✅ सफलतापूर्वक कनेक्ट हो गया: $peerNameAndTransport" else "✅ Successfully Connected: $peerNameAndTransport",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onFileProgress = { fileName, transferred, total, speedMbps ->
+                    val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
+                    currentSpeedMbps = speedMbps
+                    val idx = transferItems.indexOfFirst { it.id == fileName }
+                    val entry = TransferQueueEntry(
+                        id = fileName,
+                        title = fileName,
+                        sizeText = String.format(Locale.US, "%.1f MB", total / (1024.0 * 1024.0)),
+                        isVideo = fileName.endsWith(".mp4", true) || fileName.endsWith(".mkv", true) || fileName.endsWith(".webm", true),
+                        progress = progress,
+                        statusText = if (progress >= 1f) "Saved • 100%" else "Receiving • ${(progress * 100).toInt()}%"
+                    )
+                    if (idx >= 0) {
+                        transferItems[idx] = entry
+                    } else {
+                        transferItems.add(entry)
+                    }
+                },
+                onFileSaved = { savedFile ->
+                    Toast.makeText(
+                        context,
+                        if (isHindi) "गैलरी में सेव हो गया: ${savedFile.name}" else "Saved to Downloads/HybridShare: ${savedFile.name}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             )
             isConnectingHandshake = false
-            if (pulled) {
-                Toast.makeText(
-                    context,
-                    if (isHindi) "✅ सेंडर फ़ोन से जुड़ गया! फ़ाइलें आ रही हैं..." else "✅ Connected to Sender! Receiving files...",
-                    Toast.LENGTH_SHORT
-                ).show()
-            } else {
+            if (!pulled && stage != HybridShareStage.CONNECTED_TRANSFER) {
                 connectionErrorText = if (isHindi) {
-                    "सेंडर फ़ोन (${senderPeer.ipAddress}) से कनेक्ट नहीं हो सका। सुनिश्चित करें कि दोनों एक ही Hotspot/Wi-Fi पर हैं।"
+                    "सेंडर फ़ोन (${senderPeer.deviceName}) से कनेक्ट नहीं हो सका। सुनिश्चित करें कि दोनों फ़ोन में ब्लूटूथ या Hotspot चालू है।"
                 } else {
-                    "Could not reach Sender (${senderPeer.ipAddress}). Make sure both phones are on the same Hotspot/Wi-Fi."
+                    "Could not reach Sender (${senderPeer.deviceName}). Ensure Bluetooth or Hotspot/Wi-Fi is turned ON on both phones."
                 }
+            } else if (pulled) {
+                currentSpeedMbps = 0f
             }
         }
     }
@@ -668,7 +738,7 @@ fun ShareKaroTransferScreen(
         if (isReceivingSession) {
             WifiDirectTransferEngine.startReceiverSocketServer(
                 context = context,
-                receiverDeviceName = localDeviceName,
+                receiverDeviceName = localBluetoothName,
                 port = transferPort,
                 onClientConnected = { clientNameAndIp ->
                     currentSpeedMbps = 0f
@@ -715,7 +785,7 @@ fun ShareKaroTransferScreen(
             // A. Broadcast our presence over UDP + direct gateway unicasts
             launch {
                 WifiDirectTransferEngine.broadcastReceiverPresence(
-                    deviceName = localDeviceName,
+                    deviceName = localBluetoothName,
                     localIp = localIpAddress,
                     tcpPort = transferPort,
                     context = context
@@ -731,48 +801,123 @@ fun ShareKaroTransferScreen(
                     }
                 )
             }
-            // C. If we are the Sender waiting on SEND_CONNECT_RADAR, run Sender Control Server so Receiver can scan our QR or tap us on Radar!
-            if (stage == HybridShareStage.SEND_CONNECT_RADAR) {
+            // C. Continuously sweep priority DHCP gateway + active LAN /24 + Bluetooth devices for Receiver's Bottom Radar
+            if (stage == HybridShareStage.RECEIVE_LIVE_QR) {
                 launch {
-                    WifiDirectTransferEngine.startSenderControlServer(
+                    WifiDirectTransferEngine.scanBluetoothDevicesForRadar(
                         context = context,
-                        senderDeviceName = localDeviceName,
-                        port = transferPort,
-                        onReceiverRequestedPull = { receiverPeer ->
-                            registerDiscoveredPeer(receiverPeer)
-                            connectAndSendToRealPeer(receiverPeer)
-                        }
+                        onPeerDiscovered = { btPeer -> registerDiscoveredPeer(btPeer) }
                     )
                 }
-            }
-            // D. Continuously sweep priority DHCP gateway (Hotspot host!) + active LAN /24 every 2.5 seconds
-            launch {
-                while (stage == HybridShareStage.RECEIVE_LIVE_QR || stage == HybridShareStage.SEND_CONNECT_RADAR) {
-                    isScanningSubnet = true
-                    val freshIp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        WifiDirectTransferEngine.getLocalWifiIpAddress(context)
-                    }
-                    if (freshIp.isNotBlank()) localIpAddress = freshIp
-                    WifiDirectTransferEngine.scanSubnetForActivePeers(
-                        localIp = localIpAddress,
-                        port = transferPort,
-                        context = context,
-                        onPeerDiscovered = { peer ->
-                            registerDiscoveredPeer(peer)
+                launch {
+                    while (stage == HybridShareStage.RECEIVE_LIVE_QR) {
+                        isScanningSubnet = true
+                        val freshIp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            WifiDirectTransferEngine.getLocalWifiIpAddress(context)
                         }
-                    )
-                    isScanningSubnet = false
-                    delay(2500L)
+                        if (freshIp.isNotBlank()) localIpAddress = freshIp
+                        WifiDirectTransferEngine.scanSubnetForActivePeers(
+                            localIp = localIpAddress,
+                            port = transferPort,
+                            context = context,
+                            onPeerDiscovered = { peer ->
+                                registerDiscoveredPeer(peer)
+                            }
+                        )
+                        isScanningSubnet = false
+                        delay(2500L)
+                    }
                 }
             }
         }
     }
 
-    // 3A. Embedded HTTP Direct Server (tied to isHttpSharingSession so up to 5 phones stay connected during transfer!)
+    // 3A. Embedded HTTP Direct Server + Sender TCP PULL_STREAM Server + Sender Bluetooth RFCOMM Server
+    //     (tied to isHttpSharingSession so up to 5 phones stay connected and transfer continues seamlessly during CONNECTED_TRANSFER!)
     LaunchedEffect(isHttpSharingSession, localIpAddress) {
         if (isHttpSharingSession) {
+            fun prepareSenderTransferQueue(): List<MediaItem> {
+                val chosen = allMedia.filter { it.id in selectedIds }
+                if (transferItems.isEmpty() && chosen.isNotEmpty()) {
+                    transferItems.addAll(
+                        chosen.map { item ->
+                            TransferQueueEntry(
+                                id = item.id,
+                                title = item.cleanTitle,
+                                sizeText = item.formattedSize,
+                                isVideo = item.isVideo,
+                                progress = 0f,
+                                statusText = "Sending..."
+                            )
+                        }
+                    )
+                }
+                return chosen
+            }
+
+            launch {
+                WifiDirectTransferEngine.startSenderControlServer(
+                    context = context,
+                    senderDeviceName = localBluetoothName,
+                    port = transferPort,
+                    itemsProvider = { allMedia.filter { it.id in selectedIds } },
+                    onHandshakeConnected = { receiverLabel ->
+                        prepareSenderTransferQueue()
+                        registerConnectedPeerAndCelebrate(receiverLabel)
+                        Toast.makeText(
+                            context,
+                            if (isHindi) "✅ सफलतापूर्वक कनेक्ट हो गया: $receiverLabel" else "✅ Successfully Connected: $receiverLabel",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onProgress = { idx, transferred, total, speedMbps ->
+                        val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
+                        currentSpeedMbps = speedMbps
+                        if (idx in transferItems.indices) {
+                            val old = transferItems[idx]
+                            transferItems[idx] = old.copy(
+                                progress = progress,
+                                statusText = if (progress >= 1f) "Sent • 100%" else "Sending • ${(progress * 100).toInt()}%"
+                            )
+                        }
+                    },
+                    onReceiverRequestedPull = { receiverPeer ->
+                        registerDiscoveredPeer(receiverPeer)
+                        connectAndSendToRealPeer(receiverPeer)
+                    }
+                )
+            }
+
+            launch {
+                WifiDirectTransferEngine.startSenderBluetoothServer(
+                    context = context,
+                    senderDeviceName = localBluetoothName,
+                    itemsProvider = { allMedia.filter { it.id in selectedIds } },
+                    onHandshakeConnected = { receiverLabel ->
+                        prepareSenderTransferQueue()
+                        registerConnectedPeerAndCelebrate(receiverLabel)
+                        Toast.makeText(
+                            context,
+                            if (isHindi) "✅ ब्लूटूथ से सफलतापूर्वक कनेक्ट हो गया: $receiverLabel" else "✅ Successfully Connected via Bluetooth: $receiverLabel",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onProgress = { idx, transferred, total, speedMbps ->
+                        val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
+                        currentSpeedMbps = speedMbps
+                        if (idx in transferItems.indices) {
+                            val old = transferItems[idx]
+                            transferItems[idx] = old.copy(
+                                progress = progress,
+                                statusText = if (progress >= 1f) "Sent • 100%" else "Sending (BT) • ${(progress * 100).toInt()}%"
+                            )
+                        }
+                    }
+                )
+            }
+
             WifiDirectTransferEngine.startHttpDirectShareServer(
-                senderDeviceName = localDeviceName,
+                senderDeviceName = localBluetoothName,
                 itemsProvider = { allMedia.filter { it.id in selectedIds } },
                 port = httpSharePort,
                 context = context,
@@ -1646,755 +1791,288 @@ fun ShareKaroTransferScreen(
             }
 
             // =====================================================================
-            // 3. SEND STEP 2: SINGLE LIVE SQUARE QR (NO RADAR!) | COMPACT RADAR & SCAN | CODE/IP
+            // 3. SENDER SCREEN: STRICTLY ONE LARGE SQUARE LIVE QR CODE ONLY (ZERO TABS, ZERO RADAR, ZERO SCANNER!)
             // =====================================================================
             HybridShareStage.SEND_CONNECT_RADAR -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    val tabs = listOf(
-                        Triple(0, Icons.Default.QrCode2, if (isHindi) "लाइव QR" else "Live QR"),
-                        Triple(1, Icons.Default.Radar, if (isHindi) "रडार / स्कैन" else "Radar / Scan"),
-                        Triple(2, Icons.Default.Pin, if (isHindi) "कोड / IP" else "Code / IP")
-                    )
-                    tabs.forEach { (idx, icon, label) ->
-                        val active = connectMethodTab == idx
-                        LiquidGlassBox(
+                    LiquidGlassBox(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 28.dp,
+                        tintColor = accent,
+                        glassAlpha = 0.20f,
+                        isActive = true
+                    ) {
+                        Column(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp),
-                            cornerRadius = 14.dp,
-                            tintColor = if (active) accent else Color.White,
-                            glassAlpha = if (active) 0.28f else 0.08f,
-                            isActive = active,
-                            onClick = {
-                                connectMethodTab = idx
-                                if (idx == 1 && !hasCameraPermission) {
-                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                }
-                            }
+                                .fillMaxWidth()
+                                .padding(22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                                modifier = Modifier.padding(horizontal = 6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = label,
-                                    tint = if (active) accent else Color.White.copy(alpha = 0.72f),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Surface(
+                                    color = accent.copy(alpha = 0.18f),
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    Text(
+                                        text = if (isHindi) "${selectedIds.size} फ़ाइलें तैयार" else "${selectedIds.size} Files Ready",
+                                        color = accent,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 11.5.sp,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                    )
+                                }
+                                Surface(
+                                    color = secondary.copy(alpha = 0.18f),
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    Text(
+                                        text = "${connectedPeersList.size}/$maxSharePhones PHONES",
+                                        color = secondary,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(16.dp))
+
+                            // Extra-Large Crisp Single Square Live QR Code ONLY (Zero 1D barcode, Zero Radar!)
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(Color.White)
+                                    .padding(18.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(252.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    LiveQrMatrixCanvas(
+                                        matrix = qrMatrix,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
                                 Text(
-                                    text = label,
-                                    color = Color.White,
-                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    fontSize = 11.sp,
+                                    text = localBluetoothName,
+                                    color = Color(0xFF0A101D),
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 14.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // If a nearby Receiver phone is already discovered in the background, show an instant 1-tap connect card right at the top!
-                if (discoveredPeers.isNotEmpty() && connectMethodTab == 0) {
-                    val topPeer = discoveredPeers.first()
-                    Surface(
-                        onClick = { connectAndSendToRealPeer(topPeer) },
-                        color = secondary.copy(alpha = 0.18f),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 10.dp)
-                            .border(1.5.dp, secondary, RoundedCornerShape(16.dp))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Smartphone, contentDescription = null, tint = secondary, modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (isHindi) "📱 ${topPeer.deviceName} मिल गया!" else "📱 ${topPeer.deviceName} Found!",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 12.5.sp
-                                )
-                                Text(
-                                    text = "${topPeer.ipAddress} • ${if (isHindi) "तुरंत भेजने के लिए टैप करें" else "Tap to Send Immediately"}",
-                                    color = secondary,
-                                    fontSize = 10.5.sp
-                                )
-                            }
-                            Surface(color = secondary, shape = RoundedCornerShape(50)) {
-                                Text(
-                                    text = if (isHindi) "भेजें" else "SEND NOW",
-                                    color = Color.Black,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 10.5.sp,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                when (connectMethodTab) {
-                    // TAB 0 (DEFAULT): SINGLE LIVE SQUARE QR CODE ONLY (ZERO RADAR, ZERO 1D BARCODE!)
-                    0 -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState()),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            LiquidGlassBox(
-                                modifier = Modifier.fillMaxWidth(),
-                                cornerRadius = 26.dp,
-                                tintColor = accent,
-                                glassAlpha = 0.18f,
-                                isActive = true
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(20.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Surface(
-                                            color = accent.copy(alpha = 0.16f),
-                                            shape = RoundedCornerShape(50)
-                                        ) {
-                                            Text(
-                                                text = if (isHindi) "${selectedIds.size} फ़ाइलें तैयार" else "${selectedIds.size} Files Ready",
-                                                color = accent,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 11.5.sp,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                            )
-                                        }
-                                        Surface(
-                                            color = secondary.copy(alpha = 0.16f),
-                                            shape = RoundedCornerShape(50)
-                                        ) {
-                                            Text(
-                                                text = "${connectedPeersList.size}/$maxSharePhones PHONES",
-                                                color = secondary,
-                                                fontWeight = FontWeight.Black,
-                                                fontSize = 11.sp,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(14.dp))
-
-                                    // Crisp Single Live Square QR Code ONLY (Zero 1D barcode, Zero Radar!)
-                                    Column(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(22.dp))
-                                            .background(Color.White)
-                                            .padding(16.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.size(214.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            LiveQrMatrixCanvas(
-                                                matrix = qrMatrix,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        Text(
-                                            text = "CODE #$localPairingCode • $localIpAddress",
-                                            color = Color(0xFF0A101D),
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 11.sp
-                                        )
-                                    }
-
-                                    Spacer(modifier = Modifier.height(14.dp))
-
-                                    Text(
-                                        text = if (isHindi) {
-                                            "दूसरे फ़ोन से यह लाइव QR कोड स्कैन करें या ऊपर 'रडार / स्कैन' टैब से दूसरे फ़ोन का QR स्कैन करें"
-                                        } else {
-                                            "Scan this Live QR Code from the other phone, or tap 'Radar / Scan' above to scan their QR"
-                                        },
-                                        color = Color.White.copy(alpha = 0.78f),
-                                        fontSize = 12.sp,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // TAB 1: MINI RADAR (26dp) + 1-TAP NEARBY PHONES + LIVE SQUARE QR SCANNER
-                    1 -> {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            contentPadding = PaddingValues(bottom = 18.dp)
-                        ) {
-                            // 1. Super-Compact Mini Radar Strip (26.dp orb inside 44.dp pill!)
-                            item(key = "share_compact_radar_strip") {
-                                DeviceNameRadarView(
-                                    discoveredPeers = discoveredPeers,
-                                    isScanning = isScanningSubnet,
-                                    isHindi = isHindi,
-                                    accentColor = accent,
-                                    onRescan = { triggerActiveSubnetRadarSweep() }
+                                    text = "CODE #$localPairingCode • $localIpAddress",
+                                    color = Color(0xFF334155),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
                                 )
                             }
 
-                            // 2. 1-Tap Click-to-Connect Nearby Receiver Phone Cards (A-to-Z auto connect!)
-                            if (discoveredPeers.isNotEmpty()) {
-                                items(discoveredPeers, key = { it.ipAddress }) { peer ->
-                                    Surface(
-                                        onClick = { connectAndSendToRealPeer(peer) },
-                                        color = secondary.copy(alpha = 0.14f),
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .border(1.dp, secondary.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(Icons.Default.Smartphone, contentDescription = null, tint = secondary, modifier = Modifier.size(22.dp))
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(peer.deviceName, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
-                                                Text("${peer.ipAddress} • ${peer.discoveryMethod}", color = secondary, fontSize = 11.sp)
-                                            }
-                                            Surface(
-                                                color = secondary,
-                                                shape = RoundedCornerShape(50)
-                                            ) {
-                                                Text(
-                                                    text = if (isHindi) "कनेक्ट करें" else "CONNECT",
-                                                    color = Color.Black,
-                                                    fontWeight = FontWeight.Black,
-                                                    fontSize = 11.sp,
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            Spacer(modifier = Modifier.height(14.dp))
 
-                            // 3. Compact Live Square QR Camera Scanner
-                            item(key = "share_live_qr_scanner") {
-                                LiquidGlassBox(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    cornerRadius = 22.dp,
-                                    tintColor = accent,
-                                    isActive = true
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(12.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        if (!hasCameraPermission) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = if (isHindi) "लाइव QR स्कैनर" else "Live QR Scanner",
-                                                        color = Color.White,
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        fontSize = 14.sp
-                                                    )
-                                                    Text(
-                                                        text = if (isHindi) {
-                                                            "रिसीवर का लाइव QR स्कैन करने के लिए कैमरा चालू करें"
-                                                        } else {
-                                                            "Allow camera to scan the Receiver's Live QR Code"
-                                                        },
-                                                        color = Color.White.copy(alpha = 0.72f),
-                                                        fontSize = 11.sp
-                                                    )
-                                                }
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Button(
-                                                    onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
-                                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
-                                                    shape = RoundedCornerShape(14.dp)
-                                                ) {
-                                                    Text(if (isHindi) "कैमरा खोलें" else "Enable", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
-                                                }
-                                            }
-                                        } else {
-                                            LiveCameraQrBarcodeScannerView(
-                                                accentColor = accent,
-                                                isHindi = isHindi,
-                                                discoveredPeers = discoveredPeers,
-                                                onQrPayloadDecoded = { decodedPayload ->
-                                                    val parsedPeer = WifiDirectTransferEngine.parsePairingInput(decodedPayload, localIpAddress)
-                                                    if (parsedPeer != null && !isConnectingHandshake) {
-                                                        connectAndSendToRealPeer(parsedPeer)
-                                                    }
-                                                },
-                                                onOpticalBarcodeDetected = {
-                                                    opticalPatternDetectedCount++
-                                                    val readyPeer = discoveredPeers.firstOrNull()
-                                                    if (readyPeer != null && !isConnectingHandshake) {
-                                                        connectAndSendToRealPeer(readyPeer)
-                                                    } else {
-                                                        triggerActiveSubnetRadarSweep()
-                                                    }
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (connectionErrorText != null) {
-                                item(key = "share_conn_error") {
-                                    Text(
-                                        text = connectionErrorText!!,
-                                        color = Color(0xFFFF5252),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // TAB 2: PAIRING CODE OR IP INPUT
-                    else -> {
-                        LiquidGlassBox(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 22.dp,
-                            tintColor = accent,
-                            isActive = true
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp)
-                            ) {
-                                Text(
-                                    text = if (isHindi) "रिसीवर पेयरिंग कोड या IP डालें" else "Enter Receiver Pairing Code or IP",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 14.sp
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = if (isHindi) {
-                                        "दूसरे फ़ोन की Receive स्क्रीन पर लिखा कोड (जैसे 43 या 104) दर्ज करें"
-                                    } else {
-                                        "Type the 1-3 digit Pairing Code shown on the Receiver's screen (e.g. 43, 104)"
-                                    },
-                                    color = Color.White.copy(alpha = 0.70f),
-                                    fontSize = 11.5.sp
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-                                OutlinedTextField(
-                                    value = scannedCodeInput,
-                                    onValueChange = {
-                                        scannedCodeInput = it
-                                        connectionErrorText = null
-                                    },
-                                    singleLine = true,
-                                    label = {
-                                        Text(if (isHindi) "पेयरिंग कोड या IP" else "Pairing Code or IP Address")
-                                    },
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = accent,
-                                        unfocusedBorderColor = Color.White.copy(alpha = 0.3f),
-                                        focusedTextColor = Color.White,
-                                        unfocusedTextColor = Color.White
-                                    ),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                if (connectionErrorText != null) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = connectionErrorText!!,
-                                        color = Color(0xFFFF5252),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Button(
-                                    onClick = {
-                                        val peer = WifiDirectTransferEngine.parsePairingInput(scannedCodeInput, localIpAddress)
-                                        if (peer == null) {
-                                            connectionErrorText = if (isHindi) {
-                                                "कृपया सही पेयरिंग कोड (1-254) या रिसीवर IP दर्ज करें"
-                                            } else {
-                                                "Enter a valid Receiver Pairing Code (1-254) or IP address"
-                                            }
-                                        } else {
-                                            connectAndSendToRealPeer(peer)
-                                        }
-                                    },
-                                    enabled = !isConnectingHandshake,
-                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                ) {
-                                    Text(
-                                        text = if (isConnectingHandshake) {
-                                            if (isHindi) "कनेक्ट हो रहा है..." else "Connecting..."
-                                        } else {
-                                            if (isHindi) "कनेक्ट करें और भेजें" else "Connect & Send"
-                                        },
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            }
+                            Text(
+                                text = if (isHindi) {
+                                    "रिसीवर फ़ोन में 'Receive' खोलें और यह लाइव QR कोड स्कैन करें"
+                                } else {
+                                    "Open 'Receive' on the other phone and scan this Live QR Code"
+                                },
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center
+                            )
                         }
                     }
                 }
             }
 
             // =====================================================================
-            // 4. RECEIVE: SINGLE LIVE SQUARE QR CODE (DEFAULT) OR SCAN / MINI RADAR
+            // 4. RECEIVER SCREEN: STRICTLY LIVE CAMERA QR SCANNER + COMPACT BOTTOM RADAR ONLY (ZERO QR CODE, ZERO TABS!)
             // =====================================================================
             HybridShareStage.RECEIVE_LIVE_QR -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 18.dp)
                 ) {
-                    val recvTabs = listOf(
-                        Triple(0, Icons.Default.QrCode2, if (isHindi) "लाइव QR दिखाएँ" else "Show Live QR"),
-                        Triple(1, Icons.Default.Radar, if (isHindi) "रडार / QR स्कैन" else "Radar / Scan QR")
-                    )
-                    recvTabs.forEach { (idx, icon, label) ->
-                        val active = receiveSubTab == idx
-                        LiquidGlassBox(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp),
-                            cornerRadius = 14.dp,
-                            tintColor = if (active) secondary else Color.White,
-                            glassAlpha = if (active) 0.28f else 0.08f,
-                            isActive = active,
-                            onClick = {
-                                receiveSubTab = idx
-                                if (idx == 1 && !hasCameraPermission) {
-                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                }
-                            }
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                                modifier = Modifier.padding(horizontal = 6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = label,
-                                    tint = if (active) secondary else Color.White.copy(alpha = 0.72f),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = label,
-                                    color = Color.White,
-                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // If a Sender phone is already discovered in the background while on Receive QR tab, show 1-tap connect card!
-                if (discoveredPeers.isNotEmpty() && receiveSubTab == 0) {
-                    val topPeer = discoveredPeers.first()
-                    Surface(
-                        onClick = { connectFromReceiverToSender(topPeer) },
-                        color = secondary.copy(alpha = 0.18f),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 10.dp)
-                            .border(1.5.dp, secondary, RoundedCornerShape(16.dp))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Smartphone, contentDescription = null, tint = secondary, modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (isHindi) "📱 ${topPeer.deviceName} मिल गया!" else "📱 ${topPeer.deviceName} Found!",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 12.5.sp
-                                )
-                                Text(
-                                    text = "${topPeer.ipAddress} • ${if (isHindi) "फ़ाइलें रिसीव करने के लिए टैप करें" else "Tap to Receive Files Immediately"}",
-                                    color = secondary,
-                                    fontSize = 10.5.sp
-                                )
-                            }
-                            Surface(color = secondary, shape = RoundedCornerShape(50)) {
-                                Text(
-                                    text = if (isHindi) "रिसीव करें" else "CONNECT",
-                                    color = Color.Black,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 10.5.sp,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (receiveSubTab == 0) {
-                    // DEFAULT: SINGLE LIVE SQUARE QR CODE ONLY (ZERO RADAR, ZERO 1D BARCODE!)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
+                    // 1. LARGE LIVE CAMERA SQUARE QR SCANNER AT TOP
+                    item(key = "recv_live_qr_scanner") {
                         LiquidGlassBox(
                             modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 26.dp,
+                            cornerRadius = 24.dp,
                             tintColor = secondary,
-                            glassAlpha = 0.18f,
+                            glassAlpha = 0.20f,
                             isActive = true
                         ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                                    .padding(14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Text(
+                                        text = if (isHindi) "सेंडर का लाइव QR स्कैन करें" else "Scan Sender's Live QR Code",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 15.sp
+                                    )
                                     Surface(
-                                        color = secondary.copy(alpha = 0.16f),
+                                        color = secondary.copy(alpha = 0.18f),
                                         shape = RoundedCornerShape(50)
                                     ) {
                                         Text(
-                                            text = if (isHindi) "पेयरिंग कोड #$localPairingCode" else "Pairing Code #$localPairingCode",
+                                            text = if (isHindi) "Wi-Fi + ब्लूटूथ ऑटो" else "Wi-Fi + BT Auto",
                                             color = secondary,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 11.5.sp,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                    Surface(
-                                        color = accent.copy(alpha = 0.16f),
-                                        shape = RoundedCornerShape(50)
-                                    ) {
-                                        Text(
-                                            text = if (isHindi) "5 फ़ोन तक" else "Up to $maxSharePhones Phones",
-                                            color = accent,
                                             fontWeight = FontWeight.Black,
-                                            fontSize = 11.sp,
+                                            fontSize = 10.5.sp,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                         )
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(14.dp))
-
-                                // Crisp Single Live Square QR Code ONLY (Zero 1D barcode, Zero Radar!)
-                                Column(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(22.dp))
-                                        .background(Color.White)
-                                        .padding(16.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
+                                if (!hasCameraPermission) {
                                     Box(
-                                        modifier = Modifier.size(220.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(190.dp)
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(Color.Black.copy(alpha = 0.40f))
+                                            .border(1.5.dp, secondary.copy(alpha = 0.6f), RoundedCornerShape(18.dp))
+                                            .clickable { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        LiveQrMatrixCanvas(
-                                            matrix = qrMatrix,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Text(
-                                        text = "CODE #$localPairingCode • $localIpAddress",
-                                        color = Color(0xFF0A101D),
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 11.sp
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(14.dp))
-
-                                Text(
-                                    text = if (isHindi) {
-                                        "भेजने वाले फ़ोन से यह लाइव QR कोड स्कैन करें या ऊपर 'रडार / QR स्कैन' से सेंडर का QR स्कैन करें"
-                                    } else {
-                                        "Scan this Live QR Code from the Sender phone, or tap 'Radar / Scan QR' above"
-                                    },
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.5.sp,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = if (isHindi) {
-                                        "कनेक्शन की प्रतीक्षा में... ($localDeviceName)"
-                                    } else {
-                                        "Waiting for sender connection... ($localDeviceName)"
-                                    },
-                                    color = secondary,
-                                    fontSize = 11.5.sp,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    // RECEIVE SUB-TAB 1: MINI RADAR (26dp) + SCAN SENDER'S QR CODE
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 18.dp)
-                    ) {
-                        item(key = "recv_compact_radar_strip") {
-                            DeviceNameRadarView(
-                                discoveredPeers = discoveredPeers,
-                                isScanning = isScanningSubnet,
-                                isHindi = isHindi,
-                                accentColor = secondary,
-                                onRescan = { triggerActiveSubnetRadarSweep() }
-                            )
-                        }
-
-                        if (discoveredPeers.isNotEmpty()) {
-                            items(discoveredPeers, key = { it.ipAddress }) { peer ->
-                                Surface(
-                                    onClick = { connectFromReceiverToSender(peer) },
-                                    color = secondary.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .border(1.dp, secondary.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(Icons.Default.Smartphone, contentDescription = null, tint = secondary, modifier = Modifier.size(22.dp))
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(peer.deviceName, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
-                                            Text("${peer.ipAddress} • ${peer.discoveryMethod}", color = secondary, fontSize = 11.sp)
-                                        }
-                                        Surface(color = secondary, shape = RoundedCornerShape(50)) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Icon(
+                                                imageVector = Icons.Default.QrCodeScanner,
+                                                contentDescription = null,
+                                                tint = secondary,
+                                                modifier = Modifier.size(38.dp)
+                                            )
+                                            Spacer(modifier = Modifier.height(8.dp))
                                             Text(
-                                                text = if (isHindi) "कनेक्ट करें" else "CONNECT",
-                                                color = Color.Black,
-                                                fontWeight = FontWeight.Black,
-                                                fontSize = 11.sp,
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                text = if (isHindi) "कैमरा स्कैनर चालू करने के लिए टैप करें" else "Tap to Enable Camera QR Scanner",
+                                                color = Color.White,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 13.sp
                                             )
                                         }
                                     }
+                                } else {
+                                    LiveCameraQrBarcodeScannerView(
+                                        accentColor = secondary,
+                                        isHindi = isHindi,
+                                        discoveredPeers = discoveredPeers,
+                                        onQrPayloadDecoded = { decodedPayload ->
+                                            val parsedPeer = WifiDirectTransferEngine.parsePairingInput(decodedPayload, localIpAddress)
+                                            if (parsedPeer != null && !isConnectingHandshake) {
+                                                connectFromReceiverToSender(parsedPeer)
+                                            }
+                                        },
+                                        onOpticalBarcodeDetected = {
+                                            val readyPeer = discoveredPeers.firstOrNull()
+                                            if (readyPeer != null && !isConnectingHandshake) {
+                                                connectFromReceiverToSender(readyPeer)
+                                            } else {
+                                                triggerActiveSubnetRadarSweep()
+                                            }
+                                        }
+                                    )
                                 }
                             }
                         }
+                    }
 
-                        item(key = "recv_live_qr_scanner") {
-                            LiquidGlassBox(
-                                modifier = Modifier.fillMaxWidth(),
-                                cornerRadius = 22.dp,
-                                tintColor = secondary,
-                                isActive = true
+                    // 2. COMPACT SHAREIT-STYLE BOTTOM RADAR + 1-TAP DISCOVERED PHONES (Wi-Fi/Hotspot + Bluetooth)
+                    item(key = "recv_compact_radar_strip") {
+                        DeviceNameRadarView(
+                            discoveredPeers = discoveredPeers,
+                            isScanning = isScanningSubnet,
+                            isHindi = isHindi,
+                            accentColor = secondary,
+                            onRescan = { triggerActiveSubnetRadarSweep() }
+                        )
+                    }
+
+                    if (discoveredPeers.isNotEmpty()) {
+                        items(discoveredPeers, key = { "${it.ipAddress}_${it.deviceName}" }) { peer ->
+                            val isBt = peer.bluetoothDevice != null || peer.discoveryMethod.contains("Bluetooth", true)
+                            val peerTint = if (isBt) bluetoothBlue else secondary
+                            Surface(
+                                onClick = { connectFromReceiverToSender(peer) },
+                                color = peerTint.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, peerTint.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (!hasCameraPermission) {
-                                        Button(
-                                            onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
-                                            colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = Color.Black),
-                                            shape = RoundedCornerShape(14.dp)
-                                        ) {
-                                            Text(if (isHindi) "कैमरा चालू करें" else "Enable Camera Scanner", fontWeight = FontWeight.ExtraBold)
-                                        }
-                                    } else {
-                                        LiveCameraQrBarcodeScannerView(
-                                            accentColor = secondary,
-                                            isHindi = isHindi,
-                                            discoveredPeers = discoveredPeers,
-                                            onQrPayloadDecoded = { decodedPayload ->
-                                                val parsedPeer = WifiDirectTransferEngine.parsePairingInput(decodedPayload, localIpAddress)
-                                                if (parsedPeer != null && !isConnectingHandshake) {
-                                                    connectFromReceiverToSender(parsedPeer)
-                                                }
-                                            },
-                                            onOpticalBarcodeDetected = {
-                                                val readyPeer = discoveredPeers.firstOrNull()
-                                                if (readyPeer != null && !isConnectingHandshake) {
-                                                    connectFromReceiverToSender(readyPeer)
-                                                } else {
-                                                    triggerActiveSubnetRadarSweep()
-                                                }
-                                            }
+                                    Icon(
+                                        imageVector = if (isBt) Icons.Default.BluetoothConnected else Icons.Default.Smartphone,
+                                        contentDescription = null,
+                                        tint = peerTint,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = peer.deviceName,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 13.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${peer.discoveryMethod} • ${if (isHindi) "1-टैप कनेक्ट" else "1-Tap Connect"}",
+                                            color = peerTint,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    Surface(color = secondary, shape = RoundedCornerShape(50)) {
+                                        Text(
+                                            text = if (isHindi) "कनेक्ट" else "CONNECT",
+                                            color = Color.Black,
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                         )
                                     }
                                 }
                             }
                         }
+                    }
 
-                        if (connectionErrorText != null) {
-                            item(key = "recv_conn_error") {
-                                Text(
-                                    text = connectionErrorText!!,
-                                    color = Color(0xFFFF5252),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
+                    if (connectionErrorText != null) {
+                        item(key = "recv_conn_error") {
+                            Text(
+                                text = connectionErrorText!!,
+                                color = Color(0xFFFF8A80),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }

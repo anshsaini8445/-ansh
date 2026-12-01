@@ -1,10 +1,16 @@
 package com.example.helpers
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothServerSocket
+import android.bluetooth.BluetoothSocket
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.media.MediaScannerConnection
@@ -45,12 +51,15 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class DiscoveredPeerDevice(
     val deviceName: String,
     val ipAddress: String,
     val port: Int = WifiDirectTransferEngine.DEFAULT_PORT,
-    val discoveryMethod: String = "Active Radar"
+    val discoveryMethod: String = "Active Radar",
+    val bluetoothDevice: BluetoothDevice? = null
 )
 
 data class TransferItemProgress(
@@ -76,18 +85,21 @@ data class TransferItemProgress(
 
 /**
  * Multi-Technology Hybrid Share Engine:
- * 1. Real TCP Socket P2P Engine with PING/SEND Handshake & MediaStore Auto-Indexing
- * 2. Active Subnet Multi-Threaded TCP Radar Sweep + UDP Unicast/Broadcast + MulticastLock
- * 3. Real ISO/IEC 18004 Version-3 Reed-Solomon QR Code Encoder (Scannable by any Camera / QR Reader)
- * 4. Embedded HTTP Web Server (Port 49220) for Browser/iPhone/PC Zero-App High-Speed Download & Stream
- * 5. System Quick Share / Nearby Share / Bluetooth / Wi-Fi Hotspot Launcher
+ * 1. Real TCP Socket P2P Engine with PING/SEND/PULL_STREAM Handshake & MediaStore Auto-Indexing
+ * 2. Automatic Bluetooth RFCOMM File Transfer Fallback (BT_SHARE_UUID) when phones are not on shared Wi-Fi/Hotspot
+ * 3. Active Subnet Multi-Threaded TCP Radar Sweep + UDP Unicast/Broadcast + Live Bluetooth Radar
+ * 4. Real ISO/IEC 18004 2D Square QR Code Encoder (Scannable by any Camera / QR Reader)
+ * 5. Embedded HTTP Web Server (Port 49220) for Browser/iPhone/PC Zero-App High-Speed Download & Stream
  */
 object WifiDirectTransferEngine {
 
     const val DEFAULT_PORT = 49218
     const val DISCOVERY_UDP_PORT = 49219
     const val HTTP_SHARE_PORT = 49220
+    const val BT_SHARE_SERVICE = "HybridPlayerFileShare"
+    val BT_SHARE_UUID: UUID = UUID.fromString("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")
     private const val CHUNK_BUFFER_SIZE = 256 * 1024 // 256KB high-speed socket buffer
+    private val discoveredBtCache = ConcurrentHashMap<String, BluetoothDevice>()
 
     private fun isCellularOrTunnelInterface(name: String): Boolean {
         val lower = name.lowercase(Locale.US)
@@ -365,6 +377,133 @@ object WifiDirectTransferEngine {
             adapter?.isEnabled == true
         } catch (_: Exception) {
             false
+        }
+    }
+
+    /**
+     * Returns the phone's real Bluetooth Adapter name (if permitted) or device model name so QR codes match Bluetooth scanning.
+     */
+    @SuppressLint("MissingPermission")
+    fun getLocalBluetoothName(context: Context? = null): String {
+        val modelFallback = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
+        if (context == null) return modelFallback
+        return try {
+            if (hasBluetoothPermissions(context)) {
+                val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                val adapter = bm?.adapter ?: BluetoothAdapter.getDefaultAdapter()
+                adapter?.name?.replace("|", " ")?.trim()?.takeIf { it.isNotBlank() } ?: modelFallback
+            } else {
+                modelFallback
+            }
+        } catch (_: Exception) {
+            modelFallback
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun scanBluetoothDevicesForRadar(
+        context: Context,
+        onPeerDiscovered: (DiscoveredPeerDevice) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        if (!hasBluetoothPermissions(context) || !isBluetoothRadioEnabled(context)) return@withContext
+        val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val adapter = bm?.adapter ?: BluetoothAdapter.getDefaultAdapter() ?: return@withContext
+
+        // 1. Immediately surface paired Bluetooth phones
+        runCatching {
+            adapter.bondedDevices?.forEach { dev ->
+                val addr = dev.address.orEmpty()
+                val name = runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Phone ($addr)" }
+                if (addr.isNotBlank()) {
+                    discoveredBtCache[addr] = dev
+                    withContext(Dispatchers.Main) {
+                        onPeerDiscovered(
+                            DiscoveredPeerDevice(
+                                deviceName = name,
+                                ipAddress = "bt://$addr",
+                                port = DEFAULT_PORT,
+                                discoveryMethod = "Bluetooth",
+                                bluetoothDevice = dev
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Also surface any cached ACTION_FOUND nearby Bluetooth phones
+        discoveredBtCache.values.forEach { dev ->
+            val addr = dev.address.orEmpty()
+            val name = runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Phone ($addr)" }
+            if (addr.isNotBlank()) {
+                withContext(Dispatchers.Main) {
+                    onPeerDiscovered(
+                        DiscoveredPeerDevice(
+                            deviceName = name,
+                            ipAddress = "bt://$addr",
+                            port = DEFAULT_PORT,
+                            discoveryMethod = "Bluetooth",
+                            bluetoothDevice = dev
+                        )
+                    )
+                }
+            }
+        }
+
+        // 3. Trigger live Bluetooth discovery for 3.5 seconds to catch nearby un-paired phones
+        var receiver: BroadcastReceiver? = null
+        try {
+            receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    if (intent?.action == BluetoothDevice.ACTION_FOUND) {
+                        val dev: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                        }
+                        if (dev != null) {
+                            val addr = dev.address.orEmpty()
+                            val name = runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Phone ($addr)" }
+                            if (addr.isNotBlank()) {
+                                discoveredBtCache[addr] = dev
+                            }
+                        }
+                    }
+                }
+            }
+            val filter = IntentFilter(BluetoothDevice.ACTION_FOUND)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.applicationContext.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                context.applicationContext.registerReceiver(receiver, filter)
+            }
+            if (adapter.isDiscovering) adapter.cancelDiscovery()
+            adapter.startDiscovery()
+            delay(2800L)
+            discoveredBtCache.values.forEach { dev ->
+                val addr = dev.address.orEmpty()
+                val name = runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Phone ($addr)" }
+                if (addr.isNotBlank()) {
+                    withContext(Dispatchers.Main) {
+                        onPeerDiscovered(
+                            DiscoveredPeerDevice(
+                                deviceName = name,
+                                ipAddress = "bt://$addr",
+                                port = DEFAULT_PORT,
+                                discoveryMethod = "Bluetooth",
+                                bluetoothDevice = dev
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            runCatching { if (adapter.isDiscovering) adapter.cancelDiscovery() }
+            runCatching {
+                if (receiver != null) context.applicationContext.unregisterReceiver(receiver)
+            }
         }
     }
 
@@ -736,19 +875,175 @@ object WifiDirectTransferEngine {
     }
 
     /**
-     * Allows a Sender waiting on the Send QR / Radar screen to:
+     * Streams a list of MediaItem files into any DataOutputStream (TCP or Bluetooth RFCOMM) with live progress.
+     */
+    private suspend fun streamItemsToDataOutput(
+        context: Context,
+        out: DataOutputStream,
+        items: List<MediaItem>,
+        onProgress: (index: Int, transferred: Long, total: Long, speedMbPerSec: Float) -> Unit
+    ) {
+        out.writeInt(items.size)
+        val buffer = ByteArray(CHUNK_BUFFER_SIZE)
+        items.forEachIndexed { idx, media ->
+            val file = File(media.path)
+            var fileLen = if (file.exists()) file.length() else media.size.coerceAtLeast(0L)
+            var resolvedName = if (file.exists()) file.name else ""
+
+            if (!file.exists() && media.path.startsWith("content://")) {
+                runCatching {
+                    val uri = Uri.parse(media.path)
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                            if (nameIdx >= 0) resolvedName = c.getString(nameIdx) ?: resolvedName
+                            if (sizeIdx >= 0 && !c.isNull(sizeIdx)) fileLen = c.getLong(sizeIdx)
+                        }
+                    }
+                    if (fileLen <= 0L) {
+                        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                            if (afd.length > 0L) fileLen = afd.length
+                        }
+                    }
+                }
+            }
+
+            val safeFileName = resolvedName.ifBlank {
+                val ext = if (media.isVideo) "mp4" else "mp3"
+                "${media.cleanTitle.replace(Regex("[^a-zA-Z0-9 _.-]"), "_")}.$ext"
+            }
+            val stream = if (file.exists()) {
+                FileInputStream(file)
+            } else if (media.path.startsWith("content://")) {
+                context.contentResolver.openInputStream(Uri.parse(media.path))
+            } else null
+
+            if (stream == null) {
+                out.writeUTF(safeFileName)
+                out.writeLong(0L)
+                withContext(Dispatchers.Main) { onProgress(idx, 0L, 1L, 0f) }
+            } else {
+                out.writeUTF(safeFileName)
+                out.writeLong(fileLen.coerceAtLeast(1L))
+                var sent = 0L
+                var lastUiUpdateMs = 0L
+                val startNs = System.nanoTime()
+                stream.use { fis ->
+                    while (true) {
+                        val read = fis.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                        sent += read
+                        val nowMs = System.currentTimeMillis()
+                        val effectiveTotal = fileLen.coerceAtLeast(sent).coerceAtLeast(1L)
+                        if (sent >= effectiveTotal || nowMs - lastUiUpdateMs >= 70L) {
+                            lastUiUpdateMs = nowMs
+                            val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                            val mbps = ((sent / (1024.0 * 1024.0)) / elapsedSec).toFloat()
+                            withContext(Dispatchers.Main) {
+                                onProgress(idx, sent, effectiveTotal, mbps)
+                            }
+                        }
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    val totalBytes = fileLen.coerceAtLeast(sent).coerceAtLeast(1L)
+                    val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                    val mbps = ((sent / (1024.0 * 1024.0)) / elapsedSec).toFloat()
+                    onProgress(idx, sent, totalBytes, mbps)
+                }
+            }
+            out.flush()
+        }
+    }
+
+    /**
+     * Receives files from any DataInputStream (TCP or Bluetooth RFCOMM) into Downloads/HybridShare and indexes into MediaStore.
+     */
+    private suspend fun receiveItemsFromDataInput(
+        context: Context,
+        input: DataInputStream,
+        onFileProgress: (fileName: String, transferred: Long, total: Long, speedMbPerSec: Float) -> Unit,
+        onFileSaved: (File) -> Unit
+    ) {
+        val downloadsRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val destDir = File(downloadsRoot, "HybridShare").apply {
+            if (!exists()) runCatching { mkdirs() }
+        }.takeIf { it.exists() && it.canWrite() }
+            ?: (context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir)
+
+        val count = input.readInt().coerceIn(0, 500)
+        val buffer = ByteArray(CHUNK_BUFFER_SIZE)
+        for (i in 0 until count) {
+            val rawName = input.readUTF()
+            val totalSize = input.readLong().coerceAtLeast(1L)
+            val cleanLeaf = File(rawName.replace('\\', '/')).name
+                .replace(Regex("[\\r\\n\\t:*?\"<>|]"), "_")
+                .trim()
+                .ifBlank { "received_file_${System.currentTimeMillis()}" }
+            var outFile = File(destDir, cleanLeaf)
+            if (outFile.exists()) {
+                val base = outFile.nameWithoutExtension
+                val ext = outFile.extension.let { if (it.isNotEmpty()) ".$it" else "" }
+                var suffix = 1
+                while (outFile.exists() && suffix < 1000) {
+                    outFile = File(destDir, "${base}_($suffix)$ext")
+                    suffix++
+                }
+            }
+            val fileName = outFile.name
+            var received = 0L
+            var lastUiUpdateMs = 0L
+            val startNs = System.nanoTime()
+            FileOutputStream(outFile).use { fos ->
+                while (received < totalSize) {
+                    val toRead = minOf(buffer.size.toLong(), totalSize - received).toInt()
+                    val r = input.read(buffer, 0, toRead)
+                    if (r <= 0) break
+                    fos.write(buffer, 0, r)
+                    received += r
+                    val nowMs = System.currentTimeMillis()
+                    if (received >= totalSize || nowMs - lastUiUpdateMs >= 70L) {
+                        lastUiUpdateMs = nowMs
+                        val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                        val mbps = ((received / (1024.0 * 1024.0)) / elapsedSec).toFloat()
+                        withContext(Dispatchers.Main) {
+                            onFileProgress(fileName, received, totalSize, mbps)
+                        }
+                    }
+                }
+            }
+            runCatching {
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(outFile.absolutePath),
+                    null,
+                    null
+                )
+            }
+            withContext(Dispatchers.Main) {
+                onFileSaved(outFile)
+            }
+        }
+    }
+
+    /**
+     * Allows a Sender waiting on the Send QR screen to:
      * 1. Respond to "PING_RADAR" so a Receiver's Mini Radar discovers the Sender phone too!
-     * 2. Respond to "PULL_FILES|<ReceiverName>|<ReceiverIp>|<ReceiverPort>" when a Receiver scans the Sender's QR code
-     *    or taps the Sender on the Receiver's Mini Radar, automatically triggering the Sender to push the selected files!
+     * 2. Respond to "PULL_STREAM|<ReceiverName>" by streaming all selected files directly over the same TCP socket!
+     * 3. Respond to legacy "PULL_FILES|<ReceiverName>|<ReceiverIp>|<ReceiverPort>" as well.
      */
     suspend fun startSenderControlServer(
         context: Context,
         senderDeviceName: String,
         port: Int = DEFAULT_PORT,
-        onReceiverRequestedPull: (DiscoveredPeerDevice) -> Unit
+        itemsProvider: () -> List<MediaItem> = { emptyList() },
+        onHandshakeConnected: (receiverAckName: String) -> Unit = {},
+        onProgress: (index: Int, transferred: Long, total: Long, speedMbPerSec: Float) -> Unit = { _, _, _, _ -> },
+        onReceiverRequestedPull: (DiscoveredPeerDevice) -> Unit = {}
     ) = withContext(Dispatchers.IO) {
         var server: ServerSocket? = null
-        val localIp = getLocalWifiIpAddress(context).ifBlank { "192.168.43.1" }
         try {
             server = ServerSocket()
             server.reuseAddress = true
@@ -761,10 +1056,13 @@ object WifiDirectTransferEngine {
                     continue
                 }
                 try {
-                    client.soTimeout = 1200
+                    client.tcpNoDelay = true
+                    client.sendBufferSize = CHUNK_BUFFER_SIZE
+                    client.soTimeout = 15000
+                    val localIp = getLocalWifiIpAddress(context).ifBlank { "192.168.43.1" }
                     val peerIp = client.inetAddress?.hostAddress.orEmpty()
                     val input = DataInputStream(BufferedInputStream(client.getInputStream()))
-                    val out = DataOutputStream(BufferedOutputStream(client.getOutputStream()))
+                    val out = DataOutputStream(BufferedOutputStream(client.getOutputStream(), CHUNK_BUFFER_SIZE))
                     val header = runCatching { input.readUTF() }.getOrDefault("")
                     when {
                         header == "PING_RADAR" -> {
@@ -772,6 +1070,22 @@ object WifiDirectTransferEngine {
                                 out.writeUTF("HYBRIDSHARE|$senderDeviceName|$localIp|$port")
                                 out.flush()
                             }
+                        }
+                        header.startsWith("PULL_STREAM|") -> {
+                            val recvName = header.substringAfter("PULL_STREAM|").ifBlank { "Receiver Phone" }
+                            out.writeUTF("PULL_STREAM_OK|$senderDeviceName")
+                            out.flush()
+                            val label = if (peerIp.isNotBlank()) "$recvName ($peerIp)" else recvName
+                            withContext(Dispatchers.Main) {
+                                onHandshakeConnected(label)
+                            }
+                            val items = itemsProvider()
+                            streamItemsToDataOutput(
+                                context = context,
+                                out = out,
+                                items = items,
+                                onProgress = onProgress
+                            )
                         }
                         header.startsWith("PULL_FILES|") -> {
                             val parts = header.split("|")
@@ -805,6 +1119,292 @@ object WifiDirectTransferEngine {
         } finally {
             runCatching { server?.close() }
         }
+    }
+
+    /**
+     * Bluetooth RFCOMM Server on the Sender phone (`BT_SHARE_UUID`):
+     * When a Receiver scans the Sender's QR code or taps the Sender on the bottom Radar while neither phone is on Wi-Fi/Hotspot,
+     * the Receiver connects directly over Bluetooth RFCOMM and pulls all selected files with live progress!
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun startSenderBluetoothServer(
+        context: Context,
+        senderDeviceName: String,
+        itemsProvider: () -> List<MediaItem>,
+        onHandshakeConnected: (receiverAckName: String) -> Unit,
+        onProgress: (index: Int, transferred: Long, total: Long, speedMbPerSec: Float) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        while (isActive) {
+            if (!hasBluetoothPermissions(context) || !isBluetoothRadioEnabled(context)) {
+                delay(1500L)
+                continue
+            }
+            val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            val adapter = bm?.adapter ?: BluetoothAdapter.getDefaultAdapter()
+            if (adapter == null || !adapter.isEnabled) {
+                delay(1500L)
+                continue
+            }
+            var btServer: BluetoothServerSocket? = null
+            try {
+                btServer = runCatching {
+                    adapter.listenUsingInsecureRfcommWithServiceRecord(BT_SHARE_SERVICE, BT_SHARE_UUID)
+                }.getOrNull() ?: adapter.listenUsingRfcommWithServiceRecord(BT_SHARE_SERVICE, BT_SHARE_UUID)
+
+                while (isActive && adapter.isEnabled) {
+                    val btSocket: BluetoothSocket = try {
+                        btServer.accept(2500)
+                    } catch (_: Exception) {
+                        continue
+                    } ?: continue
+
+                    try {
+                        val input = DataInputStream(BufferedInputStream(btSocket.inputStream))
+                        val out = DataOutputStream(BufferedOutputStream(btSocket.outputStream, 64 * 1024))
+                        val header = runCatching { input.readUTF() }.getOrDefault("")
+                        if (header.startsWith("PULL_STREAM|")) {
+                            val recvName = header.substringAfter("PULL_STREAM|").ifBlank {
+                                runCatching { btSocket.remoteDevice?.name }.getOrNull().orEmpty().ifBlank { "Bluetooth Phone" }
+                            }
+                            out.writeUTF("PULL_STREAM_OK|$senderDeviceName")
+                            out.flush()
+                            withContext(Dispatchers.Main) {
+                                onHandshakeConnected("$recvName (Bluetooth)")
+                            }
+                            streamItemsToDataOutput(
+                                context = context,
+                                out = out,
+                                items = itemsProvider(),
+                                onProgress = onProgress
+                            )
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        runCatching { btSocket.close() }
+                    }
+                }
+            } catch (_: Exception) {
+                delay(1500L)
+            } finally {
+                runCatching { btServer?.close() }
+            }
+        }
+    }
+
+    /**
+     * Multi-Transport Smart Pull (Wi-Fi / Hotspot TCP -> Automatic Bluetooth RFCOMM Fallback):
+     * Called by a Receiver phone when it scans the Sender's Live QR Code or taps the Sender on the Compact Bottom Radar.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun connectAndReceiveFromSenderSmart(
+        context: Context,
+        senderPeer: DiscoveredPeerDevice,
+        receiverDeviceName: String,
+        localIp: String,
+        port: Int = DEFAULT_PORT,
+        onClientConnected: (peerNameAndTransport: String) -> Unit,
+        onFileProgress: (fileName: String, transferred: Long, total: Long, speedMbPerSec: Float) -> Unit,
+        onFileSaved: (File) -> Unit
+    ): Boolean = withContext(Dispatchers.IO) {
+        // 1. If the user didn't explicitly tap a Bluetooth-only card, try fast parallel TCP first across QR IP + DHCP gateways
+        val isExplicitBluetooth = senderPeer.bluetoothDevice != null || senderPeer.ipAddress.startsWith("bt://")
+        if (!isExplicitBluetooth) {
+            val allLocalIps = (getAllLocalLanIps(context) + localIp).toSet()
+            val candidateIps = LinkedHashSet<String>()
+            if (senderPeer.ipAddress.count { it == '.' } == 3 && senderPeer.ipAddress !in allLocalIps) {
+                candidateIps.add(senderPeer.ipAddress)
+            }
+            getPriorityDiscoveryTargets(context, localIp).take(6).forEach { gw ->
+                if (gw !in allLocalIps) candidateIps.add(gw)
+            }
+            for (ip in candidateIps) {
+                val tcpOk = tryPullStreamOverTcp(
+                    context = context,
+                    targetIp = ip,
+                    port = senderPeer.port.takeIf { it > 0 } ?: port,
+                    receiverDeviceName = receiverDeviceName,
+                    fallbackSenderName = senderPeer.deviceName,
+                    onClientConnected = onClientConnected,
+                    onFileProgress = onFileProgress,
+                    onFileSaved = onFileSaved
+                )
+                if (tcpOk) return@withContext true
+            }
+        }
+
+        // 2. TCP was unreachable (e.g. neither phone is on Hotspot/Wi-Fi, only Bluetooth is ON!) -> Automatically connect over Bluetooth RFCOMM!
+        return@withContext tryPullStreamOverBluetooth(
+            context = context,
+            senderPeer = senderPeer,
+            receiverDeviceName = receiverDeviceName,
+            onClientConnected = onClientConnected,
+            onFileProgress = onFileProgress,
+            onFileSaved = onFileSaved
+        )
+    }
+
+    private suspend fun tryPullStreamOverTcp(
+        context: Context,
+        targetIp: String,
+        port: Int,
+        receiverDeviceName: String,
+        fallbackSenderName: String,
+        onClientConnected: (peerNameAndTransport: String) -> Unit,
+        onFileProgress: (fileName: String, transferred: Long, total: Long, speedMbPerSec: Float) -> Unit,
+        onFileSaved: (File) -> Unit
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            Socket().use { socket ->
+                socket.tcpNoDelay = true
+                socket.receiveBufferSize = CHUNK_BUFFER_SIZE
+                socket.soTimeout = 12000
+                socket.connect(InetSocketAddress(targetIp, port), 1150)
+                val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
+                val input = DataInputStream(BufferedInputStream(socket.getInputStream(), CHUNK_BUFFER_SIZE))
+                out.writeUTF("PULL_STREAM|$receiverDeviceName")
+                out.flush()
+                val ack = runCatching { input.readUTF() }.getOrDefault("")
+                if (!ack.startsWith("PULL_STREAM_OK")) return@withContext false
+                val realSenderName = ack.substringAfter("PULL_STREAM_OK|").ifBlank { fallbackSenderName }
+                withContext(Dispatchers.Main) {
+                    onClientConnected("$realSenderName ($targetIp)")
+                }
+                receiveItemsFromDataInput(
+                    context = context,
+                    input = input,
+                    onFileProgress = onFileProgress,
+                    onFileSaved = onFileSaved
+                )
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun tryPullStreamOverBluetooth(
+        context: Context,
+        senderPeer: DiscoveredPeerDevice,
+        receiverDeviceName: String,
+        onClientConnected: (peerNameAndTransport: String) -> Unit,
+        onFileProgress: (fileName: String, transferred: Long, total: Long, speedMbPerSec: Float) -> Unit,
+        onFileSaved: (File) -> Unit
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!hasBluetoothPermissions(context) || !isBluetoothRadioEnabled(context)) return@withContext false
+        val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val adapter = bm?.adapter ?: BluetoothAdapter.getDefaultAdapter() ?: return@withContext false
+
+        val candidates = LinkedHashMap<String, BluetoothDevice>()
+        senderPeer.bluetoothDevice?.let { dev ->
+            candidates[dev.address] = dev
+        }
+        // Prioritize devices whose Bluetooth name matches the Sender name encoded in the QR code
+        val expectedName = senderPeer.deviceName.trim()
+        val allKnown = mutableListOf<BluetoothDevice>()
+        runCatching { adapter.bondedDevices?.let { allKnown.addAll(it) } }
+        allKnown.addAll(discoveredBtCache.values)
+
+        allKnown.sortedByDescending { dev ->
+            val n = runCatching { dev.name }.getOrNull().orEmpty()
+            when {
+                expectedName.isNotBlank() && n.equals(expectedName, ignoreCase = true) -> 3
+                expectedName.isNotBlank() && (n.contains(expectedName, true) || expectedName.contains(n, true)) && n.isNotBlank() -> 2
+                else -> 1
+            }
+        }.forEach { dev ->
+            if (dev.address != null) candidates[dev.address] = dev
+        }
+
+        suspend fun attemptBtDevice(dev: BluetoothDevice): Boolean {
+            runCatching { if (adapter.isDiscovering) adapter.cancelDiscovery() }
+            val socketsToTry = listOf(
+                runCatching { dev.createInsecureRfcommSocketToServiceRecord(BT_SHARE_UUID) }.getOrNull(),
+                runCatching { dev.createRfcommSocketToServiceRecord(BT_SHARE_UUID) }.getOrNull()
+            ).filterNotNull()
+            for (btSocket in socketsToTry) {
+                try {
+                    btSocket.connect()
+                    val out = DataOutputStream(BufferedOutputStream(btSocket.outputStream))
+                    val input = DataInputStream(BufferedInputStream(btSocket.inputStream, 64 * 1024))
+                    out.writeUTF("PULL_STREAM|$receiverDeviceName")
+                    out.flush()
+                    val ack = runCatching { input.readUTF() }.getOrDefault("")
+                    if (ack.startsWith("PULL_STREAM_OK")) {
+                        val realSenderName = ack.substringAfter("PULL_STREAM_OK|").ifBlank {
+                            runCatching { dev.name }.getOrNull().orEmpty().ifBlank { senderPeer.deviceName }
+                        }
+                        withContext(Dispatchers.Main) {
+                            onClientConnected("$realSenderName (Bluetooth)")
+                        }
+                        receiveItemsFromDataInput(
+                            context = context,
+                            input = input,
+                            onFileProgress = onFileProgress,
+                            onFileSaved = onFileSaved
+                        )
+                        runCatching { btSocket.close() }
+                        return true
+                    }
+                    runCatching { btSocket.close() }
+                } catch (_: Exception) {
+                    runCatching { btSocket.close() }
+                }
+            }
+            return false
+        }
+
+        // First try known/bonded candidates immediately
+        for (dev in candidates.values) {
+            if (attemptBtDevice(dev)) return@withContext true
+        }
+
+        // If not found yet, run a quick live Bluetooth discovery scan (up to 4s) for un-paired Sender phone
+        var receiver: BroadcastReceiver? = null
+        try {
+            val newlyFound = ConcurrentHashMap<String, BluetoothDevice>()
+            receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    if (intent?.action == BluetoothDevice.ACTION_FOUND) {
+                        val dev: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                        }
+                        if (dev?.address != null) {
+                            discoveredBtCache[dev.address] = dev
+                            newlyFound[dev.address] = dev
+                        }
+                    }
+                }
+            }
+            val filter = IntentFilter(BluetoothDevice.ACTION_FOUND)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.applicationContext.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                context.applicationContext.registerReceiver(receiver, filter)
+            }
+            if (adapter.isDiscovering) adapter.cancelDiscovery()
+            adapter.startDiscovery()
+            repeat(8) {
+                delay(500L)
+                for (dev in newlyFound.values) {
+                    val devName = runCatching { dev.name }.getOrNull().orEmpty()
+                    if (expectedName.isBlank() || devName.equals(expectedName, true) || devName.contains(expectedName, true)) {
+                        if (attemptBtDevice(dev)) return@withContext true
+                    }
+                }
+            }
+            for (dev in newlyFound.values) {
+                if (attemptBtDevice(dev)) return@withContext true
+            }
+        } catch (_: Exception) {
+        } finally {
+            runCatching { if (adapter.isDiscovering) adapter.cancelDiscovery() }
+            runCatching { if (receiver != null) context.applicationContext.unregisterReceiver(receiver) }
+        }
+        return@withContext false
     }
 
     /**
@@ -869,79 +1469,12 @@ object WifiDirectTransferEngine {
                     onHandshakeConnected(receiverName)
                 }
 
-                out.writeInt(items.size)
-                val buffer = ByteArray(CHUNK_BUFFER_SIZE)
-                items.forEachIndexed { idx, media ->
-                    val file = File(media.path)
-                    var fileLen = if (file.exists()) file.length() else media.size.coerceAtLeast(0L)
-                    var resolvedName = if (file.exists()) file.name else ""
-
-                    if (!file.exists() && media.path.startsWith("content://")) {
-                        runCatching {
-                            val uri = Uri.parse(media.path)
-                            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-                                if (c.moveToFirst()) {
-                                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                                    if (nameIdx >= 0) resolvedName = c.getString(nameIdx) ?: resolvedName
-                                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) fileLen = c.getLong(sizeIdx)
-                                }
-                            }
-                            if (fileLen <= 0L) {
-                                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
-                                    if (afd.length > 0L) fileLen = afd.length
-                                }
-                            }
-                        }
-                    }
-
-                    val safeFileName = resolvedName.ifBlank {
-                        val ext = if (media.isVideo) "mp4" else "mp3"
-                        "${media.cleanTitle.replace(Regex("[^a-zA-Z0-9 _.-]"), "_")}.$ext"
-                    }
-                    val stream = if (file.exists()) {
-                        FileInputStream(file)
-                    } else if (media.path.startsWith("content://")) {
-                        context.contentResolver.openInputStream(Uri.parse(media.path))
-                    } else null
-
-                    if (stream == null) {
-                        out.writeUTF(safeFileName)
-                        out.writeLong(0L)
-                        withContext(Dispatchers.Main) { onProgress(idx, 0L, 1L, 0f) }
-                    } else {
-                        out.writeUTF(safeFileName)
-                        out.writeLong(fileLen.coerceAtLeast(1L))
-                        var sent = 0L
-                        var lastUiUpdateMs = 0L
-                        val startNs = System.nanoTime()
-                        stream.use { fis ->
-                            while (true) {
-                                val read = fis.read(buffer)
-                                if (read <= 0) break
-                                out.write(buffer, 0, read)
-                                sent += read
-                                val nowMs = System.currentTimeMillis()
-                                val effectiveTotal = fileLen.coerceAtLeast(sent).coerceAtLeast(1L)
-                                if (sent >= effectiveTotal || nowMs - lastUiUpdateMs >= 70L) {
-                                    lastUiUpdateMs = nowMs
-                                    val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.05)
-                                    val mbps = ((sent / (1024.0 * 1024.0)) / elapsedSec).toFloat()
-                                    withContext(Dispatchers.Main) {
-                                        onProgress(idx, sent, effectiveTotal, mbps)
-                                    }
-                                }
-                            }
-                        }
-                        withContext(Dispatchers.Main) {
-                            val totalBytes = fileLen.coerceAtLeast(sent).coerceAtLeast(1L)
-                            val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.05)
-                            val mbps = ((sent / (1024.0 * 1024.0)) / elapsedSec).toFloat()
-                            onProgress(idx, sent, totalBytes, mbps)
-                        }
-                    }
-                    out.flush()
-                }
+                streamItemsToDataOutput(
+                    context = context,
+                    out = out,
+                    items = items,
+                    onProgress = onProgress
+                )
             }
             true
         } catch (_: Exception) {

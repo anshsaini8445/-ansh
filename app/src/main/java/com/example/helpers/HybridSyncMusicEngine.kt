@@ -3,12 +3,15 @@ package com.example.helpers
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.wifi.WifiManager
@@ -49,6 +52,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
 
@@ -109,7 +113,9 @@ data class DiscoveredSyncParty(
     val currentTrackTitle: String,
     val connectedCount: Int,
     val maxGuests: Int = HybridSyncMusicEngine.MAX_GUEST_DEVICES,
-    val lastSeenMs: Long = System.currentTimeMillis()
+    val lastSeenMs: Long = System.currentTimeMillis(),
+    val bluetoothDevice: BluetoothDevice? = null,
+    val transport: String = "Wi-Fi / Hotspot"
 )
 
 data class ParsedSyncQrPayload(
@@ -142,8 +148,8 @@ data class RemoteSyncTrackState(
  * - App-Exclusive Handshake (`HYBRID_PLAYER_SYNC_V1`) ensures only Hybrid Player phones join.
  * - Multi-Transport Connectivity:
  *   1. Mobile Hotspot / Same Wi-Fi LAN: TCP Sync Control Hub (49321) + HTTP Range Audio Stream Server (49322) + UDP Auto-Beacon (49323)
- *   2. Pure Bluetooth RFCOMM Fallback (UUID 8c6f4b2e-7b9d-4c88-a7f1-61b5d9a4c501) with automatic audio file relay + real-time sync commands
- *   3. Instant QR Code & 1D Barcode (`HMP1|ip|ctrlPort|streamPort|roomCode|hostName`) + 4-Digit Room Code
+ *   2. Pure Bluetooth RFCOMM Automatic Fallback (UUID 8c6f4b2e-7b9d-4c88-a7f1-61b5d9a4c501) with automatic audio file relay + real-time sync commands
+ *   3. Instant QR Code (`HMP1|ip|ctrlPort|streamPort|roomCode|hostName`) + Bi-Directional SHAREit-style Radar
  */
 object HybridSyncMusicEngine {
 
@@ -151,6 +157,7 @@ object HybridSyncMusicEngine {
     const val SYNC_CTRL_PORT = 49321
     const val SYNC_STREAM_PORT = 49322
     const val SYNC_BEACON_UDP_PORT = 49323
+    const val SYNC_GUEST_INVITE_PORT = 49324
     const val APP_SIGNATURE = "HYBRID_PLAYER_SYNC_V1"
     const val QR_PREFIX = "HMP1"
 
@@ -269,8 +276,32 @@ object HybridSyncMusicEngine {
     // Guest Sockets & Jobs
     private var guestTcpSocket: Socket? = null
     private var guestBtSocket: BluetoothSocket? = null
+    private var guestInviteTcpServer: ServerSocket? = null
+    private var guestInviteBtServer: BluetoothServerSocket? = null
     private var guestSessionJob: Job? = null
     private var discoveryJob: Job? = null
+    private val liveDiscoveredBtDevices = ConcurrentHashMap<String, BluetoothDevice>()
+    @Volatile
+    private var btReceiverRegistered = false
+    private var btReceiverContext: Context? = null
+
+    private val btFoundReceiver = object : BroadcastReceiver() {
+        @SuppressLint("MissingPermission")
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == BluetoothDevice.ACTION_FOUND) {
+                val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                }
+                val addr = runCatching { device?.address }.getOrNull()
+                if (device != null && !addr.isNullOrBlank()) {
+                    liveDiscoveredBtDevices[addr] = device
+                }
+            }
+        }
+    }
 
     fun setGuestPlaybackListener(listener: GuestPlaybackListener?) {
         guestListener = listener
@@ -354,7 +385,7 @@ object HybridSyncMusicEngine {
     fun sendPartyReaction(emoji: String) {
         val cleanEmoji = emoji.replace("|", "").replace("\n", "").trim().take(8)
         if (cleanEmoji.isEmpty()) return
-        val sender = getLocalDeviceName().replace("|", "").take(20)
+        val sender = getLocalBluetoothName().replace("|", "").take(20)
         emitReactionLocally(sender, cleanEmoji)
         val wire = "REACT|$sender|$cleanEmoji"
         when (_role.value) {
@@ -442,10 +473,28 @@ object HybridSyncMusicEngine {
         return if (model.startsWith(brand, ignoreCase = true)) model else "$brand $model"
     }
 
+    @SuppressLint("MissingPermission")
+    fun getLocalBluetoothName(context: Context? = appContext): String {
+        val ctx = context ?: appContext ?: return getLocalDeviceName()
+        return try {
+            if (WifiDirectTransferEngine.hasBluetoothPermissions(ctx)) {
+                val bm = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                val btName = bm?.adapter?.name?.trim().orEmpty()
+                if (btName.isNotBlank()) return btName
+            }
+            val settingsBtName = runCatching {
+                Settings.Secure.getString(ctx.contentResolver, "bluetooth_name")
+            }.getOrNull()?.trim().orEmpty()
+            if (settingsBtName.isNotBlank()) settingsBtName else getLocalDeviceName()
+        } catch (_: Exception) {
+            getLocalDeviceName()
+        }
+    }
+
     fun buildQrPayload(): String {
         val ip = _hostIpAddress.value.ifBlank { "192.168.43.1" }
         val code = _roomCode.value.ifBlank { "1001" }
-        val shortName = getLocalDeviceName().replace("|", "").take(16)
+        val shortName = getLocalBluetoothName(appContext).replace("|", "").take(20)
         return "$QR_PREFIX|$ip|$SYNC_CTRL_PORT|$SYNC_STREAM_PORT|$code|$shortName"
     }
 
@@ -523,7 +572,7 @@ object HybridSyncMusicEngine {
 
         val localIp = WifiDirectTransferEngine.getLocalWifiIpAddress(context).ifBlank { "192.168.43.1" }
         _hostIpAddress.value = localIp
-        val generatedCode = ((abs(localIp.hashCode()) % 9000) + 1000).toString()
+        val generatedCode = ((abs((localIp + getLocalBluetoothName(context)).hashCode()) % 9000) + 1000).toString()
         _roomCode.value = generatedCode
 
         updateHostTrackSnapshot(initialTrack, isPlaying, positionMs, speed)
@@ -541,13 +590,19 @@ object HybridSyncMusicEngine {
         // 4. Start Bluetooth RFCOMM Host Server (if Bluetooth radio & permission are available)
         hostJobs += engineScope.launch { runBluetoothHostServer(context.applicationContext) }
 
-        // 5. Precision Heartbeat + IP Refresh every 1.5s for zero-drift multi-phone sync
+        // 5. Precision Heartbeat + IP Refresh + Auto-Start Bluetooth Server if Bluetooth was turned on after Host started
         hostJobs += engineScope.launch {
             while (isActive && _role.value == SyncPartyRole.HOST) {
                 delay(1500L)
                 val latestIp = WifiDirectTransferEngine.getLocalWifiIpAddress(context.applicationContext)
                 if (latestIp.isNotBlank() && latestIp != _hostIpAddress.value) {
                     _hostIpAddress.value = latestIp
+                }
+                if (!_isBluetoothHostActive.value &&
+                    WifiDirectTransferEngine.hasBluetoothPermissions(context.applicationContext) &&
+                    WifiDirectTransferEngine.isBluetoothRadioEnabled(context.applicationContext)
+                ) {
+                    hostJobs += engineScope.launch { runBluetoothHostServer(context.applicationContext) }
                 }
                 if (activeHostClients.isNotEmpty() && hostCurrentTrack != null) {
                     broadcastCurrentStateToAllGuests(isHeartbeat = true)
@@ -1209,10 +1264,101 @@ object HybridSyncMusicEngine {
         }
     }
 
+    @SuppressLint("MissingPermission")
+    private fun ensureBtDiscoveryReceiver(context: Context) {
+        if (!WifiDirectTransferEngine.hasBluetoothPermissions(context)) return
+        val appCtx = context.applicationContext
+        if (!btReceiverRegistered) {
+            runCatching {
+                val filter = IntentFilter(BluetoothDevice.ACTION_FOUND)
+                ContextCompat.registerReceiver(
+                    appCtx,
+                    btFoundReceiver,
+                    filter,
+                    ContextCompat.RECEIVER_EXPORTED
+                )
+                btReceiverRegistered = true
+                btReceiverContext = appCtx
+            }
+        }
+        runCatching {
+            val bm = appCtx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            val adapter = bm?.adapter
+            if (adapter?.isEnabled == true) {
+                adapter.bondedDevices?.forEach { dev ->
+                    val addr = runCatching { dev.address }.getOrNull()
+                    if (!addr.isNullOrBlank()) liveDiscoveredBtDevices[addr] = dev
+                }
+                if (!adapter.isDiscovering) {
+                    adapter.startDiscovery()
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopBtDiscoveryScan(context: Context? = appContext) {
+        val ctx = context?.applicationContext ?: btReceiverContext
+        runCatching {
+            if (ctx != null && WifiDirectTransferEngine.hasBluetoothPermissions(ctx)) {
+                val bm = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                if (bm?.adapter?.isDiscovering == true) {
+                    bm.adapter?.cancelDiscovery()
+                }
+            }
+        }
+        if (btReceiverRegistered && btReceiverContext != null) {
+            runCatching { btReceiverContext?.unregisterReceiver(btFoundReceiver) }
+            btReceiverRegistered = false
+            btReceiverContext = null
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun isLikelyPhoneOrAudioBtDevice(device: BluetoothDevice): Boolean {
+        val major = runCatching { device.bluetoothClass?.majorDeviceClass }.getOrNull() ?: return true
+        return major == BluetoothClass.Device.Major.PHONE ||
+            major == BluetoothClass.Device.Major.COMPUTER ||
+            major == BluetoothClass.Device.Major.AUDIO_VIDEO ||
+            major == BluetoothClass.Device.Major.UNCATEGORIZED ||
+            major == BluetoothClass.Device.Major.MISC
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun collectCandidateBluetoothDevices(context: Context, preferredHostName: String = ""): List<BluetoothDevice> {
+        val byAddr = LinkedHashMap<String, BluetoothDevice>()
+        getPairedBluetoothDevices(context).forEach { dev ->
+            val addr = runCatching { dev.address }.getOrNull().orEmpty()
+            if (addr.isNotBlank()) byAddr[addr] = dev
+        }
+        liveDiscoveredBtDevices.values.forEach { dev ->
+            val addr = runCatching { dev.address }.getOrNull().orEmpty()
+            if (addr.isNotBlank()) byAddr[addr] = dev
+        }
+        val cleanTarget = preferredHostName.trim().lowercase()
+        val targetTokens = cleanTarget.split(" ", "_", "-").filter { it.length >= 3 }
+        return byAddr.values
+            .filter { isLikelyPhoneOrAudioBtDevice(it) }
+            .sortedWith(
+                compareByDescending<BluetoothDevice> { dev ->
+                    val name = runCatching { dev.name }.getOrNull().orEmpty().trim().lowercase()
+                    when {
+                        cleanTarget.isNotBlank() && name == cleanTarget -> 100
+                        cleanTarget.isNotBlank() && (name.contains(cleanTarget) || cleanTarget.contains(name.takeIf { it.length >= 3 } ?: "___")) -> 85
+                        targetTokens.isNotEmpty() && targetTokens.any { tok -> name.contains(tok) } -> 70
+                        runCatching { dev.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false) -> 50
+                        name.isNotBlank() -> 30
+                        else -> 10
+                    }
+                }
+            )
+    }
+
     // =========================================================================
-    // GUEST MODE: DISCOVERY RADAR + JOIN OVER WI-FI/HOTSPOT/QR + JOIN OVER BLUETOOTH
+    // DISCOVERY RADAR + MULTI-TRANSPORT JOIN (WI-FI / HOTSPOT / QR / BLUETOOTH)
     // =========================================================================
 
+    @SuppressLint("MissingPermission")
     fun startDiscoveringParties(context: Context) {
         appContext = context.applicationContext
         discoveryJob?.cancel()
@@ -1220,6 +1366,59 @@ object HybridSyncMusicEngine {
 
         discoveryJob = engineScope.launch {
             val foundMap = LinkedHashMap<String, DiscoveredSyncParty>()
+
+            fun publishDiscoveredWithBluetooth() {
+                val merged = LinkedHashMap<String, DiscoveredSyncParty>()
+                synchronized(foundMap) {
+                    merged.putAll(foundMap)
+                }
+                if (WifiDirectTransferEngine.hasBluetoothPermissions(context) &&
+                    WifiDirectTransferEngine.isBluetoothRadioEnabled(context)
+                ) {
+                    val connectedAddrs = _connectedGuests.value.map { it.address }.toSet()
+                    collectCandidateBluetoothDevices(context).forEach { btDev ->
+                        val addr = runCatching { btDev.address }.getOrNull().orEmpty()
+                        val name = runCatching { btDev.name }.getOrNull().orEmpty().trim()
+                        if (addr.isNotBlank() && name.isNotBlank() && addr !in connectedAddrs) {
+                            val alreadyInLan = merged.values.any {
+                                it.hostName.equals(name, ignoreCase = true)
+                            }
+                            if (!alreadyInLan) {
+                                val key = "bt:$addr"
+                                merged[key] = DiscoveredSyncParty(
+                                    hostName = name,
+                                    hostIp = key,
+                                    ctrlPort = 0,
+                                    streamPort = 0,
+                                    roomCode = "BT",
+                                    currentTrackTitle = "Bluetooth Direct Sync",
+                                    connectedCount = _connectedGuests.value.size,
+                                    maxGuests = MAX_GUEST_DEVICES,
+                                    lastSeenMs = System.currentTimeMillis(),
+                                    bluetoothDevice = btDev,
+                                    transport = "Bluetooth"
+                                )
+                            }
+                        }
+                    }
+                }
+                _discoveredParties.value = merged.values.toList()
+            }
+
+            ensureBtDiscoveryReceiver(context)
+            publishDiscoveredWithBluetooth()
+
+            // When on Join screen (IDLE), also listen for Host Radar Invites over TCP (49324) & Bluetooth (BT_PARTY_UUID)
+            val guestInviteTcpJob = launch {
+                if (_role.value == SyncPartyRole.IDLE) {
+                    runGuestInviteTcpListener(context.applicationContext)
+                }
+            }
+            val guestInviteBtJob = launch {
+                if (_role.value == SyncPartyRole.IDLE) {
+                    runGuestInviteBluetoothListener(context.applicationContext)
+                }
+            }
 
             // 1. Listen to UDP Beacons in background
             val udpJob = launch {
@@ -1238,7 +1437,8 @@ object HybridSyncMusicEngine {
                         bind(InetSocketAddress(SYNC_BEACON_UDP_PORT))
                     }
                     val buf = ByteArray(1024)
-                    while (isActive && _role.value == SyncPartyRole.IDLE) {
+                    val myLocalIps = WifiDirectTransferEngine.getAllLocalLanIps(context).toSet() + setOf("127.0.0.1", "0.0.0.0")
+                    while (isActive && (_role.value == SyncPartyRole.IDLE || _role.value == SyncPartyRole.HOST)) {
                         val pkt = DatagramPacket(buf, buf.size)
                         try {
                             udpSocket.receive(pkt)
@@ -1246,25 +1446,28 @@ object HybridSyncMusicEngine {
                             val p = msg.split("|")
                             if (p.size >= 10 && p[0] == "HYBRID_PARTY_BEACON" && p[1] == APP_SIGNATURE) {
                                 val pktIp = pkt.address?.hostAddress.orEmpty()
-                                val resolvedHostIp = if (pktIp.isNotBlank() && pktIp != "127.0.0.1" && pktIp != "0.0.0.0") {
+                                val resolvedHostIp = if (pktIp.isNotBlank() && pktIp !in myLocalIps) {
                                     pktIp
                                 } else {
                                     p[4]
                                 }
-                                val party = DiscoveredSyncParty(
-                                    hostName = p[3],
-                                    hostIp = resolvedHostIp,
-                                    ctrlPort = p[5].toIntOrNull() ?: SYNC_CTRL_PORT,
-                                    streamPort = p[6].toIntOrNull() ?: SYNC_STREAM_PORT,
-                                    roomCode = p[2],
-                                    currentTrackTitle = p[7],
-                                    connectedCount = p[8].toIntOrNull() ?: 0,
-                                    maxGuests = p[9].toIntOrNull() ?: MAX_GUEST_DEVICES,
-                                    lastSeenMs = System.currentTimeMillis()
-                                )
-                                synchronized(foundMap) {
-                                    foundMap[party.hostIp] = party
-                                    _discoveredParties.value = foundMap.values.toList()
+                                if (resolvedHostIp.isNotBlank() && resolvedHostIp !in myLocalIps) {
+                                    val party = DiscoveredSyncParty(
+                                        hostName = p[3],
+                                        hostIp = resolvedHostIp,
+                                        ctrlPort = p[5].toIntOrNull() ?: SYNC_CTRL_PORT,
+                                        streamPort = p[6].toIntOrNull() ?: SYNC_STREAM_PORT,
+                                        roomCode = p[2],
+                                        currentTrackTitle = p[7],
+                                        connectedCount = p[8].toIntOrNull() ?: 0,
+                                        maxGuests = p[9].toIntOrNull() ?: MAX_GUEST_DEVICES,
+                                        lastSeenMs = System.currentTimeMillis(),
+                                        transport = "Wi-Fi / Hotspot"
+                                    )
+                                    synchronized(foundMap) {
+                                        foundMap[party.hostIp] = party
+                                    }
+                                    publishDiscoveredWithBluetooth()
                                 }
                             }
                         } catch (_: Exception) {
@@ -1277,42 +1480,46 @@ object HybridSyncMusicEngine {
                 }
             }
 
-            // 2. Continuous Active Fast Subnet TCP Probe on port 49321:
-            // Probes the exact Wi-Fi DHCP gateway (Hotspot host IP!) FIRST in < 50ms, then sweeps all active LAN /24 IPs,
-            // repeating every 2.2 seconds while the Join screen is open so a Host started at any time appears immediately!
-            while (isActive && _role.value == SyncPartyRole.IDLE) {
+            // 2. Continuous Active Fast Subnet TCP Probe + Live Bluetooth Radar Refresh
+            while (isActive && (_role.value == SyncPartyRole.IDLE || _role.value == SyncPartyRole.HOST)) {
                 _isScanningParties.value = true
+                ensureBtDiscoveryReceiver(context)
+                publishDiscoveredWithBluetooth()
+
                 val myIp = WifiDirectTransferEngine.getLocalWifiIpAddress(context)
-                val priorityIps = WifiDirectTransferEngine.getPriorityDiscoveryTargets(context, myIp)
+                if (myIp.isNotBlank() && myIp != "127.0.0.1") {
+                    val priorityIps = WifiDirectTransferEngine.getPriorityDiscoveryTargets(context, myIp)
+                    val probePort = if (_role.value == SyncPartyRole.HOST) SYNC_GUEST_INVITE_PORT else SYNC_CTRL_PORT
 
-                // Instant burst for top 8 gateway / hotspot host IPs
-                val topGateways = priorityIps.take(8)
-                coroutineScope {
-                    topGateways.map { targetIp ->
-                        async(Dispatchers.IO) {
-                            probeHostTcp(targetIp, SYNC_CTRL_PORT)
-                        }
-                    }.awaitAll().filterNotNull().forEach { party ->
-                        synchronized(foundMap) {
-                            foundMap[party.hostIp] = party
-                            _discoveredParties.value = foundMap.values.toList()
-                        }
-                    }
-                }
-
-                // Sweep remaining /24 subnet candidates in fast batches of 48 sockets
-                val batches = priorityIps.drop(8).chunked(48)
-                for (batch in batches) {
-                    if (!isActive || _role.value != SyncPartyRole.IDLE) break
+                    // Instant burst for top 8 gateway / hotspot host IPs
+                    val topGateways = priorityIps.take(8)
                     coroutineScope {
-                        batch.map { targetIp ->
+                        topGateways.map { targetIp ->
                             async(Dispatchers.IO) {
-                                probeHostTcp(targetIp, SYNC_CTRL_PORT)
+                                probeHostTcp(targetIp, probePort)
                             }
                         }.awaitAll().filterNotNull().forEach { party ->
                             synchronized(foundMap) {
                                 foundMap[party.hostIp] = party
-                                _discoveredParties.value = foundMap.values.toList()
+                            }
+                            publishDiscoveredWithBluetooth()
+                        }
+                    }
+
+                    // Sweep remaining /24 subnet candidates in fast batches of 48 sockets
+                    val batches = priorityIps.drop(8).chunked(48)
+                    for (batch in batches) {
+                        if (!isActive || (_role.value != SyncPartyRole.IDLE && _role.value != SyncPartyRole.HOST)) break
+                        coroutineScope {
+                            batch.map { targetIp ->
+                                async(Dispatchers.IO) {
+                                    probeHostTcp(targetIp, probePort)
+                                }
+                            }.awaitAll().filterNotNull().forEach { party ->
+                                synchronized(foundMap) {
+                                    foundMap[party.hostIp] = party
+                                }
+                                publishDiscoveredWithBluetooth()
                             }
                         }
                     }
@@ -1321,13 +1528,121 @@ object HybridSyncMusicEngine {
             }
             _isScanningParties.value = false
             udpJob.cancel()
+            guestInviteTcpJob.cancel()
+            guestInviteBtJob.cancel()
         }
     }
 
     fun stopDiscovery() {
         discoveryJob?.cancel()
         discoveryJob = null
+        runCatching { guestInviteTcpServer?.close() }
+        guestInviteTcpServer = null
+        runCatching { guestInviteBtServer?.close() }
+        guestInviteBtServer = null
+        stopBtDiscoveryScan()
         _isScanningParties.value = false
+    }
+
+    private suspend fun runGuestInviteTcpListener(context: Context) = withContext(Dispatchers.IO) {
+        try {
+            val server = ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(SYNC_GUEST_INVITE_PORT))
+            }
+            guestInviteTcpServer = server
+            while (isActive && _role.value == SyncPartyRole.IDLE && !server.isClosed) {
+                val sock = try {
+                    server.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                try {
+                    sock.soTimeout = 3000
+                    val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+                    val out = BufferedOutputStream(sock.getOutputStream())
+                    val line = reader.readLine().orEmpty()
+                    val parts = line.split("|")
+                    when (parts.firstOrNull()) {
+                        "PROBE" -> {
+                            val myName = getLocalBluetoothName(context).replace("|", "")
+                            val resp = "PROBE_OK|$APP_SIGNATURE|$myName|JOIN|$SYNC_STREAM_PORT|Ready to Join|0|$MAX_GUEST_DEVICES\n"
+                            out.write(resp.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                            runCatching { sock.close() }
+                        }
+                        "HOST_INVITE" -> {
+                            if (parts.getOrNull(1) == APP_SIGNATURE) {
+                                val hostName = parts.getOrNull(2).orEmpty().ifBlank { "Hybrid Host" }
+                                val hostIpFromWire = parts.getOrNull(3).orEmpty()
+                                val hostIp = sock.inetAddress?.hostAddress?.takeIf { it.isNotBlank() && it != "127.0.0.1" }
+                                    ?: hostIpFromWire
+                                val ctrlPort = parts.getOrNull(4)?.toIntOrNull() ?: SYNC_CTRL_PORT
+                                val streamPort = parts.getOrNull(5)?.toIntOrNull() ?: SYNC_STREAM_PORT
+                                out.write("INVITE_OK|$APP_SIGNATURE\n".toByteArray(Charsets.UTF_8))
+                                out.flush()
+                                runCatching { sock.close() }
+                                if (hostIp.isNotBlank()) {
+                                    joinPartyOverLan(context, hostIp, ctrlPort, streamPort, hostName)
+                                }
+                                break
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    runCatching { sock.close() }
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            runCatching { guestInviteTcpServer?.close() }
+            guestInviteTcpServer = null
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun runGuestInviteBluetoothListener(context: Context) = withContext(Dispatchers.IO) {
+        if (!WifiDirectTransferEngine.hasBluetoothPermissions(context) ||
+            !WifiDirectTransferEngine.isBluetoothRadioEnabled(context)
+        ) return@withContext
+        try {
+            val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            val adapter = bm?.adapter ?: return@withContext
+            val server = adapter.listenUsingInsecureRfcommWithServiceRecord(BT_SERVICE_NAME, BT_PARTY_UUID)
+            guestInviteBtServer = server
+            while (isActive && _role.value == SyncPartyRole.IDLE) {
+                val btSocket = try {
+                    server.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                val dataIn = DataInputStream(BufferedInputStream(btSocket.inputStream))
+                val dataOut = DataOutputStream(BufferedOutputStream(btSocket.outputStream))
+                val frameType = runCatching { dataIn.readByte().toInt() }.getOrDefault(-1)
+                if (frameType == 1) {
+                    val line = runCatching { dataIn.readUTF() }.getOrDefault("")
+                    val parts = line.split("|")
+                    if (parts.firstOrNull() == "HOST_INVITE" && parts.getOrNull(1) == APP_SIGNATURE) {
+                        val hostName = parts.getOrNull(2).orEmpty().ifBlank {
+                            runCatching { btSocket.remoteDevice?.name }.getOrNull().orEmpty().ifBlank { "Bluetooth Host" }
+                        }
+                        val room = parts.getOrNull(3).orEmpty().ifBlank { "BT" }
+                        dataOut.writeByte(1)
+                        dataOut.writeUTF("GUEST_READY|$APP_SIGNATURE|${getLocalBluetoothName(context).replace("|", "")}")
+                        dataOut.flush()
+                        runCatching { server.close() }
+                        guestInviteBtServer = null
+                        attachConnectedBluetoothGuestSession(context, btSocket, dataIn, dataOut, hostName, room)
+                        break
+                    }
+                }
+                runCatching { btSocket.close() }
+            }
+        } catch (_: Exception) {
+        } finally {
+            runCatching { guestInviteBtServer?.close() }
+            guestInviteBtServer = null
+        }
     }
 
     private fun probeHostTcp(ip: String, port: Int): DiscoveredSyncParty? {
@@ -1336,6 +1651,282 @@ object HybridSyncMusicEngine {
             sock = Socket()
             sock.connect(InetSocketAddress(ip, port), 220)
             sock.soTimeout = 350
+            val out = sock.getOutputStream()
+            out.write("PROBE|$APP_SIGNATURE\n".toByteArray(Charsets.UTF_8))
+            out.flush()
+            val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+            val resp = reader.readLine() ?: return null
+            val p = resp.split("|")
+            if (p.size >= 8 && p[0] == "PROBE_OK" && p[1] == APP_SIGNATURE) {
+                DiscoveredSyncParty(
+                    hostName = p[2],
+                    hostIp = ip,
+                    ctrlPort = port,
+                    streamPort = p[4].toIntOrNull() ?: SYNC_STREAM_PORT,
+                    roomCode = p[3],
+                    currentTrackTitle = p[5],
+                    connectedCount = p[6].toIntOrNull() ?: 0,
+                    maxGuests = p[7].toIntOrNull() ?: MAX_GUEST_DEVICES,
+                    transport = "Wi-Fi / Hotspot"
+                )
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { sock?.close() }
+        }
+    }
+
+    /**
+     * Bi-Directional 1-Tap Radar Connect:
+     * - When called on Guest/Joiner (IDLE): connects to the tapped Host via Wi-Fi/Hotspot TCP or Bluetooth RFCOMM.
+     * - When called on Host (HOST): invites/connects the tapped Guest phone into this Host's party via TCP or Bluetooth RFCOMM!
+     */
+    @SuppressLint("MissingPermission")
+    fun connectFromRadarSmart(context: Context, party: DiscoveredSyncParty) {
+        appContext = context.applicationContext
+        if (_role.value == SyncPartyRole.HOST) {
+            // Host tapped a discovered phone on the Host's bottom radar!
+            engineScope.launch {
+                val btDev = party.bluetoothDevice
+                if (btDev != null) {
+                    _statusMessage.value = "Connecting to ${party.hostName} over Bluetooth..."
+                    stopBtDiscoveryScan(context)
+                    var btSocket: BluetoothSocket? = null
+                    try {
+                        btSocket = btDev.createInsecureRfcommSocketToServiceRecord(BT_PARTY_UUID)
+                        btSocket.connect()
+                        val dataIn = DataInputStream(BufferedInputStream(btSocket.inputStream))
+                        val dataOut = DataOutputStream(BufferedOutputStream(btSocket.outputStream))
+                        fun sendBtText(line: String) {
+                            dataOut.writeByte(1)
+                            dataOut.writeUTF(line)
+                            dataOut.flush()
+                        }
+                        sendBtText("HOST_INVITE|$APP_SIGNATURE|${getLocalBluetoothName(context).replace("|", "")}|${_roomCode.value}")
+                        val ft = dataIn.readByte().toInt()
+                        val reply = if (ft == 1) dataIn.readUTF() else ""
+                        val rp = reply.split("|")
+                        if (rp.firstOrNull() == "GUEST_READY" && rp.getOrNull(1) == APP_SIGNATURE) {
+                            val guestName = rp.getOrNull(2)?.ifBlank { party.hostName } ?: party.hostName
+                            val guestAddr = runCatching { btDev.address }.getOrNull() ?: "BT"
+                            val guestId = "bt_${guestAddr}_${System.currentTimeMillis() % 10000}"
+                            val guestModel = SyncGuestDevice(
+                                id = guestId,
+                                deviceName = guestName,
+                                address = guestAddr,
+                                transport = "Bluetooth",
+                                pingMs = 26L
+                            )
+                            val session = HostClientSession(
+                                guest = guestModel,
+                                writer = { line -> sendBtText(line) },
+                                btOutput = dataOut,
+                                closeAction = { runCatching { btSocket.close() } }
+                            )
+                            activeHostClients.add(session)
+                            refreshConnectedGuestsFlow()
+                            hostCurrentTrack?.let { current ->
+                                relayAudioTrackToSingleBtClient(session, current, hostCurrentToken)
+                                buildSyncLine()?.let { line ->
+                                    synchronized(session.writeLock) {
+                                        sendBtText(line)
+                                    }
+                                }
+                            }
+                            while (isActive && _role.value == SyncPartyRole.HOST && btSocket.isConnected) {
+                                val type = dataIn.readByte().toInt()
+                                if (type == 1) {
+                                    val line = dataIn.readUTF()
+                                    when {
+                                        line.startsWith("PING|") -> {
+                                            val ts = line.substringAfter("PING|", "0")
+                                            synchronized(session.writeLock) {
+                                                sendBtText("PONG|$ts|${System.currentTimeMillis()}")
+                                            }
+                                        }
+                                        line == "SYNC_REQ" -> {
+                                            buildSyncLine(forceHardSync = true)?.let { syncLine ->
+                                                synchronized(session.writeLock) {
+                                                    sendBtText(syncLine)
+                                                }
+                                            }
+                                        }
+                                        line.startsWith("REACT|") -> {
+                                            val reactParts = line.split("|")
+                                            val sender = reactParts.getOrNull(1)?.ifBlank { session.guest.deviceName } ?: session.guest.deviceName
+                                            val emoji = reactParts.getOrNull(2).orEmpty()
+                                            if (emoji.isNotBlank()) {
+                                                emitReactionLocally(sender, emoji)
+                                                broadcastRawLineToAllGuests("REACT|$sender|$emoji", excludeSession = session)
+                                            }
+                                        }
+                                        line == "BYE" -> break
+                                    }
+                                }
+                            }
+                            removeHostClient(session)
+                        } else {
+                            runCatching { btSocket.close() }
+                        }
+                    } catch (_: Exception) {
+                        runCatching { btSocket?.close() }
+                    }
+                } else if (!party.hostIp.startsWith("bt:")) {
+                    _statusMessage.value = "Inviting ${party.hostName} (${party.hostIp})..."
+                    try {
+                        Socket().use { sock ->
+                            sock.connect(InetSocketAddress(party.hostIp, SYNC_GUEST_INVITE_PORT), 1500)
+                            sock.soTimeout = 1500
+                            val out = sock.getOutputStream()
+                            val myIp = WifiDirectTransferEngine.getLocalWifiIpAddress(context).ifBlank { _hostIpAddress.value }
+                            val cmd = "HOST_INVITE|$APP_SIGNATURE|${getLocalBluetoothName(context).replace("|", "")}|$myIp|$SYNC_CTRL_PORT|$SYNC_STREAM_PORT|${_roomCode.value}\n"
+                            out.write(cmd.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            return
+        }
+
+        // Guest/Joiner tapped a discovered Host on the bottom radar!
+        val btDev = party.bluetoothDevice
+        if (btDev != null) {
+            joinPartyOverBluetooth(context, btDev)
+        } else {
+            joinPartyFromQrSmart(
+                context = context,
+                parsed = ParsedSyncQrPayload(
+                    hostIp = party.hostIp,
+                    ctrlPort = party.ctrlPort.takeIf { it > 0 } ?: SYNC_CTRL_PORT,
+                    streamPort = party.streamPort.takeIf { it > 0 } ?: SYNC_STREAM_PORT,
+                    roomCode = party.roomCode,
+                    hostName = party.hostName
+                )
+            )
+        }
+    }
+
+    /**
+     * Multi-Transport Smart QR & Radar Join:
+     * 1. Probes all candidate Wi-Fi / Hotspot / Wi-Fi Direct TCP IPs in parallel (1.25s timeout).
+     * 2. If TCP connects, runs high-speed LAN/Hotspot sync immediately.
+     * 3. If no Wi-Fi/Hotspot link exists between the phones (e.g. only Bluetooth is ON, or QR had fallback IP 192.168.43.1),
+     *    automatically connects over Bluetooth RFCOMM (`BT_PARTY_UUID`) by matching the Host's Bluetooth name or scanning nearby Bluetooth phones!
+     */
+    @SuppressLint("MissingPermission")
+    fun joinPartyFromQrSmart(
+        context: Context,
+        parsed: ParsedSyncQrPayload
+    ) {
+        stopParty()
+        appContext = context.applicationContext
+        _role.value = SyncPartyRole.GUEST
+        _guestTransportMode.value = "Auto Sync"
+        _guestConnectedHostName.value = parsed.hostName
+        _guestSpeakerChannel.value = SyncSpeakerChannel.STEREO
+        _isReconnecting.value = false
+        synchronized(rttSamples) { rttSamples.clear() }
+        synchronized(clockOffsetSamples) { clockOffsetSamples.clear() }
+        calibratedClockOffsetMs = 0L
+        hasClockCalibration = false
+        _statusMessage.value = "Connecting to ${parsed.hostName}..."
+
+        guestSessionJob = engineScope.launch {
+            // STEP 1: Fast Parallel Multi-IP TCP Probe (Wi-Fi / Hotspot / P2P Gateway)
+            val myIp = WifiDirectTransferEngine.getLocalWifiIpAddress(context)
+            val myIps = WifiDirectTransferEngine.getAllLocalLanIps(context).toSet() + setOf("127.0.0.1", "0.0.0.0")
+            val candidateTcpIps = LinkedHashSet<String>()
+            if (parsed.hostIp.count { it == '.' } == 3 && parsed.hostIp !in myIps) {
+                candidateTcpIps.add(parsed.hostIp)
+            }
+            _discoveredParties.value.forEach { d ->
+                if (!d.hostIp.startsWith("bt:") && d.hostIp.count { it == '.' } == 3 && d.hostIp !in myIps) {
+                    candidateTcpIps.add(d.hostIp)
+                }
+            }
+            if (myIp.isNotBlank()) {
+                WifiDirectTransferEngine.getPriorityDiscoveryTargets(context, myIp).take(6).forEach { gw ->
+                    if (gw !in myIps) candidateTcpIps.add(gw)
+                }
+            }
+            listOf("192.168.43.1", "192.168.49.1", "192.168.137.1").forEach { std ->
+                if (std !in myIps) candidateTcpIps.add(std)
+            }
+
+            var reachableTcpIp: String? = null
+            if (myIp.isNotBlank() || parsed.hostIp != "192.168.43.1") {
+                val matchedParty = coroutineScope {
+                    candidateTcpIps.take(10).map { ip ->
+                        async(Dispatchers.IO) {
+                            probeHostTcpFast(ip, parsed.ctrlPort, timeoutMs = 1100)
+                        }
+                    }.awaitAll().filterNotNull().firstOrNull()
+                }
+                if (matchedParty != null) {
+                    reachableTcpIp = matchedParty.hostIp
+                }
+            }
+
+            if (reachableTcpIp != null) {
+                _guestTransportMode.value = "Hotspot / Wi-Fi"
+                runLanGuestLoop(
+                    hostIp = reachableTcpIp,
+                    ctrlPort = parsed.ctrlPort,
+                    streamPort = parsed.streamPort,
+                    expectedHostName = parsed.hostName
+                )
+                return@launch
+            }
+
+            // STEP 2: Automatic Seamless Bluetooth RFCOMM Connection (Works with ZERO Wi-Fi / ZERO Hotspot!)
+            if (WifiDirectTransferEngine.hasBluetoothPermissions(context) &&
+                WifiDirectTransferEngine.isBluetoothRadioEnabled(context)
+            ) {
+                _guestTransportMode.value = "Bluetooth"
+                _statusMessage.value = "Connecting to ${parsed.hostName} via Bluetooth..."
+                val connectedBt = tryConnectHostOverBluetoothSmart(context, parsed.hostName)
+                if (connectedBt) {
+                    return@launch
+                }
+            }
+
+            // STEP 3: Final direct TCP attempt on parsed.hostIp (2.2s timeout) if Bluetooth didn't connect
+            var finalTcpReached = false
+            if (probeHostTcpFast(parsed.hostIp, parsed.ctrlPort, timeoutMs = 1800) != null) {
+                finalTcpReached = true
+                _guestTransportMode.value = "Hotspot / Wi-Fi"
+                runLanGuestLoop(
+                    hostIp = parsed.hostIp,
+                    ctrlPort = parsed.ctrlPort,
+                    streamPort = parsed.streamPort,
+                    expectedHostName = parsed.hostName
+                )
+            }
+
+            if (!finalTcpReached && _role.value == SyncPartyRole.GUEST) {
+                val btHint = if (!WifiDirectTransferEngine.isBluetoothRadioEnabled(context)) {
+                    "Turn ON Bluetooth or Hotspot on both phones and scan again."
+                } else {
+                    "Turn ON Hotspot/Wi-Fi or pair Bluetooth with ${parsed.hostName} and scan again."
+                }
+                _statusMessage.value = btHint
+                _role.value = SyncPartyRole.IDLE
+                guestListener?.onDisconnectedFromHost(btHint)
+            }
+        }
+    }
+
+    private fun probeHostTcpFast(ip: String, port: Int, timeoutMs: Int = 1100): DiscoveredSyncParty? {
+        var sock: Socket? = null
+        return try {
+            sock = Socket()
+            sock.connect(InetSocketAddress(ip, port), timeoutMs)
+            sock.soTimeout = timeoutMs
             val out = sock.getOutputStream()
             out.write("PROBE|$APP_SIGNATURE\n".toByteArray(Charsets.UTF_8))
             out.flush()
@@ -1363,105 +1954,143 @@ object HybridSyncMusicEngine {
         }
     }
 
-    fun joinPartyOverLan(
+    @SuppressLint("MissingPermission")
+    private suspend fun tryConnectHostOverBluetoothSmart(
         context: Context,
-        hostIp: String,
-        ctrlPort: Int = SYNC_CTRL_PORT,
-        streamPort: Int = SYNC_STREAM_PORT,
-        expectedHostName: String = "Hybrid Host"
+        preferredHostName: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val triedAddresses = HashSet<String>()
+
+        suspend fun trySingleBtDevice(device: BluetoothDevice): Boolean {
+            val addr = runCatching { device.address }.getOrNull().orEmpty()
+            if (addr.isBlank() || !triedAddresses.add(addr)) return false
+            val devName = runCatching { device.name }.getOrNull().orEmpty().ifBlank { preferredHostName }
+            stopBtDiscoveryScan(context)
+            var btSocket: BluetoothSocket? = null
+            return try {
+                btSocket = device.createInsecureRfcommSocketToServiceRecord(BT_PARTY_UUID)
+                btSocket.connect()
+                val dataIn = DataInputStream(BufferedInputStream(btSocket.inputStream))
+                val dataOut = DataOutputStream(BufferedOutputStream(btSocket.outputStream))
+                dataOut.writeByte(1)
+                dataOut.writeUTF("HELLO|$APP_SIGNATURE|${getLocalBluetoothName(context).replace("|", "")}")
+                dataOut.flush()
+                val type0 = dataIn.readByte().toInt()
+                if (type0 != 1) throw IllegalStateException("Unexpected BT frame")
+                val welcome = dataIn.readUTF()
+                val wp = welcome.split("|")
+                if (wp.firstOrNull() != "WELCOME" || wp.getOrNull(1) != APP_SIGNATURE) {
+                    throw IllegalStateException("Not a Hybrid Host")
+                }
+                val realHostName = wp.getOrNull(2)?.ifBlank { devName } ?: devName
+                val room = wp.getOrNull(4).orEmpty().ifBlank { "BT" }
+                runConnectedBluetoothGuestLoop(context, btSocket, dataIn, dataOut, realHostName, room)
+                true
+            } catch (_: Exception) {
+                runCatching { btSocket?.close() }
+                false
+            }
+        }
+
+        // 1. First try all bonded + already-discovered Bluetooth candidates sorted by name similarity
+        val initialCandidates = collectCandidateBluetoothDevices(context, preferredHostName)
+        for (candidate in initialCandidates) {
+            if (!isActive || _role.value != SyncPartyRole.GUEST) return@withContext false
+            if (trySingleBtDevice(candidate)) return@withContext true
+        }
+
+        // 2. If not yet found, run a fast 4.5-second live Bluetooth discovery scan and try newly discovered phones
+        ensureBtDiscoveryReceiver(context)
+        val deadline = System.currentTimeMillis() + 4500L
+        while (isActive && _role.value == SyncPartyRole.GUEST && System.currentTimeMillis() < deadline) {
+            delay(450L)
+            val freshCandidates = collectCandidateBluetoothDevices(context, preferredHostName)
+                .filter { (runCatching { it.address }.getOrNull().orEmpty()) !in triedAddresses }
+            for (candidate in freshCandidates) {
+                if (trySingleBtDevice(candidate)) return@withContext true
+            }
+        }
+        false
+    }
+
+    private fun attachConnectedBluetoothGuestSession(
+        context: Context,
+        btSocket: BluetoothSocket,
+        dataIn: DataInputStream,
+        dataOut: DataOutputStream,
+        hostName: String,
+        roomCode: String
     ) {
-        stopParty()
+        stopDiscovery()
         appContext = context.applicationContext
         _role.value = SyncPartyRole.GUEST
-        _guestTransportMode.value = "Hotspot / Wi-Fi"
-        _guestConnectedHostName.value = expectedHostName
+        _guestTransportMode.value = "Bluetooth"
+        _guestConnectedHostName.value = hostName
+        _roomCode.value = roomCode
         _guestSpeakerChannel.value = SyncSpeakerChannel.STEREO
         _isReconnecting.value = false
         synchronized(rttSamples) { rttSamples.clear() }
         synchronized(clockOffsetSamples) { clockOffsetSamples.clear() }
         calibratedClockOffsetMs = 0L
         hasClockCalibration = false
-        _statusMessage.value = "Connecting to $expectedHostName ($hostIp)..."
-
+        guestSessionJob?.cancel()
         guestSessionJob = engineScope.launch {
-            var hasEverConnected = false
-            var reconnectAttempt = 0
-            val backoffDelaysMs = longArrayOf(1200L, 2400L, 3800L, 5000L)
+            runConnectedBluetoothGuestLoop(context, btSocket, dataIn, dataOut, hostName, roomCode)
+        }
+    }
 
+    private suspend fun runConnectedBluetoothGuestLoop(
+        context: Context,
+        btSocket: BluetoothSocket,
+        dataIn: DataInputStream,
+        dataOut: DataOutputStream,
+        realHostName: String,
+        roomCode: String
+    ) = coroutineScope {
+        guestBtSocket = btSocket
+        val btCachedTracks = HashMap<String, String>()
+        val writeLock = Any()
+
+        fun sendBtText(line: String) {
+            synchronized(writeLock) {
+                dataOut.writeByte(1)
+                dataOut.writeUTF(line)
+                dataOut.flush()
+            }
+        }
+
+        activeGuestLineSender = { line -> sendBtText(line) }
+        _guestTransportMode.value = "Bluetooth"
+        _guestConnectedHostName.value = realHostName
+        if (roomCode.isNotBlank()) _roomCode.value = roomCode
+        _statusMessage.value = "Successfully Connected • Bluetooth Synced with $realHostName!"
+
+        val btPingJob = launch {
             while (isActive && _role.value == SyncPartyRole.GUEST) {
-                var socket: Socket? = null
-                var kickedOrRejected = false
-                try {
-                    socket = Socket()
-                    socket.tcpNoDelay = true
-                    socket.connect(InetSocketAddress(hostIp, ctrlPort), 5000)
-                    guestTcpSocket = socket
+                delay(3000L)
+                runCatching { sendBtText("PING|${System.currentTimeMillis()}") }
+            }
+        }
 
-                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-                    val out = BufferedOutputStream(socket.getOutputStream())
-                    val writeLock = Any()
-
-                    fun sendLine(msg: String) {
-                        synchronized(writeLock) {
-                            out.write((msg + "\n").toByteArray(Charsets.UTF_8))
-                            out.flush()
-                        }
-                    }
-
-                    activeGuestLineSender = { line -> sendLine(line) }
-                    sendLine("HELLO|$APP_SIGNATURE|${getLocalDeviceName().replace("|", "")}")
-                    val welcome = reader.readLine() ?: throw IllegalStateException("Host did not respond")
-                    val wp = welcome.split("|")
-                    if (wp.firstOrNull() == "REJECT") {
-                        kickedOrRejected = true
-                        throw IllegalStateException(wp.getOrNull(1) ?: "Rejected by Host")
-                    }
-                    if (wp.firstOrNull() != "WELCOME" || wp.getOrNull(1) != APP_SIGNATURE) {
-                        kickedOrRejected = true
-                        throw IllegalStateException("Not a Hybrid Player Host")
-                    }
-
-                    hasEverConnected = true
-                    reconnectAttempt = 0
-                    _isReconnecting.value = false
-                    val realHostName = wp.getOrNull(2)?.ifBlank { expectedHostName } ?: expectedHostName
-                    val resolvedStreamPort = wp.getOrNull(3)?.toIntOrNull() ?: streamPort
-                    val room = wp.getOrNull(4).orEmpty()
-                    _guestConnectedHostName.value = realHostName
-                    _roomCode.value = room
-                    _hostIpAddress.value = hostIp
-                    _statusMessage.value = "Synced with $realHostName • Ready for Live Audio!"
-
-                    // Fast initial 3-burst NTP calibration + steady 2.2s RTT ping loop
-                    val pingJob = launch {
-                        repeat(3) {
-                            if (!isActive || _role.value != SyncPartyRole.GUEST) return@launch
-                            runCatching { sendLine("PING|${System.currentTimeMillis()}") }
-                            delay(280L)
-                        }
-                        while (isActive && _role.value == SyncPartyRole.GUEST) {
-                            delay(2200L)
-                            runCatching { sendLine("PING|${System.currentTimeMillis()}") }
-                        }
-                    }
-
-                    while (isActive && _role.value == SyncPartyRole.GUEST && !socket.isClosed) {
-                        val line = reader.readLine() ?: break
+        try {
+            while (isActive && _role.value == SyncPartyRole.GUEST && btSocket.isConnected) {
+                val frameType = dataIn.readByte().toInt()
+                when (frameType) {
+                    1 -> {
+                        val line = dataIn.readUTF()
                         when {
                             line.startsWith("PONG|") -> {
                                 val parts = line.split("|")
                                 val sentAt = parts.getOrNull(1)?.toLongOrNull() ?: continue
                                 val hostTs = parts.getOrNull(2)?.toLongOrNull()
-                                val now = System.currentTimeMillis()
-                                recordGuestClockSample(sentAt, hostTs, now)
-                                runCatching { sendLine("RTT|${_guestRttMs.value}") }
+                                recordGuestClockSample(sentAt, hostTs, System.currentTimeMillis())
                             }
                             line.startsWith("SYNC|") -> {
                                 val state = parseSyncLine(line, streamUrl = { token ->
-                                    "http://$hostIp:$resolvedStreamPort/track/$token"
+                                    btCachedTracks[token].orEmpty()
                                 })
-                                if (state != null) {
-                                    _statusMessage.value = "Live Synced • ${state.title}"
+                                if (state != null && state.streamUrlOrLocalPath.isNotBlank()) {
+                                    _statusMessage.value = "Bluetooth Sync • ${state.title}"
                                     guestListener?.onRemoteSyncState(state)
                                 }
                             }
@@ -1469,7 +2098,6 @@ object HybridSyncMusicEngine {
                                 val ch = SyncSpeakerChannel.fromWireName(line.substringAfter("CHANNEL|", "STEREO"))
                                 _guestSpeakerChannel.value = ch
                                 guestListener?.onSpeakerChannelChanged(ch)
-                                _statusMessage.value = "Speaker Role set to ${ch.displayLabel}"
                             }
                             line.startsWith("REACT|") -> {
                                 val rp = line.split("|")
@@ -1478,53 +2106,214 @@ object HybridSyncMusicEngine {
                                 if (emoji.isNotBlank()) emitReactionLocally(sender, emoji)
                             }
                             line.startsWith("KICK|") -> {
-                                kickedOrRejected = true
-                                val reason = line.substringAfter("KICK|", "Disconnected by Host")
+                                val reason = line.substringAfter("KICK|", "Removed by Host")
                                 _statusMessage.value = reason
                                 guestListener?.onDisconnectedFromHost(reason)
                                 break
                             }
                         }
                     }
-                    pingJob.cancel()
-                } catch (e: Exception) {
-                    if (kickedOrRejected || !hasEverConnected || reconnectAttempt >= backoffDelaysMs.size) {
-                        if (_role.value == SyncPartyRole.GUEST) {
-                            val reason = e.message ?: "Connection lost"
-                            _isReconnecting.value = false
-                            _statusMessage.value = "Could not connect: $reason"
-                            _role.value = SyncPartyRole.IDLE
-                            guestListener?.onDisconnectedFromHost(reason)
+                    2 -> {
+                        val token = dataIn.readUTF()
+                        val ext = dataIn.readUTF().ifBlank { "mp3" }
+                        val fileSize = dataIn.readLong()
+                        _statusMessage.value = "Buffering Bluetooth Audio..."
+                        val cacheFile = File(context.cacheDir, "hybrid_bt_sync_$token.$ext")
+                        FileOutputStream(cacheFile).use { fos ->
+                            val buf = ByteArray(16384)
+                            var remaining = fileSize
+                            while (remaining > 0L) {
+                                val read = dataIn.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                                if (read == -1) break
+                                fos.write(buf, 0, read)
+                                remaining -= read
+                            }
                         }
-                        break
+                        btCachedTracks[token] = cacheFile.absolutePath
                     }
-                } finally {
-                    activeGuestLineSender = null
-                    runCatching { socket?.close() }
-                }
-
-                if (kickedOrRejected || _role.value != SyncPartyRole.GUEST || !hasEverConnected) {
-                    break
-                }
-                if (reconnectAttempt < backoffDelaysMs.size) {
-                    _isReconnecting.value = true
-                    updateGuestSyncQuality(abs(_guestEstimatedDriftMs.value), _guestRttMs.value, true)
-                    val waitMs = backoffDelaysMs[reconnectAttempt]
-                    reconnectAttempt++
-                    _statusMessage.value = "Reconnecting to ${_guestConnectedHostName.value} ($reconnectAttempt/${backoffDelaysMs.size})..."
-                    delay(waitMs)
-                } else {
-                    _isReconnecting.value = false
-                    _statusMessage.value = "Connection lost with ${_guestConnectedHostName.value}"
-                    _role.value = SyncPartyRole.IDLE
-                    guestListener?.onDisconnectedFromHost("Connection lost")
-                    break
                 }
             }
-            _isReconnecting.value = false
+        } catch (e: Exception) {
+            if (_role.value == SyncPartyRole.GUEST) {
+                val reason = e.message ?: "Bluetooth link closed"
+                _statusMessage.value = "Bluetooth Sync ended: $reason"
+                _role.value = SyncPartyRole.IDLE
+                guestListener?.onDisconnectedFromHost(reason)
+            }
+        } finally {
+            btPingJob.cancel()
+            activeGuestLineSender = null
+            runCatching { btSocket.close() }
             if (_role.value == SyncPartyRole.GUEST) {
                 _role.value = SyncPartyRole.IDLE
             }
+        }
+    }
+
+    fun joinPartyOverLan(
+        context: Context,
+        hostIp: String,
+        ctrlPort: Int = SYNC_CTRL_PORT,
+        streamPort: Int = SYNC_STREAM_PORT,
+        expectedHostName: String = "Hybrid Host"
+    ) {
+        joinPartyFromQrSmart(
+            context = context,
+            parsed = ParsedSyncQrPayload(
+                hostIp = hostIp,
+                ctrlPort = ctrlPort,
+                streamPort = streamPort,
+                roomCode = "",
+                hostName = expectedHostName
+            )
+        )
+    }
+
+    private suspend fun runLanGuestLoop(
+        hostIp: String,
+        ctrlPort: Int,
+        streamPort: Int,
+        expectedHostName: String
+    ) = coroutineScope {
+        var hasEverConnected = false
+        var reconnectAttempt = 0
+        val backoffDelaysMs = longArrayOf(1200L, 2400L, 3800L, 5000L)
+
+        while (isActive && _role.value == SyncPartyRole.GUEST) {
+            var socket: Socket? = null
+            var kickedOrRejected = false
+            try {
+                socket = Socket()
+                socket.tcpNoDelay = true
+                socket.connect(InetSocketAddress(hostIp, ctrlPort), 3500)
+                guestTcpSocket = socket
+
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                val out = BufferedOutputStream(socket.getOutputStream())
+                val writeLock = Any()
+
+                fun sendLine(msg: String) {
+                    synchronized(writeLock) {
+                        out.write((msg + "\n").toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                }
+
+                activeGuestLineSender = { line -> sendLine(line) }
+                sendLine("HELLO|$APP_SIGNATURE|${getLocalBluetoothName().replace("|", "")}")
+                val welcome = reader.readLine() ?: throw IllegalStateException("Host did not respond")
+                val wp = welcome.split("|")
+                if (wp.firstOrNull() == "REJECT") {
+                    kickedOrRejected = true
+                    throw IllegalStateException(wp.getOrNull(1) ?: "Rejected by Host")
+                }
+                if (wp.firstOrNull() != "WELCOME" || wp.getOrNull(1) != APP_SIGNATURE) {
+                    kickedOrRejected = true
+                    throw IllegalStateException("Not a Hybrid Player Host")
+                }
+
+                hasEverConnected = true
+                reconnectAttempt = 0
+                _isReconnecting.value = false
+                val realHostName = wp.getOrNull(2)?.ifBlank { expectedHostName } ?: expectedHostName
+                val resolvedStreamPort = wp.getOrNull(3)?.toIntOrNull() ?: streamPort
+                val room = wp.getOrNull(4).orEmpty()
+                _guestConnectedHostName.value = realHostName
+                _roomCode.value = room
+                _hostIpAddress.value = hostIp
+                _statusMessage.value = "Successfully Connected • Synced with $realHostName!"
+
+                val pingJob = launch {
+                    repeat(3) {
+                        if (!isActive || _role.value != SyncPartyRole.GUEST) return@launch
+                        runCatching { sendLine("PING|${System.currentTimeMillis()}") }
+                        delay(280L)
+                    }
+                    while (isActive && _role.value == SyncPartyRole.GUEST) {
+                        delay(2200L)
+                        runCatching { sendLine("PING|${System.currentTimeMillis()}") }
+                    }
+                }
+
+                while (isActive && _role.value == SyncPartyRole.GUEST && !socket.isClosed) {
+                    val line = reader.readLine() ?: break
+                    when {
+                        line.startsWith("PONG|") -> {
+                            val parts = line.split("|")
+                            val sentAt = parts.getOrNull(1)?.toLongOrNull() ?: continue
+                            val hostTs = parts.getOrNull(2)?.toLongOrNull()
+                            val now = System.currentTimeMillis()
+                            recordGuestClockSample(sentAt, hostTs, now)
+                            runCatching { sendLine("RTT|${_guestRttMs.value}") }
+                        }
+                        line.startsWith("SYNC|") -> {
+                            val state = parseSyncLine(line, streamUrl = { token ->
+                                "http://$hostIp:$resolvedStreamPort/track/$token"
+                            })
+                            if (state != null) {
+                                _statusMessage.value = "Live Synced • ${state.title}"
+                                guestListener?.onRemoteSyncState(state)
+                            }
+                        }
+                        line.startsWith("CHANNEL|") -> {
+                            val ch = SyncSpeakerChannel.fromWireName(line.substringAfter("CHANNEL|", "STEREO"))
+                            _guestSpeakerChannel.value = ch
+                            guestListener?.onSpeakerChannelChanged(ch)
+                            _statusMessage.value = "Speaker Role set to ${ch.displayLabel}"
+                        }
+                        line.startsWith("REACT|") -> {
+                            val rp = line.split("|")
+                            val sender = rp.getOrNull(1).orEmpty()
+                            val emoji = rp.getOrNull(2).orEmpty()
+                            if (emoji.isNotBlank()) emitReactionLocally(sender, emoji)
+                        }
+                        line.startsWith("KICK|") -> {
+                            kickedOrRejected = true
+                            val reason = line.substringAfter("KICK|", "Disconnected by Host")
+                            _statusMessage.value = reason
+                            guestListener?.onDisconnectedFromHost(reason)
+                            break
+                        }
+                    }
+                }
+                pingJob.cancel()
+            } catch (e: Exception) {
+                if (kickedOrRejected || !hasEverConnected || reconnectAttempt >= backoffDelaysMs.size) {
+                    if (_role.value == SyncPartyRole.GUEST) {
+                        val reason = e.message ?: "Connection lost"
+                        _isReconnecting.value = false
+                        _statusMessage.value = "Could not connect: $reason"
+                        _role.value = SyncPartyRole.IDLE
+                        guestListener?.onDisconnectedFromHost(reason)
+                    }
+                    break
+                }
+            } finally {
+                activeGuestLineSender = null
+                runCatching { socket?.close() }
+            }
+
+            if (kickedOrRejected || _role.value != SyncPartyRole.GUEST || !hasEverConnected) {
+                break
+            }
+            if (reconnectAttempt < backoffDelaysMs.size) {
+                _isReconnecting.value = true
+                updateGuestSyncQuality(abs(_guestEstimatedDriftMs.value), _guestRttMs.value, true)
+                val waitMs = backoffDelaysMs[reconnectAttempt]
+                reconnectAttempt++
+                _statusMessage.value = "Reconnecting to ${_guestConnectedHostName.value} ($reconnectAttempt/${backoffDelaysMs.size})..."
+                delay(waitMs)
+            } else {
+                _isReconnecting.value = false
+                _statusMessage.value = "Connection lost with ${_guestConnectedHostName.value}"
+                _role.value = SyncPartyRole.IDLE
+                guestListener?.onDisconnectedFromHost("Connection lost")
+                break
+            }
+        }
+        _isReconnecting.value = false
+        if (_role.value == SyncPartyRole.GUEST) {
+            _role.value = SyncPartyRole.IDLE
         }
     }
 
@@ -1545,124 +2334,11 @@ object HybridSyncMusicEngine {
         _statusMessage.value = "Connecting over Bluetooth to $deviceName..."
 
         guestSessionJob = engineScope.launch {
-            var btSocket: BluetoothSocket? = null
-            val btCachedTracks = HashMap<String, String>()
-            try {
-                btSocket = device.createInsecureRfcommSocketToServiceRecord(BT_PARTY_UUID)
-                btSocket.connect()
-                guestBtSocket = btSocket
-
-                val dataIn = DataInputStream(BufferedInputStream(btSocket.inputStream))
-                val dataOut = DataOutputStream(BufferedOutputStream(btSocket.outputStream))
-                val writeLock = Any()
-
-                fun sendBtText(line: String) {
-                    synchronized(writeLock) {
-                        dataOut.writeByte(1)
-                        dataOut.writeUTF(line)
-                        dataOut.flush()
-                    }
-                }
-
-                activeGuestLineSender = { line -> sendBtText(line) }
-                sendBtText("HELLO|$APP_SIGNATURE|${getLocalDeviceName().replace("|", "")}")
-                val type0 = dataIn.readByte().toInt()
-                if (type0 != 1) throw IllegalStateException("Unexpected Bluetooth response")
-                val welcome = dataIn.readUTF()
-                val wp = welcome.split("|")
-                if (wp.firstOrNull() == "REJECT") {
-                    throw IllegalStateException(wp.getOrNull(1) ?: "Rejected by Host")
-                }
-                if (wp.firstOrNull() != "WELCOME" || wp.getOrNull(1) != APP_SIGNATURE) {
-                    throw IllegalStateException("Hybrid Player Host not running on $deviceName")
-                }
-
-                val realHostName = wp.getOrNull(2)?.ifBlank { deviceName } ?: deviceName
-                _guestConnectedHostName.value = realHostName
-                _statusMessage.value = "Bluetooth Synced with $realHostName!"
-
-                val btPingJob = launch {
-                    while (isActive && _role.value == SyncPartyRole.GUEST) {
-                        delay(3000L)
-                        runCatching { sendBtText("PING|${System.currentTimeMillis()}") }
-                    }
-                }
-
-                while (isActive && _role.value == SyncPartyRole.GUEST && btSocket.isConnected) {
-                    val frameType = dataIn.readByte().toInt()
-                    when (frameType) {
-                        1 -> {
-                            val line = dataIn.readUTF()
-                            when {
-                                line.startsWith("PONG|") -> {
-                                    val parts = line.split("|")
-                                    val sentAt = parts.getOrNull(1)?.toLongOrNull() ?: continue
-                                    val hostTs = parts.getOrNull(2)?.toLongOrNull()
-                                    recordGuestClockSample(sentAt, hostTs, System.currentTimeMillis())
-                                }
-                                line.startsWith("SYNC|") -> {
-                                    val state = parseSyncLine(line, streamUrl = { token ->
-                                        btCachedTracks[token].orEmpty()
-                                    })
-                                    if (state != null && state.streamUrlOrLocalPath.isNotBlank()) {
-                                        _statusMessage.value = "Bluetooth Sync • ${state.title}"
-                                        guestListener?.onRemoteSyncState(state)
-                                    }
-                                }
-                                line.startsWith("CHANNEL|") -> {
-                                    val ch = SyncSpeakerChannel.fromWireName(line.substringAfter("CHANNEL|", "STEREO"))
-                                    _guestSpeakerChannel.value = ch
-                                    guestListener?.onSpeakerChannelChanged(ch)
-                                }
-                                line.startsWith("REACT|") -> {
-                                    val rp = line.split("|")
-                                    val sender = rp.getOrNull(1).orEmpty()
-                                    val emoji = rp.getOrNull(2).orEmpty()
-                                    if (emoji.isNotBlank()) emitReactionLocally(sender, emoji)
-                                }
-                                line.startsWith("KICK|") -> {
-                                    val reason = line.substringAfter("KICK|", "Removed by Host")
-                                    _statusMessage.value = reason
-                                    guestListener?.onDisconnectedFromHost(reason)
-                                    break
-                                }
-                            }
-                        }
-                        2 -> {
-                            // Receive relayed audio file over Bluetooth RFCOMM
-                            val token = dataIn.readUTF()
-                            val ext = dataIn.readUTF().ifBlank { "mp3" }
-                            val fileSize = dataIn.readLong()
-                            _statusMessage.value = "Buffering Bluetooth Audio..."
-                            val cacheFile = File(context.cacheDir, "hybrid_bt_sync_$token.$ext")
-                            FileOutputStream(cacheFile).use { fos ->
-                                val buf = ByteArray(16384)
-                                var remaining = fileSize
-                                while (remaining > 0L) {
-                                    val read = dataIn.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
-                                    if (read == -1) break
-                                    fos.write(buf, 0, read)
-                                    remaining -= read
-                                }
-                            }
-                            btCachedTracks[token] = cacheFile.absolutePath
-                        }
-                    }
-                }
-                btPingJob.cancel()
-            } catch (e: Exception) {
-                if (_role.value == SyncPartyRole.GUEST) {
-                    val reason = e.message ?: "Bluetooth link closed"
-                    _statusMessage.value = "Bluetooth Sync failed: $reason"
-                    _role.value = SyncPartyRole.IDLE
-                    guestListener?.onDisconnectedFromHost(reason)
-                }
-            } finally {
-                activeGuestLineSender = null
-                runCatching { btSocket?.close() }
-                if (_role.value == SyncPartyRole.GUEST) {
-                    _role.value = SyncPartyRole.IDLE
-                }
+            val ok = tryConnectHostOverBluetoothSmart(context, deviceName)
+            if (!ok && _role.value == SyncPartyRole.GUEST) {
+                _statusMessage.value = "Make sure Host Party is open on $deviceName"
+                _role.value = SyncPartyRole.IDLE
+                guestListener?.onDisconnectedFromHost("Host not reachable over Bluetooth")
             }
         }
     }
