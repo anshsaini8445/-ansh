@@ -61,15 +61,36 @@ import java.util.Collections
 import kotlin.math.cos
 import kotlin.math.sin
 
-private object AlbumArtBitmapCache {
-    private val cache = object : LruCache<String, ImageBitmap>(160) {}
+internal object AlbumArtBitmapCache {
+    private val cache = object : LruCache<String, ImageBitmap>(120) {}
     private val noArtPaths = Collections.synchronizedSet(HashSet<String>())
-    val extractionSemaphore = Semaphore(3)
+    val extractionSemaphore = Semaphore(2)
+
+    fun configureForDevice(context: android.content.Context) {
+        try {
+            val targetEntries = com.example.helpers.HybridPerformanceGuard.thumbnailCacheEntries(context)
+            cache.resize(targetEntries.coerceAtLeast(32))
+        } catch (_: Exception) {
+        }
+    }
+
+    fun trimMemory(level: Int) {
+        try {
+            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                cache.evictAll()
+                noArtPaths.clear()
+            } else {
+                val target = (cache.maxSize() / 3).coerceAtLeast(16)
+                cache.trimToSize(target)
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     fun get(key: String): ImageBitmap? = cache.get(key)
     fun isKnownEmpty(key: String): Boolean = noArtPaths.contains(key)
     fun markEmpty(key: String) {
-        if (noArtPaths.size > 400) noArtPaths.clear()
+        if (noArtPaths.size > 300) noArtPaths.clear()
         noArtPaths.add(key)
     }
     fun put(key: String, bitmap: ImageBitmap) {
@@ -80,7 +101,7 @@ private object AlbumArtBitmapCache {
 /**
  * Ultra-Light, Throttle-Guarded Album Art & Video Thumbnail Extractor:
  * - Caches ImageBitmap directly so scrolling never re-allocates ImageBitmap wrappers.
- * - Uses a 2-permit Semaphore + 30ms scroll-settle debounce so fast scrolling never hangs the phone.
+ * - Uses a 2-permit Semaphore + adaptive scroll-settle debounce + 2GB/3GB RAM RGB_565 decode sizing.
  */
 @Composable
 fun GuaranteedAlbumArt(
@@ -96,7 +117,8 @@ fun GuaranteedAlbumArt(
 
     LaunchedEffect(mediaPath, isVideo) {
         if (imageBitmap == null && mediaPath.isNotBlank() && !AlbumArtBitmapCache.isKnownEmpty(mediaPath)) {
-            delay(75L) // Fast-scroll settle debounce: cancels immediately while flinging so scrolling stays locked at 120fps
+            val debounceMs = if (com.example.helpers.HybridPerformanceGuard.isLowRamDevice()) 110L else 75L
+            delay(debounceMs) // Fast-scroll settle debounce: cancels immediately while flinging so scrolling stays locked & smooth
             val loaded = withContext(Dispatchers.IO) {
                 AlbumArtBitmapCache.get(mediaPath)?.let { return@withContext it }
                 if (AlbumArtBitmapCache.isKnownEmpty(mediaPath)) return@withContext null
@@ -111,6 +133,8 @@ fun GuaranteedAlbumArt(
                             return@withPermit null
                         }
                     }
+                    val targetPx = com.example.helpers.HybridPerformanceGuard.thumbnailDecodeSizePx(context)
+                    val sampleSize = com.example.helpers.HybridPerformanceGuard.thumbnailSampleSize(context)
                     val retriever = MediaMetadataRetriever()
                     try {
                         if (isContentUri) {
@@ -121,17 +145,18 @@ fun GuaranteedAlbumArt(
                         val embedded = retriever.embeddedPicture
                         val rawBmp = if (embedded != null && embedded.isNotEmpty()) {
                             val opts = BitmapFactory.Options().apply {
-                                inSampleSize = 2
+                                inSampleSize = sampleSize
                                 inPreferredConfig = Bitmap.Config.RGB_565
                             }
                             BitmapFactory.decodeByteArray(embedded, 0, embedded.size, opts)
                         } else if (isVideo) {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                val frameDim = (targetPx * 2).coerceAtMost(256)
                                 retriever.getScaledFrameAtTime(
                                     1_000_000L,
                                     MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                                    256,
-                                    256
+                                    frameDim,
+                                    frameDim
                                 ) ?: retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                             } else {
                                 retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
@@ -140,7 +165,7 @@ fun GuaranteedAlbumArt(
                             null
                         }
                         if (rawBmp != null) {
-                            val scaled = Bitmap.createScaledBitmap(rawBmp, 136, 136, true)
+                            val scaled = Bitmap.createScaledBitmap(rawBmp, targetPx, targetPx, true)
                             if (scaled !== rawBmp) rawBmp.recycle()
                             val imgBmp = scaled.asImageBitmap()
                             AlbumArtBitmapCache.put(mediaPath, imgBmp)

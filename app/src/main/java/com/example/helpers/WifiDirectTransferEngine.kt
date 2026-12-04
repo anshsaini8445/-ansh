@@ -153,6 +153,47 @@ object WifiDirectTransferEngine {
         return "$b1.$b2.$b3.$b4"
     }
 
+    /** Unique per-process node token embedded in LAN beacons & radar replies to strictly block self-discovery. */
+    val localNodeId: String = UUID.randomUUID().toString().replace("-", "").take(8)
+
+    /**
+     * Collects EVERY local IPv4 address bound to this device (including loopback, 10.0.2.x NAT,
+     * Hotspot SoftAP, P2P, and Wi-Fi client interfaces) exclusively for filtering out self-packets.
+     */
+    fun getAllOwnIpv4Addresses(context: Context? = null): Set<String> {
+        val own = HashSet<String>()
+        own.add("127.0.0.1")
+        own.add("0.0.0.0")
+        own.addAll(getAllLocalLanIps(context))
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            if (interfaces != null) {
+                for (intf in interfaces) {
+                    val addrs = intf.inetAddresses
+                    for (addr in addrs) {
+                        if (addr is Inet4Address) {
+                            addr.hostAddress?.takeIf { it.isNotBlank() }?.let { own.add(it) }
+                        }
+                    }
+                }
+            }
+        }
+        if (context != null) {
+            runCatching {
+                val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.allNetworks?.forEach { net ->
+                    cm.getLinkProperties(net)?.linkAddresses?.forEach { linkAddr ->
+                        val addr = linkAddr.address
+                        if (addr is Inet4Address) {
+                            addr.hostAddress?.takeIf { it.isNotBlank() }?.let { own.add(it) }
+                        }
+                    }
+                }
+            }
+        }
+        return own
+    }
+
     /**
      * Discovers all active local Wi-Fi, Mobile Hotspot (ap/swlan/wlan1/bridge/rndis), and Wi-Fi Direct (p2p) IPv4 addresses,
      * sorted by priority and strictly excluding 4G/5G cellular data (rmnet/ccmni) and VPN tunnels.
@@ -712,6 +753,8 @@ object WifiDirectTransferEngine {
     fun parsePairingInput(rawInput: String, localIp: String): DiscoveredPeerDevice? {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return null
+        val ownIps = getAllOwnIpv4Addresses() + setOf(localIp, "127.0.0.1", "0.0.0.0")
+        if (trimmed.contains("|NID:$localNodeId")) return null
 
         // 1. Standard HYBRIDSHARE|Name|IP|Port|BlePsm payload
         if (trimmed.contains("HYBRIDSHARE|", ignoreCase = true)) {
@@ -722,6 +765,7 @@ object WifiDirectTransferEngine {
                 val ip = parts[1].trim()
                 val port = parts.getOrNull(2)?.trim()?.toIntOrNull() ?: DEFAULT_PORT
                 val psm = parts.getOrNull(3)?.trim()?.toIntOrNull() ?: 0
+                if (ip in ownIps && psm <= 0) return null
                 if (ip.count { it == '.' } == 3) {
                     return DiscoveredPeerDevice(name, ip, port, "QR Scan", bleL2capPsm = psm)
                 }
@@ -733,6 +777,7 @@ object WifiDirectTransferEngine {
             return try {
                 val uri = Uri.parse(trimmed)
                 val host = uri.host ?: return null
+                if (host in ownIps) return null
                 val peerName = uri.getQueryParameter("peer")?.let {
                     URLDecoder.decode(it, "UTF-8")
                 } ?: "Receiver ($host)"
@@ -775,7 +820,7 @@ object WifiDirectTransferEngine {
         var socket: DatagramSocket? = null
         try {
             socket = DatagramSocket().apply { broadcast = true }
-            val payload = "HYBRIDSHARE|$deviceName|$localIp|$tcpPort"
+            val payload = "HYBRIDSHARE|$deviceName|$localIp|$tcpPort|0|NID:$localNodeId"
             val bytes = payload.toByteArray(Charsets.UTF_8)
             val subnetPrefix = localIp.substringBeforeLast('.', "192.168.43")
             val subnetBroadcast = runCatching { InetAddress.getByName("$subnetPrefix.255") }.getOrNull()
@@ -834,7 +879,7 @@ object WifiDirectTransferEngine {
     ) = withContext(Dispatchers.IO) {
         var multicastLock: WifiManager.MulticastLock? = null
         var socket: DatagramSocket? = null
-        val allLocalIps = getAllLocalLanIps(context).toSet() + setOf(localIp, "127.0.0.1", "0.0.0.0")
+        val allLocalIps = getAllOwnIpv4Addresses(context) + localIp
         try {
             runCatching {
                 val wm = context?.applicationContext?.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -855,8 +900,10 @@ object WifiDirectTransferEngine {
                     val packet = DatagramPacket(buffer, buffer.size)
                     socket.receive(packet)
                     val msg = String(packet.data, 0, packet.length, Charsets.UTF_8)
-                    val parsed = parsePairingInput(msg, localIp)
+                    if (msg.contains("|NID:$localNodeId")) continue
                     val packetHost = packet.address?.hostAddress.orEmpty()
+                    if (packetHost.isNotBlank() && packetHost in allLocalIps) continue
+                    val parsed = parsePairingInput(msg, localIp)
                     val resolvedIp = if (packetHost.isNotBlank() && packetHost !in allLocalIps) {
                         packetHost
                     } else {
@@ -892,7 +939,7 @@ object WifiDirectTransferEngine {
         onPeerDiscovered: (DiscoveredPeerDevice) -> Unit
     ) = withContext(Dispatchers.IO) {
         val priorityIps = getPriorityDiscoveryTargets(context, localIp)
-        val allLocalIps = (getAllLocalLanIps(context) + localIp).toSet()
+        val allLocalIps = getAllOwnIpv4Addresses(context) + localIp
 
         // Probe top 8 gateway / hotspot candidates immediately in 1 fast burst
         val topGateways = priorityIps.take(8)
@@ -938,6 +985,7 @@ object WifiDirectTransferEngine {
                 out.writeUTF("PING_RADAR")
                 out.flush()
                 val reply = input.readUTF()
+                if (reply.contains("|NID:$localNodeId")) return null
                 val parsed = parsePairingInput(reply, targetIp)
                 parsed?.copy(ipAddress = targetIp, discoveryMethod = "TCP Radar")
                     ?: DiscoveredPeerDevice(reply.ifBlank { "Peer ($targetIp)" }, targetIp, port, "TCP Radar")
@@ -1173,7 +1221,7 @@ object WifiDirectTransferEngine {
                     when {
                         header == "PING_RADAR" -> {
                             runCatching {
-                                out.writeUTF("HYBRIDSHARE|$senderDeviceName|$localIp|$port")
+                                out.writeUTF("HYBRIDSHARE|$senderDeviceName|$localIp|$port|0|NID:$localNodeId")
                                 out.flush()
                             }
                         }
@@ -1695,7 +1743,7 @@ object WifiDirectTransferEngine {
                     val header = runCatching { input.readUTF() }.getOrDefault("")
                     if (header == "PING_RADAR") {
                         runCatching {
-                            out.writeUTF("HYBRIDSHARE|$receiverDeviceName|$localIp|$port")
+                            out.writeUTF("HYBRIDSHARE|$receiverDeviceName|$localIp|$port|0|NID:$localNodeId")
                             out.flush()
                         }
                         client.close()

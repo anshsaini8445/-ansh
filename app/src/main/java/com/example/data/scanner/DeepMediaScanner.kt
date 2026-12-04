@@ -324,9 +324,20 @@ object DeepMediaScanner {
                 .substringAfterLast('/')
                 .substringAfterLast(':')
                 .removePrefix(".pending-")
-                .replace(Regex("\\.(mp4|mkv|webm|avi|mov|3gp|flv|ts|m4v|mpg|mpeg|wmv|mp3|m4a|wav|flac|ogg|aac|opus|amr|wma)$"), "")
+                .replace(Regex("^\\d+-"), "")
+                .replace(Regex("(?i)\\.(crdownload|part|partial|download|opdownload|sdownload|fbdownload|dltemp|incomplete|tmp|temp|1dm|ucd|idm|adm|td|dl|bin|aria2|bc!|!ut)$"), "")
+                .replace(Regex("(?i)\\.(mp4|mkv|webm|avi|mov|3gp|flv|ts|m4v|mpg|mpeg|wmv|mp3|m4a|wav|flac|ogg|aac|opus|amr|wma)$"), "")
+                .replace(Regex("\\(\\d+\\)$"), "")
                 .replace(Regex("[^a-z0-9\\u0900-\\u097F]+"), "")
                 .trim()
+        }
+
+        fun isMediaStoreBacked(item: MediaItem): Boolean {
+            return item.id.startsWith("vid_") ||
+                item.id.startsWith("aud_") ||
+                item.id.startsWith("ms_") ||
+                item.id.endsWith("_ms") ||
+                item.id.contains("_ms_")
         }
 
         fun buildDedupeKey(item: MediaItem): String {
@@ -353,17 +364,24 @@ object DeepMediaScanner {
         }
 
         fun chooseBetterItem(first: MediaItem, second: MediaItem): MediaItem {
-            val firstIsMediaStore = first.id.startsWith("ms_")
-            val secondIsMediaStore = second.id.startsWith("ms_")
-            val firstHasFakeEstimate = !firstIsMediaStore && (first.duration == 45_000L || first.duration == 120_000L)
-            val secondHasFakeEstimate = !secondIsMediaStore && (second.duration == 45_000L || second.duration == 120_000L)
+            val firstIsMediaStore = isMediaStoreBacked(first)
+            val secondIsMediaStore = isMediaStoreBacked(second)
+            val firstEstDur = estimatePartialDurationMs(first.size)
+            val secondEstDur = estimatePartialDurationMs(second.size)
+            val firstHasFakeEstimate = !firstIsMediaStore &&
+                (first.duration == 45_000L || first.duration == 120_000L || first.duration == 30_000L || first.duration == firstEstDur)
+            val secondHasFakeEstimate = !secondIsMediaStore &&
+                (second.duration == 45_000L || second.duration == 120_000L || second.duration == 30_000L || second.duration == secondEstDur)
 
             val primary = when {
+                !first.isPartialDownload && second.isPartialDownload -> first
+                !second.isPartialDownload && first.isPartialDownload -> second
                 firstIsMediaStore && !secondIsMediaStore -> first
                 secondIsMediaStore && !firstIsMediaStore -> second
                 !firstHasFakeEstimate && secondHasFakeEstimate -> first
                 !secondHasFakeEstimate && firstHasFakeEstimate -> second
                 second.duration > first.duration -> second
+                second.size > first.size -> second
                 else -> first
             }
             val secondary = if (primary === first) second else first
@@ -380,14 +398,17 @@ object DeepMediaScanner {
             }
 
             val bestDuration = when {
-                primary.duration > 0L && !(primary === first && firstHasFakeEstimate && second.duration > 0L) ->
-                    maxOf(primary.duration, if (secondary.id.startsWith("ms_")) secondary.duration else 0L)
+                primary.duration > 0L && !firstHasFakeEstimate && primary === first ->
+                    maxOf(primary.duration, if (secondIsMediaStore) secondary.duration else 0L)
+                primary.duration > 0L && !secondHasFakeEstimate && primary === second ->
+                    maxOf(primary.duration, if (firstIsMediaStore) secondary.duration else 0L)
                 else -> maxOf(primary.duration, secondary.duration)
             }
 
             return primary.copy(
                 path = bestPath,
-                duration = bestDuration
+                duration = bestDuration,
+                size = maxOf(primary.size, secondary.size)
             )
         }
 
@@ -401,7 +422,37 @@ object DeepMediaScanner {
             }
         }
 
-        return bySignature.values
+        // Second-pass TitleStem + Folder collapse:
+        // If a downloader left both a completed file and a smaller/estimated-duration temp/preview file
+        // with the exact same normalized title in the same folder, merge them into the single full item!
+        val byTitleStem = LinkedHashMap<String, MediaItem>()
+        for (item in bySignature.values) {
+            val stem = normalizeTitleKey(item.cleanTitle.ifBlank { item.title })
+            if (stem.length >= 4) {
+                val stemKey = "${item.isVideo}_${stem}"
+                val prev = byTitleStem[stemKey]
+                if (prev == null) {
+                    byTitleStem[stemKey] = item
+                } else {
+                    val sameFolder = prev.folderName.equals(item.folderName, ignoreCase = true)
+                    val oneIsPartialOrEstimate = prev.isPartialDownload != item.isPartialDownload ||
+                        prev.size == item.size ||
+                        kotlin.math.abs(prev.duration - item.duration) >= 15_000L && (
+                            prev.duration in 30_000L..60_000L || item.duration in 30_000L..60_000L ||
+                                !isMediaStoreBacked(prev) || !isMediaStoreBacked(item)
+                            )
+                    if (sameFolder && oneIsPartialOrEstimate) {
+                        byTitleStem[stemKey] = chooseBetterItem(prev, item)
+                    } else {
+                        byTitleStem["${stemKey}_${item.id}"] = item
+                    }
+                }
+            } else {
+                byTitleStem["raw_${item.id}"] = item
+            }
+        }
+
+        return byTitleStem.values
             .distinctBy { it.path }
             .distinctBy { it.id }
     }

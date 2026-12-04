@@ -2103,19 +2103,20 @@ internal class SoftwareChromaKeyVideoView @JvmOverloads constructor(
                             currentFrameBitmap = targetBmp
                             postInvalidate()
 
-                            // Pace video smoothly by presentation timestamp and music speed
+                            // Pace video smoothly by presentation timestamp and music speed (battery-friendly ~22fps cap)
                             val ptsUs = bufferInfo.presentationTimeUs
                             val nowMs = SystemClock.uptimeMillis()
                             if (basePtsUs < 0L || ptsUs < basePtsUs) {
                                 basePtsUs = ptsUs
                                 baseWallMs = nowMs
+                                sleepQuietly(42L)
                             } else {
                                 val expectedElapsedMs = ((ptsUs - basePtsUs) / 1000.0 / desiredSpeed.coerceIn(0.5f, 2.0f)).toLong()
                                 val waitMs = (baseWallMs + expectedElapsedMs) - nowMs
-                                if (waitMs in 2L..90L) {
-                                    sleepQuietly(waitMs)
-                                } else if (waitMs > 90L) {
-                                    sleepQuietly(40L)
+                                if (waitMs in 2L..95L) {
+                                    sleepQuietly(waitMs.coerceAtLeast(42L))
+                                } else {
+                                    sleepQuietly(45L)
                                     basePtsUs = ptsUs
                                     baseWallMs = SystemClock.uptimeMillis()
                                 }
@@ -2178,35 +2179,50 @@ internal class SoftwareChromaKeyVideoView @JvmOverloads constructor(
                 ?.toLongOrNull()
                 ?.coerceAtLeast(1_000L) ?: 10_000L
             var timeMs = 0L
+            var reusablePixels: IntArray? = null
+            var reusableOutBmp: Bitmap? = null
+            val targetW = if (HybridPerformanceGuard.isLowRamDevice()) 144 else 180
+            val targetH = if (HybridPerformanceGuard.isLowRamDevice()) 256 else 320
             while (!isReleased && desiredPlaying && !isHostPaused && assetVersion == expectedVersion) {
+                val ecoOrLowRam = HybridPerformanceGuard.isEcoModeActive(appContext) || HybridPerformanceGuard.isLowRamDevice()
                 val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                     retriever.getScaledFrameAtTime(
                         timeMs * 1000L,
-                        MediaMetadataRetriever.OPTION_CLOSEST,
-                        180,
-                        320
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        targetW,
+                        targetH
                     )
                 } else {
-                    retriever.getFrameAtTime(timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                    retriever.getFrameAtTime(timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 }
                 if (frame != null) {
                     val w = frame.width
                     val h = frame.height
-                    val pixels = IntArray(w * h)
+                    val neededSize = w * h
+                    val pixels = if (reusablePixels != null && reusablePixels.size == neededSize) {
+                        reusablePixels
+                    } else {
+                        IntArray(neededSize).also { reusablePixels = it }
+                    }
                     frame.getPixels(pixels, 0, w, 0, 0, w, h)
                     frame.recycle()
                     chromaKeyRgbBufferInPlace(pixels, w, h)
-                    val outBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val outBmp = if (reusableOutBmp != null && !reusableOutBmp.isRecycled && reusableOutBmp.width == w && reusableOutBmp.height == h) {
+                        reusableOutBmp
+                    } else {
+                        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { reusableOutBmp = it }
+                    }
                     outBmp.setPixels(pixels, 0, w, 0, 0, w, h)
                     currentFrameBitmap = outBmp
                     postInvalidate()
                 }
-                val stepMs = (75L * desiredSpeed.coerceIn(0.5f, 2.0f)).toLong().coerceIn(40L, 140L)
+                val frameSleepMs = if (ecoOrLowRam) 115L else 75L
+                val stepMs = (frameSleepMs * desiredSpeed.coerceIn(0.5f, 2.0f)).toLong().coerceIn(50L, 180L)
                 timeMs = (timeMs + stepMs) % durationMs
-                sleepQuietly(65L)
+                sleepQuietly(frameSleepMs)
             }
         } catch (_: Throwable) {
-            sleepQuietly(150L)
+            sleepQuietly(180L)
         } finally {
             try {
                 retriever.release()
@@ -3380,6 +3396,8 @@ class MascotLiveMotionState {
     var edgePeekSide by mutableIntStateOf(0) // -1 = left edge, +1 = right edge, 0 = none
     var isPettingLoveMode by mutableStateOf(false)
     var pettingTimerSec by mutableFloatStateOf(0f)
+    var isFestivalMode by mutableStateOf(false)
+    var festivalBurstTimerSec by mutableFloatStateOf(0f)
     var idleSilenceSec by mutableFloatStateOf(0f)
     var reactionBadgeText by mutableStateOf("")
     var reactionBadgeAlpha by mutableFloatStateOf(0f)
@@ -3589,6 +3607,75 @@ class MascotGravityPhysicsEngine(
         start()
     }
 
+    fun triggerFestivalCelebration(toggleFestival: Boolean = true) {
+        resetIdleTimerAndWake(startled = false)
+        if (state.isEdgePeeking) {
+            state.isEdgePeeking = false
+            state.edgePeekSide = 0
+            state.posX = state.posX.coerceIn(minBoundX, maxBoundX)
+        }
+        if (toggleFestival) {
+            state.isFestivalMode = !state.isFestivalMode
+        } else {
+            state.isFestivalMode = true
+        }
+        state.festivalBurstTimerSec = if (state.isFestivalMode) 4.0f else 0f
+        state.bounceCount = 0
+        state.velY = -1050f
+        state.scaleX = 0.88f
+        state.scaleY = 1.18f
+        state.isAirborne = true
+        showReactionBadge(if (state.isFestivalMode) "🎉🪔" else "✨", holdSec = 1.6f)
+        spawnBurstGlyphs(listOf("🎉", "🪔", "🎊", "✨", "🔥"), Color(0xFFFFD54F))
+        spawnBounceShockwave(980f)
+        start()
+    }
+
+    fun triggerBackflip360() {
+        resetIdleTimerAndWake(startled = false)
+        if (state.isEdgePeeking) {
+            state.isEdgePeeking = false
+            state.edgePeekSide = 0
+            state.posX = state.posX.coerceIn(minBoundX, maxBoundX)
+        }
+        state.shakeSpinRemainingDeg = 360f
+        state.bounceCount = 0
+        state.velY = -1180f
+        state.scaleX = 0.86f
+        state.scaleY = 1.20f
+        state.isAirborne = true
+        showReactionBadge("🤸✨", holdSec = 1.3f)
+        spawnBurstGlyphs(listOf("🤸", "⚡", "✨", "🔥"), Color(0xFF00E676))
+        spawnBounceShockwave(1100f)
+        start()
+    }
+
+    fun triggerTreatFeed() {
+        resetIdleTimerAndWake(startled = false)
+        state.isPettingLoveMode = true
+        state.pettingTimerSec = 1.6f
+        state.bounceCount = MAX_BOUNCES - 2
+        state.velY = -620f
+        state.isAirborne = true
+        showReactionBadge("🥕😋", holdSec = 1.5f)
+        spawnBurstGlyphs(listOf("🥕", "💖", "✨", "♥"), Color(0xFFFF9100))
+        start()
+    }
+
+    fun triggerDjDropBurst() {
+        resetIdleTimerAndWake(startled = false)
+        state.festivalBurstTimerSec = max(state.festivalBurstTimerSec, 2.6f)
+        state.bounceCount = 0
+        state.velY = -1280f
+        state.scaleX = 1.24f
+        state.scaleY = 0.78f
+        state.isAirborne = true
+        showReactionBadge("📢🔥", holdSec = 1.4f)
+        spawnBurstGlyphs(listOf("📢", "🎵", "🔥", "⚡"), Color(0xFFE040FB))
+        spawnBounceShockwave(1250f)
+        start()
+    }
+
     fun onDragStarted() {
         val woke = resetIdleTimerAndWake(startled = false)
         state.isEdgePeeking = false
@@ -3701,6 +3788,9 @@ class MascotGravityPhysicsEngine(
     }
 
     private fun updateParticlesAndBadges(dt: Float) {
+        if (state.festivalBurstTimerSec > 0f) {
+            state.festivalBurstTimerSec = max(0f, state.festivalBurstTimerSec - dt)
+        }
         if (reactionBadgeHoldSec > 0f) {
             reactionBadgeHoldSec = max(0f, reactionBadgeHoldSec - dt)
             state.reactionBadgeAlpha = 1f
@@ -4132,7 +4222,8 @@ class MascotGravityPhysicsEngine(
             state.floatingGlyphs.isNotEmpty() ||
             state.reactionBadgeAlpha > 0.01f ||
             state.shakeSpinRemainingDeg > 0f ||
-            state.isPettingLoveMode
+            state.isPettingLoveMode ||
+            state.festivalBurstTimerSec > 0f
 
         val squashStillSettling = abs(state.scaleX - 1f) > 0.004f ||
             abs(state.scaleY - 1f) > 0.004f ||
@@ -4496,16 +4587,21 @@ fun RealisticCompanionOverlay(
         }
 
         // =========================================================================
-        // PURE-CODE MAGIC PROCEDURAL IDLE & SLEEP ENGINE (60fps when Music is OFF)
+        // PURE-CODE MAGIC PROCEDURAL IDLE & SLEEP ENGINE (Battery-Optimized ~18fps when Music is OFF)
         // Automatically pauses when app is backgrounded or when Choreographer runs.
         // =========================================================================
         LaunchedEffect(isHostResumed, isMusicPlaying, isRobolectricTest) {
             if (isRobolectricTest || !isHostResumed || isMusicPlaying) return@LaunchedEffect
             var prevNanos = System.nanoTime()
             while (isHostResumed && !isMusicPlaying) {
-                delay(16L)
+                val sleepDelayMs = when {
+                    motion.isSleeping && motion.floatingGlyphs.isEmpty() -> 110L
+                    motion.isFestivalMode || motion.festivalBurstTimerSec > 0f -> 36L
+                    else -> 55L
+                }
+                delay(sleepDelayMs)
                 val nowNanos = System.nanoTime()
-                val dt = ((nowNanos - prevNanos) / 1_000_000_000f).coerceIn(0.008f, 0.045f)
+                val dt = ((nowNanos - prevNanos) / 1_000_000_000f).coerceIn(0.008f, 0.12f)
                 prevNanos = nowNanos
                 if (!physicsEngine.isChoreographerActive() && !motion.isDragging && !motion.isAirborne) {
                     physicsEngine.stepCalmIdleProcedural(dt)
@@ -4584,14 +4680,14 @@ fun RealisticCompanionOverlay(
                     filteredGx = alpha * filteredGx + (1f - alpha) * screenGx
                     filteredGy = alpha * filteredGy + (1f - alpha) * screenGy
 
-                    val deadZone = 1.45f
+                    val deadZone = 1.65f
                     val activeX = if (abs(filteredGx) > deadZone) filteredGx else 0f
-                    val activeY = if (abs(filteredGy) > 1.8f) filteredGy else 0f
+                    val activeY = if (abs(filteredGy) > 1.9f) filteredGy else 0f
                     physicsEngine.tiltAccelX = activeX.coerceIn(-9.5f, 9.5f)
                     physicsEngine.tiltAccelY = activeY.coerceIn(-9.5f, 9.5f)
 
-                    val needsGravityWake = abs(activeX) > 2.0f ||
-                        activeY < -2.0f ||
+                    val needsGravityWake = abs(activeX) > 2.2f ||
+                        activeY < -2.2f ||
                         (activeY >= -1.5f && motion.posY < floorY - 2f)
                     if (!motion.isDragging && !motion.isEdgePeeking && needsGravityWake) {
                         physicsEngine.resetIdleTimerAndWake(startled = false)
@@ -4603,7 +4699,8 @@ fun RealisticCompanionOverlay(
             }
 
             try {
-                sensorManager.registerListener(listener, accelSensor, SensorManager.SENSOR_DELAY_GAME)
+                // Use battery-friendly SENSOR_DELAY_NORMAL (~5Hz) instead of 50Hz SENSOR_DELAY_GAME
+                sensorManager.registerListener(listener, accelSensor, SensorManager.SENSOR_DELAY_NORMAL)
             } catch (t: Throwable) {
                 Log.w(TAG_MASCOT_GL, "Accelerometer register skipped: ${t.message}")
             }
@@ -4879,6 +4976,8 @@ fun RealisticCompanionOverlay(
                 motion.isDragging ||
                 motion.isSleeping ||
                 motion.isPettingLoveMode ||
+                motion.isFestivalMode ||
+                motion.festivalBurstTimerSec > 0f ||
                 holdProgress > 0.01f
 
             if (showEffectsCanvas) {
@@ -4899,6 +4998,7 @@ fun RealisticCompanionOverlay(
                     val h = size.height
                     val t = motion.fxClockSec
                     val center = Offset(w * 0.5f, h * 0.52f)
+                    val festivalActive = motion.isFestivalMode || motion.festivalBurstTimerSec > 0f
 
                     // A0. Soft glowing cyan-violet levitation aura behind mascot while lifted
                     if (motion.isDragging) {
@@ -4914,6 +5014,23 @@ fun RealisticCompanionOverlay(
                                 radius = min(w, h) * 0.46f
                             ),
                             radius = min(w, h) * 0.46f,
+                            center = center
+                        )
+                    } else if (festivalActive) {
+                        // Vibrant Festival golden-magenta-cyan celebration halo
+                        val festPulse = 0.86f + sin(t * 7.2f) * 0.14f
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFFFFD54F).copy(alpha = 0.34f * festPulse),
+                                    Color(0xFFE040FB).copy(alpha = 0.20f * festPulse),
+                                    Color(0xFF00E5FF).copy(alpha = 0.10f * festPulse),
+                                    Color.Transparent
+                                ),
+                                center = center,
+                                radius = min(w, h) * 0.48f
+                            ),
+                            radius = min(w, h) * 0.48f,
                             center = center
                         )
                     } else if (motion.isSleeping) {
@@ -4963,6 +5080,40 @@ fun RealisticCompanionOverlay(
                             radius = min(w, h) * 0.45f,
                             center = center
                         )
+                    }
+
+                    // A1. Festival Mode Confetti & Golden Sparkle Fireworks around Mascot
+                    if (festivalActive) {
+                        val festColors = listOf(
+                            Color(0xFFFFD54F),
+                            Color(0xFFFF4081),
+                            Color(0xFF00E5FF),
+                            Color(0xFF00E676),
+                            Color(0xFFE040FB),
+                            Color(0xFFFF9100)
+                        )
+                        for (i in 0..7) {
+                            val phase = ((t * 0.78f + i * 0.125f) % 1f)
+                            val alpha = sin(phase * PI.toFloat()).coerceIn(0f, 1f) * 0.95f
+                            val angle = (i * 0.785f) + t * 1.35f
+                            val orbitR = min(w, h) * (0.24f + phase * 0.24f)
+                            val cx = w * 0.5f + cos(angle) * orbitR
+                            val cy = h * 0.46f + sin(angle) * orbitR * 0.85f - phase * 14f
+                            val cColor = festColors[i % festColors.size].copy(alpha = alpha)
+                            if (i % 2 == 0) {
+                                drawSparkleStar(
+                                    center = Offset(cx, cy),
+                                    radius = 5.5.dp.toPx(),
+                                    color = cColor
+                                )
+                            } else {
+                                drawCircle(
+                                    color = cColor,
+                                    radius = 3.5.dp.toPx(),
+                                    center = Offset(cx, cy)
+                                )
+                            }
+                        }
                     }
 
                     // A. Glowing neon-green circular progress ring (0% -> 100%) during drag & hold
@@ -5335,7 +5486,7 @@ fun RealisticCompanionOverlay(
             }
 
             // =========================================================================
-            // 4. LONG-PRESS LIVE MASCOT DOCK (Auto-discovered MP4 Switcher + Controls)
+            // 4. LONG-PRESS LIVE MASCOT DOCK (Festival Mode + Interactive Mini-Features + Controls)
             // =========================================================================
             AnimatedVisibility(
                 visible = showMascotFeatureHub,
@@ -5362,7 +5513,11 @@ fun RealisticCompanionOverlay(
                         .border(
                             width = 1.4.dp,
                             brush = Brush.horizontalGradient(
-                                listOf(Color(0xFF00E676), Color(0xFF00E5FF), Color(0xFFE040FB))
+                                if (motion.isFestivalMode) {
+                                    listOf(Color(0xFFFFD54F), Color(0xFFFF4081), Color(0xFF00E5FF))
+                                } else {
+                                    listOf(Color(0xFF00E676), Color(0xFF00E5FF), Color(0xFFE040FB))
+                                }
                             ),
                             shape = RoundedCornerShape(22.dp)
                         )
@@ -5376,7 +5531,7 @@ fun RealisticCompanionOverlay(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "${MascotAssetScanner.displayNameForAsset(activeAssetPath)} (3D Video)",
+                                text = "${MascotAssetScanner.displayNameForAsset(activeAssetPath)} ${if (motion.isFestivalMode) "🎉 Festival" else "(3D Video)"}",
                                 color = Color.White,
                                 fontWeight = FontWeight.Black,
                                 fontSize = 13.sp,
@@ -5385,7 +5540,7 @@ fun RealisticCompanionOverlay(
                             )
                             Text(
                                 text = "Double-tap Play/Pause • Rub to Pet • Drag & hold 3s on song",
-                                color = Color(0xFF00E676),
+                                color = if (motion.isFestivalMode) Color(0xFFFFD54F) else Color(0xFF00E676),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
                                 maxLines = 1,
@@ -5405,6 +5560,62 @@ fun RealisticCompanionOverlay(
                                 fontWeight = FontWeight.Black,
                                 fontSize = 11.sp
                             )
+                        }
+                    }
+
+                    // Interactive Mascot Features Row (Festival Mode, 360° Flip, Feed Treat, DJ Drop, Pet Love, Aura Switch)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        MascotDockChip(
+                            label = if (motion.isFestivalMode) "🎉 Festival ON" else "🎉 Festival",
+                            color = Color(0xFFFFD54F),
+                            filled = motion.isFestivalMode
+                        ) {
+                            triggerShortHapticPulse(context, haptic)
+                            physicsEngine.triggerFestivalCelebration(toggleFestival = true)
+                        }
+                        MascotDockChip(
+                            label = "🤸 360° Flip",
+                            color = Color(0xFF00E676)
+                        ) {
+                            triggerShortHapticPulse(context, haptic)
+                            physicsEngine.triggerBackflip360()
+                        }
+                        MascotDockChip(
+                            label = "🥕 Feed Treat",
+                            color = Color(0xFFFF9100)
+                        ) {
+                            triggerMicroTickHaptic(context)
+                            physicsEngine.triggerTreatFeed()
+                        }
+                        MascotDockChip(
+                            label = "📢 DJ Drop",
+                            color = Color(0xFFE040FB)
+                        ) {
+                            triggerShortHapticPulse(context, haptic)
+                            physicsEngine.triggerDjDropBurst()
+                        }
+                        MascotDockChip(
+                            label = "💖 Love Pet",
+                            color = Color(0xFFFF4081),
+                            filled = motion.isPettingLoveMode
+                        ) {
+                            triggerMicroTickHaptic(context)
+                            physicsEngine.triggerPettingLoveMode()
+                        }
+                        MascotDockChip(
+                            label = "🌈 ${auraEffect.labelEn}",
+                            color = auraEffect.primaryColor
+                        ) {
+                            val allAuras = MascotAuraEffect.entries
+                            val nextIdx = (allAuras.indexOf(auraEffect) + 1) % allAuras.size
+                            onSelectAuraEffect(allAuras[nextIdx].id)
+                            physicsEngine.triggerCuteHop(upwardSpeedPx = 760f, spawnPokeBurst = true)
                         }
                     }
 

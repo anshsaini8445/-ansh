@@ -436,9 +436,11 @@ fun Music3DAnimatedBackdrop(
     frequencies: List<Float>,
     modifier: Modifier = Modifier
 ) {
+    val ecoMode by HybridPerformanceGuard.ultraBatterySaverEnabled.collectAsState()
+    val shouldAnimate3D = isPlaying && !ecoMode && !HybridPerformanceGuard.isUltraLowRamDevice()
     val phase: Float
     val depthPulse: Float
-    if (isPlaying) {
+    if (shouldAnimate3D) {
         val infiniteTransition = rememberInfiniteTransition(label = "music_3d_engine")
         val animatedPhase by infiniteTransition.animateFloat(
             initialValue = 0f,
@@ -463,8 +465,8 @@ fun Music3DAnimatedBackdrop(
         depthPulse = 0.35f
     }
 
-    val bassEnergy = remember(frequencies, isPlaying) {
-        if (!isPlaying || frequencies.isEmpty()) 0.18f
+    val bassEnergy = remember(frequencies, shouldAnimate3D) {
+        if (!shouldAnimate3D || frequencies.isEmpty()) 0.18f
         else frequencies.take(5).average().toFloat().coerceIn(0.15f, 1.0f)
     }
 

@@ -318,17 +318,23 @@ fun VideoPlayerView(
     var nativeVideoHeight by remember { mutableStateOf(1080) }
     var isSoftwareFallbackActive by remember(videoPath) { mutableStateOf(false) }
     var softwareFallbackBitmap by remember(videoPath) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    val isPartialDownloadStream = remember(videoPath) {
-        val f = if (!videoPath.startsWith("content://") && !videoPath.startsWith("http", true)) File(videoPath) else null
-        com.example.data.scanner.DeepMediaScanner.isFileNamePartialDownload(videoPath, f)
+    var isPartialDownloadStream by remember(videoPath) {
+        mutableStateOf(
+            com.example.data.scanner.DeepMediaScanner.isFileNamePartialDownload(videoPath, null)
+        )
     }
     var partialPlayableDurationMs by remember(videoPath) { mutableStateOf(0L) }
     var partialLiveBytes by remember(videoPath) { mutableStateOf(0L) }
     LaunchedEffect(videoPath) {
         if (!videoPath.startsWith("content://") && !videoPath.startsWith("http", true)) {
-            partialLiveBytes = withContext(Dispatchers.IO) {
-                runCatching { File(videoPath).length() }.getOrDefault(0L)
+            val (detectedPartial, liveLen) = withContext(Dispatchers.IO) {
+                val f = File(videoPath)
+                val isPart = com.example.data.scanner.DeepMediaScanner.isFileNamePartialDownload(videoPath, f)
+                val bytes = runCatching { f.length() }.getOrDefault(0L)
+                isPart to bytes
             }
+            isPartialDownloadStream = detectedPartial
+            partialLiveBytes = liveLen
         }
     }
     val isNetworkStream = remember(videoPath) {
@@ -585,7 +591,9 @@ fun VideoPlayerView(
     }
 
     // Automatic Physical Phone Rotation Engine (Upright -> Portrait, Sideways -> Landscape, Flat -> Steady)
-    DisposableEffect(isScreenLocked) {
+    // Battery-aware: hardware orientation sensor sleeps whenever Screen Lock is ON or app goes to background (ON_STOP).
+    val orientationLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(isScreenLocked, orientationLifecycleOwner) {
         val activity = context as? Activity
         if (!isScreenLocked) {
             try {
@@ -601,7 +609,6 @@ fun VideoPlayerView(
         ) {
             override fun onOrientationChanged(degrees: Int) {
                 if (isScreenLocked || degrees == ORIENTATION_UNKNOWN) {
-                    // When phone lies flat (ORIENTATION_UNKNOWN) or screen is locked, keep current orientation steady!
                     return
                 }
                 val newBucket = when {
@@ -627,14 +634,33 @@ fun VideoPlayerView(
             }
         }
 
-        try {
-            if (orientationListener.canDetectOrientation()) {
-                orientationListener.enable()
+        fun updateOrientationSensor(shouldListen: Boolean) {
+            try {
+                if (shouldListen && !isScreenLocked && orientationListener.canDetectOrientation()) {
+                    orientationListener.enable()
+                } else {
+                    orientationListener.disable()
+                }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
 
+        updateOrientationSensor(shouldListen = !isScreenLocked)
+
+        val lifecycleObserver = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_START -> updateOrientationSensor(true)
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> updateOrientationSensor(false)
+                else -> {}
+            }
+        }
+        orientationLifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+
         onDispose {
+            try {
+                orientationLifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            } catch (_: Exception) {
+            }
             try {
                 orientationListener.disable()
             } catch (_: Exception) {
@@ -1365,26 +1391,63 @@ fun VideoPlayerView(
         }
     }
 
-    // Progress & A-B Repeat Loop Tracker (with Seamless Partial Download Boundary Handling)
-    var lastNotifSec by remember { mutableStateOf(-1L) }
+    // Immediate scrubber sync whenever user taps screen to reveal HUD controls
+    LaunchedEffect(showControls) {
+        if (showControls) {
+            try {
+                val livePos = getCurrentVideoPositionMs()
+                if (livePos >= 0L) {
+                    currentPosMs = livePos
+                    if (livePos > 0L) latestKnownPositionMs = livePos
+                }
+                val liveDur = getTotalVideoDurationMs()
+                if (liveDur > 0L) totalDurationMs = liveDur
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // Ultra-Battery-Saver Progress & A-B Repeat Tracker:
+    // - Zero Compose UI recompositions while controls & subtitles are hidden during movies!
+    // - Throttles Room DB progress saves to once every 8 seconds (still saved immediately on pause/seek/stop/dispose).
+    // - Throttles SystemUI video notification updates to once every 30 seconds.
+    var lastNotifBucket by remember { mutableStateOf(-1L) }
     LaunchedEffect(exoPlayerRef, videoViewRef, mediaPlayerRef, isPlaying, partialPlayableDurationMs) {
+        var lastSavedProgressElapsedMs = 0L
         while (true) {
+            val ecoMode = com.example.helpers.HybridPerformanceGuard.isEcoModeActive(context)
+            val needsLiveUi = showControls || subtitlesEnabled || isPartialDownloadStream || (abPointA != null && abPointB != null)
             try {
                 if (isVideoCurrentlyPlaying()) {
                     val pos = getCurrentVideoPositionMs()
-                    val dur = getTotalVideoDurationMs()
-                    currentPosMs = pos
                     if (pos > 0L) {
                         latestKnownPositionMs = pos
                     }
+                    // Mutate Compose state ONLY when HUD controls, subtitles, A-B loop, or partial download need live UI updates
+                    if (needsLiveUi) {
+                        currentPosMs = pos
+                        val dur = getTotalVideoDurationMs()
+                        if (dur > 0L && dur != totalDurationMs) {
+                            totalDurationMs = dur
+                        }
+                    } else if (totalDurationMs <= 0L) {
+                        val dur = getTotalVideoDurationMs()
+                        if (dur > 0L) totalDurationMs = dur
+                    }
+
                     // If playback advanced smoothly 4s past a recovered chunk, reset error counter so
                     // multi-hour movies with multiple damaged segments keep sailing forward effortlessly!
                     if (corruptSkipAttempts > 0 && pos >= lastRecoveryOriginMs + 4_000L) {
                         corruptSkipAttempts = 0
                         incompleteRecoveryMessage = null
                     }
-                    totalDurationMs = dur
-                    onProgressUpdate(pos)
+
+                    // Throttle Room DB persistence to once every 8s instead of 4x/second (massive flash/CPU battery savings!)
+                    val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                    if (pos > 0L && nowElapsed - lastSavedProgressElapsedMs >= 8_000L) {
+                        lastSavedProgressElapsedMs = nowElapsed
+                        onProgressUpdate(pos)
+                    }
 
                     // For partial/pending downloads at the end of downloaded bytes: hold cleanly instead of
                     // jumping backwards to 0:00 so the user never loses their place!
@@ -1394,9 +1457,9 @@ fun VideoPlayerView(
                             "Reached downloaded limit (${formatVideoTime(pos)}). Tap Skip +15s or Retry as more bytes download."
                     }
 
-                    val notifBucket = pos / 5000L
-                    if (notifBucket != lastNotifSec) {
-                        lastNotifSec = notifBucket
+                    val notifBucket = pos / 30_000L
+                    if (notifBucket != lastNotifBucket) {
+                        lastNotifBucket = notifBucket
                         postComposeVideoNotification(true, pos)
                     }
 
@@ -1408,7 +1471,14 @@ fun VideoPlayerView(
                 }
             } catch (_: Exception) {
             }
-            delay(250L)
+            val sleepMs = when {
+                !isPlaying -> 1_600L
+                showControls || (abPointA != null && abPointB != null) -> 350L
+                subtitlesEnabled || isPartialDownloadStream -> 500L
+                ecoMode -> 2_000L
+                else -> 1_400L
+            }
+            delay(sleepMs)
         }
     }
 
@@ -1783,16 +1853,17 @@ fun VideoPlayerView(
                                     val renderersFactory = DefaultRenderersFactory(ctx)
                                         .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
                                         .setEnableDecoderFallback(true)
-                                    // Memory-safe 3-hour HD/4K movie LoadControl: caps native buffer at 24 MB
-                                    // so long movies never OOM, starve, or cut off midway.
+                                    // RAM-adaptive 3-hour movie LoadControl: scales native buffer cleanly for 2GB/3GB/Flagship phones
+                                    // with zero wasted back-buffer so movies stay smooth without OOM or excess battery drain.
                                     val loadControl = DefaultLoadControl.Builder()
                                         .setBufferDurationsMs(
-                                            /* minBufferMs = */ 10_000,
-                                            /* maxBufferMs = */ 35_000,
+                                            /* minBufferMs = */ com.example.helpers.HybridPerformanceGuard.videoMinBufferMs(ctx),
+                                            /* maxBufferMs = */ com.example.helpers.HybridPerformanceGuard.videoMaxBufferMs(ctx),
                                             /* bufferForPlaybackMs = */ 1_000,
                                             /* bufferForPlaybackAfterRebufferMs = */ 2_000
                                         )
-                                        .setTargetBufferBytes(24 * 1024 * 1024)
+                                        .setTargetBufferBytes(com.example.helpers.HybridPerformanceGuard.videoTargetBufferBytes(ctx))
+                                        .setBackBuffer(0, false)
                                         .setPrioritizeTimeOverSizeThresholds(false)
                                         .build()
                                     val movieAudioAttributes = Media3AudioAttributes.Builder()

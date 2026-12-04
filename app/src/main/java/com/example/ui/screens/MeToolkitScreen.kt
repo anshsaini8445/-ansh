@@ -11,6 +11,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,6 +71,7 @@ import com.example.ui.theme.HybridGold
 import com.example.ui.theme.StudioThemes
 import com.example.viewmodel.PlayerViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -177,6 +185,7 @@ fun MeToolkitScreen(
     val visualizer3DEnabled by viewModel.visualizer3DEnabled.collectAsState()
     val selected3DThemeName by viewModel.active3DMusicTheme.collectAsState()
     val shakeToSkipEnabled by viewModel.doubleShakeEnabled.collectAsState()
+    val ultraBatterySaverEnabled by viewModel.ultraBatterySaverEnabled.collectAsState()
     val companionEnabled by viewModel.companionEnabled.collectAsState()
     val selectedCompanionName by viewModel.companionBreed.collectAsState()
     val companionSizeDp by viewModel.companionSizeDp.collectAsState()
@@ -518,6 +527,27 @@ fun MeToolkitScreen(
                                 onClick = onOpenNotificationStudio
                             )
                         }
+                        item(key = "simple_battery_saver") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.BatterySaver,
+                                title = if (isHindi) "अल्ट्रा बैटरी सेवर (Eco Engine)" else "Ultra Battery Saver (Eco Engine)",
+                                subtitle = com.example.helpers.HybridPerformanceGuard.deviceProfileLabel(context, isHindi),
+                                iconTint = if (ultraBatterySaverEnabled) Color(0xFF00E676) else simpleMuted,
+                                testTag = "me_top_battery_saver_card",
+                                onClick = { viewModel.setUltraBatterySaverEnabled(!ultraBatterySaverEnabled) },
+                                trailing = {
+                                    Switch(
+                                        checked = ultraBatterySaverEnabled,
+                                        onCheckedChange = { viewModel.setUltraBatterySaverEnabled(it) },
+                                        modifier = Modifier.testTag("me_top_battery_saver_switch"),
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.Black,
+                                            checkedTrackColor = Color(0xFF00E676)
+                                        )
+                                    )
+                                }
+                            )
+                        }
                         item(key = "simple_shake") {
                             SimpleMeListRow(
                                 icon = Icons.Default.Vibration,
@@ -620,142 +650,97 @@ fun MeToolkitScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(top = 8.dp, bottom = 160.dp)
                 ) {
-                    // 1. SLEEK HERO BRANDING CARD — HYBRID PLAYER ORIGINAL FEATURES
-                    item {
+                    // 1. GRAND HYBRID PLAYER ALL-FEATURES SHOWCASE BANNER (Smooth Bit-by-Bit Auto Carousel + Expand All 12)
+                    item(key = "me_top_hybrid_showcase") {
+                        HybridPlayerFeatureShowcaseCard(
+                            isHindi = isHindi,
+                            simpleModeEnabled = simpleModeEnabled,
+                            themesCount = StudioThemes.size,
+                            mascotsCount = CompanionBreed.entries.size,
+                            onOpenEngineInfo = { activeBottomModal = "engine_info" },
+                            onOpenMp3Converter = onOpenMp3Converter,
+                            onOpenVisualizer = { subScreen = MeSubScreen.VISUALIZER_3D_SETTINGS },
+                            onOpenMascots = { subScreen = MeSubScreen.COMPANION_GALLERY },
+                            onOpenTurboShare = onOpenTurboShare,
+                            onOpenSyncParty = onOpenSyncMusicParty,
+                            onOpenStatusSaver = onOpenStatusSaver,
+                            onOpenNetworkStream = { subScreen = MeSubScreen.NETWORK_STREAM_STUDIO },
+                            onOpenPrivacyVault = onOpenPrivacyVault,
+                            onOpenCleanerHub = onOpenCleanerHub,
+                            onOpenThemes = { subScreen = MeSubScreen.THEMES_GALLERY },
+                            onOpenPdfReader = onOpenPdfReader
+                        )
+                    }
+
+                    // 1A. 1-TAP ULTRA BATTERY SAVER & LOW-RAM SMOOTH ECO ENGINE CARD
+                    item(key = "me_top_battery_saver_card") {
                         LiquidGlassBox(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 24.dp,
-                            tintColor = if (simpleModeEnabled) Color(0xFF38BDF8) else HybridEmerald,
-                            glassAlpha = 0.24f
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("me_top_battery_saver_card"),
+                            cornerRadius = 20.dp,
+                            tintColor = if (ultraBatterySaverEnabled) Color(0xFF00E676) else Color(0xFF38BDF8),
+                            glassAlpha = if (ultraBatterySaverEnabled) 0.24f else 0.15f,
+                            isActive = ultraBatterySaverEnabled,
+                            onClick = { viewModel.setUltraBatterySaverEnabled(!ultraBatterySaverEnabled) }
                         ) {
-                            Column(
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 15.dp, vertical = 14.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.ic_app_custom_logo),
-                                        contentDescription = "Hybrid Player",
-                                        contentScale = ContentScale.Crop,
+                                    Box(
                                         modifier = Modifier
-                                            .size(58.dp)
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .border(
-                                                1.8.dp,
-                                                Brush.linearGradient(listOf(HybridEmerald, HybridCyan)),
-                                                RoundedCornerShape(16.dp)
-                                            )
-                                    )
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                (if (ultraBatterySaverEnabled) Color(0xFF00E676) else Color(0xFF38BDF8))
+                                                    .copy(alpha = 0.20f)
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.BatterySaver,
+                                            contentDescription = "Ultra Battery Saver",
+                                            tint = if (ultraBatterySaverEnabled) Color(0xFF00E676) else Color(0xFF38BDF8),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = if (isHindi) "हाइब्रिड प्लेयर" else "Hybrid Player",
-                                                color = Color.White,
-                                                fontWeight = FontWeight.Black,
-                                                fontSize = 23.sp,
-                                                letterSpacing = 0.2.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(50))
-                                                    .background(
-                                                        if (simpleModeEnabled) Color(0xFF38BDF8).copy(alpha = 0.20f)
-                                                        else HybridEmerald.copy(alpha = 0.20f)
-                                                    )
-                                                    .border(
-                                                        1.dp,
-                                                        if (simpleModeEnabled) Color(0xFF38BDF8) else HybridEmerald,
-                                                        RoundedCornerShape(50)
-                                                    )
-                                                    .clickable { subScreen = MeSubScreen.SIMPLE_MODE_FOLDER }
-                                                    .padding(horizontal = 9.dp, vertical = 3.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (simpleModeEnabled) {
-                                                        if (isHindi) "सरल मोड ✓" else "Simple ON"
-                                                    } else {
-                                                        if (isHindi) "प्रो इंजन ⚡" else "Pro Engine"
-                                                    },
-                                                    color = if (simpleModeEnabled) Color(0xFF7DD3FC) else HybridEmerald,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 10.sp
-                                                )
-                                            }
-                                        }
-                                        Spacer(modifier = Modifier.height(2.dp))
                                         Text(
-                                            text = if (isHindi) {
-                                                "अल्ट्रा HD वीडियो • बैकग्राउंड ऑडियो • प्राइवेट वॉल्ट • रडार शेयर"
-                                            } else {
-                                                "Ultra HD Engine • BG Audio • Private Vault • Radar Share"
-                                            },
-                                            color = if (simpleModeEnabled) Color(0xFF94A3B8) else HybridCyan,
+                                            text = if (isHindi) "अल्ट्रा बैटरी सेवर (Eco Engine)" else "Ultra Battery Saver (Eco Engine)",
+                                            color = Color.White,
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 11.5.sp,
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = com.example.helpers.HybridPerformanceGuard.deviceProfileLabel(context, isHindi),
+                                            color = if (ultraBatterySaverEnabled) Color(0xFF80FFB9) else Color.White.copy(alpha = 0.72f),
+                                            fontSize = 11.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
-
-                                // 4 Crisp Clickable App Highlight Chips
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    data class AppHighlightPill(
-                                        val icon: String,
-                                        val label: String,
-                                        val tint: Color,
-                                        val onClick: () -> Unit
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = ultraBatterySaverEnabled,
+                                    onCheckedChange = { viewModel.setUltraBatterySaverEnabled(it) },
+                                    modifier = Modifier.testTag("me_top_battery_saver_switch"),
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.Black,
+                                        checkedTrackColor = Color(0xFF00E676)
                                     )
-                                    val pills = listOf(
-                                        AppHighlightPill("⚡", if (isHindi) "8K/4K इंजन" else "8K/4K Engine", HybridEmerald) { activeBottomModal = "engine_info" },
-                                        AppHighlightPill("🎧", if (isHindi) "BG ऑडियो + MP3" else "BG Audio + MP3", HybridCyan) { onOpenMp3Converter() },
-                                        AppHighlightPill("🔊", if (isHindi) "200% बूस्ट + EQ" else "200% Boost + EQ", Color(0xFFFFD54F)) { subScreen = MeSubScreen.VISUALIZER_3D_SETTINGS },
-                                        AppHighlightPill("🎨", if (isHindi) "${StudioThemes.size} थीम्स" else "${StudioThemes.size} Themes", Color(0xFFB388FF)) { subScreen = MeSubScreen.THEMES_GALLERY }
-                                    )
-                                    pills.forEach { p ->
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .background(
-                                                    if (simpleModeEnabled) Color(0xFF1E2430) else p.tint.copy(alpha = 0.14f)
-                                                )
-                                                .border(
-                                                    1.dp,
-                                                    if (simpleModeEnabled) Color(0xFF334155) else p.tint.copy(alpha = 0.55f),
-                                                    RoundedCornerShape(50)
-                                                )
-                                                .clickable { p.onClick() }
-                                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            Text(text = p.icon, fontSize = 11.sp)
-                                            Text(
-                                                text = p.label,
-                                                color = Color.White,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 11.sp,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                }
+                                )
                             }
                         }
                     }
@@ -3161,3 +3146,387 @@ private fun SimpleMeListRow(
         }
     }
 }
+
+private data class ShowcaseFeatureItem(
+    val icon: ImageVector,
+    val title: String,
+    val subtitle: String,
+    val tint: Color,
+    val testTag: String,
+    val onClick: () -> Unit
+)
+
+@Composable
+private fun HybridPlayerFeatureShowcaseCard(
+    isHindi: Boolean,
+    simpleModeEnabled: Boolean,
+    themesCount: Int,
+    mascotsCount: Int,
+    onOpenEngineInfo: () -> Unit,
+    onOpenMp3Converter: () -> Unit,
+    onOpenVisualizer: () -> Unit,
+    onOpenMascots: () -> Unit,
+    onOpenTurboShare: () -> Unit,
+    onOpenSyncParty: () -> Unit,
+    onOpenStatusSaver: () -> Unit,
+    onOpenNetworkStream: () -> Unit,
+    onOpenPrivacyVault: () -> Unit,
+    onOpenCleanerHub: () -> Unit,
+    onOpenThemes: () -> Unit,
+    onOpenPdfReader: () -> Unit
+) {
+    val allFeatures = remember(isHindi, themesCount, mascotsCount) {
+        listOf(
+            // Page 1: Video & Audio Power
+            ShowcaseFeatureItem(
+                icon = Icons.Default.PlayCircleFilled,
+                title = if (isHindi) "8K/4K वीडियो" else "8K/4K Video",
+                subtitle = if (isHindi) "25+ प्रो टूल्स • PIP" else "25+ Pro Tools • PIP",
+                tint = HybridEmerald,
+                testTag = "showcase_8k_video",
+                onClick = onOpenEngineInfo
+            ),
+            ShowcaseFeatureItem(
+                icon = Icons.Default.Headphones,
+                title = if (isHindi) "BG ऑडियो + MP3" else "BG Audio & MP3",
+                subtitle = if (isHindi) "लॉक प्ले • कन्वर्टर" else "Lock Play • Convert",
+                tint = HybridCyan,
+                testTag = "showcase_bg_audio",
+                onClick = onOpenMp3Converter
+            ),
+            ShowcaseFeatureItem(
+                icon = Icons.Default.Equalizer,
+                title = if (isHindi) "200% बूस्ट + EQ" else "200% Boost & EQ",
+                subtitle = if (isHindi) "3D बेस • 15 विज़ुअल" else "3D Bass • 15 Visuals",
+                tint = Color(0xFFFFD54F),
+                testTag = "showcase_eq_boost",
+                onClick = onOpenVisualizer
+            ),
+            ShowcaseFeatureItem(
+                icon = Icons.Default.Pets,
+                title = if (isHindi) "$mascotsCount 3D गुड्डा" else "$mascotsCount 3D Mascots",
+                subtitle = if (isHindi) "लाइव बीट डांस स्टेज" else "Live Beat Stage",
+                tint = Color(0xFFFF80AB),
+                testTag = "showcase_mascots",
+                onClick = onOpenMascots
+            ),
+            // Page 2: Share, Party & Reels
+            ShowcaseFeatureItem(
+                icon = Icons.Default.Share,
+                title = if (isHindi) "हाइब्रिड शेयर" else "Hybrid Share",
+                subtitle = if (isHindi) "ऑफ़लाइन QR व रडार" else "Offline QR & Radar",
+                tint = Color(0xFF00E676),
+                testTag = "showcase_hybrid_share",
+                onClick = onOpenTurboShare
+            ),
+            ShowcaseFeatureItem(
+                icon = Icons.Default.SpeakerGroup,
+                title = if (isHindi) "सिंक म्यूज़िक पार्टी" else "Sync Music Party",
+                subtitle = if (isHindi) "1 होस्ट + 5 फ़ोन" else "1 Host + 5 Phones",
+                tint = Color(0xFF40C4FF),
+                testTag = "showcase_sync_party",
+                onClick = onOpenSyncParty
+            ),
+            ShowcaseFeatureItem(
+                icon = Icons.Default.SlowMotionVideo,
+                title = if (isHindi) "स्टेटस रील्स" else "Status Reels",
+                subtitle = if (isHindi) "HD सेव • रीपोस्ट" else "Full HD • Save",
+                tint = Color(0xFFFF6E40),
+                testTag = "showcase_status_reels",
+                onClick = onOpenStatusSaver
+            ),
+            ShowcaseFeatureItem(
+                icon = Icons.Default.LiveTv,
+                title = if (isHindi) "नेटवर्क स्ट्रीम" else "Network Stream",
+                subtitle = if (isHindi) "4K URL • 8 चैनल" else "4K URL • 8 Channels",
+                tint = HybridGold,
+                testTag = "showcase_network_stream",
+                onClick = onOpenNetworkStream
+            ),
+            // Page 3: Vault, Cleaner, Themes & Tools
+            ShowcaseFeatureItem(
+                icon = Icons.Default.Lock,
+                title = if (isHindi) "प्राइवेट वॉल्ट" else "Private Vault",
+                subtitle = if (isHindi) "PIN सुरक्षित मीडिया" else "PIN Locked Media",
+                tint = Color(0xFFFFCA28),
+                testTag = "showcase_vault",
+                onClick = onOpenPrivacyVault
+            ),
+            ShowcaseFeatureItem(
+                icon = Icons.Default.CleaningServices,
+                title = if (isHindi) "क्लीनर व बिन" else "Cleaner & Bin",
+                subtitle = if (isHindi) "30 दिन सेफ़ रिकवरी" else "30-Day Safe Bin",
+                tint = Color(0xFF69F0AE),
+                testTag = "showcase_cleaner",
+                onClick = onOpenCleanerHub
+            ),
+            ShowcaseFeatureItem(
+                icon = Icons.Default.ColorLens,
+                title = if (isHindi) "$themesCount थीम्स" else "$themesCount Themes",
+                subtitle = if (isHindi) "सिंपल मोड • लुक" else "Simple Mode • UI",
+                tint = Color(0xFFB388FF),
+                testTag = "showcase_themes",
+                onClick = onOpenThemes
+            ),
+            ShowcaseFeatureItem(
+                icon = Icons.Default.PictureAsPdf,
+                title = if (isHindi) "PDF व प्रो टूल्स" else "PDF & Pro Tools",
+                subtitle = if (isHindi) "शेक स्किप • 25 भाषा" else "Shake • 25 Langs",
+                tint = Color(0xFFFF5252),
+                testTag = "showcase_pdf_tools",
+                onClick = onOpenPdfReader
+            )
+        )
+    }
+
+    val pages = remember(allFeatures) { allFeatures.chunked(4) }
+    val pageLabels = remember(isHindi) {
+        if (isHindi) {
+            listOf("वीडियो और ऑडियो पावर", "शेयर, पार्टी और रील्स", "वॉल्ट, क्लीनर और टूल्स")
+        } else {
+            listOf("Video & Audio Power", "Share, Party & Reels", "Vault, Cleaner & Tools")
+        }
+    }
+
+    var activePage by remember { mutableIntStateOf(0) }
+    var showAllExpanded by remember { mutableStateOf(false) }
+
+    // Smooth lightweight bit-by-bit auto showcase (battery-safe 3.2s cadence, pauses when expanded)
+    LaunchedEffect(showAllExpanded, pages.size) {
+        if (!showAllExpanded && pages.size > 1) {
+            while (true) {
+                delay(3200L)
+                activePage = (activePage + 1) % pages.size
+            }
+        }
+    }
+
+    LiquidGlassBox(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("hybrid_feature_showcase_banner"),
+        cornerRadius = 24.dp,
+        tintColor = if (simpleModeEnabled) Color(0xFF38BDF8) else HybridEmerald,
+        glassAlpha = 0.24f
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
+            // Top Brand Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_app_custom_logo),
+                    contentDescription = "Hybrid Player",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .border(
+                            1.8.dp,
+                            Brush.linearGradient(listOf(HybridEmerald, HybridCyan)),
+                            RoundedCornerShape(15.dp)
+                        )
+                        .clickable { onOpenEngineInfo() }
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isHindi) "हाइब्रिड प्लेयर" else "Hybrid Player",
+                            color = Color.White,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 21.sp,
+                            letterSpacing = 0.2.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(HybridEmerald.copy(alpha = 0.20f))
+                                .border(1.dp, HybridEmerald.copy(alpha = 0.85f), RoundedCornerShape(50))
+                                .clickable { showAllExpanded = !showAllExpanded }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                .testTag("showcase_toggle_all_btn"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = if (showAllExpanded) {
+                                    if (isHindi) "स्लाइड" else "Auto"
+                                } else {
+                                    if (isHindi) "सभी 12" else "All 12"
+                                },
+                                color = HybridEmerald,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 10.5.sp
+                            )
+                            Icon(
+                                imageVector = if (showAllExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = if (showAllExpanded) "Collapse features" else "Expand all features",
+                                tint = HybridEmerald,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (isHindi) "ऑल-इन-वन प्रो मीडिया, शेयर व पार्टी स्टूडियो" else "All-in-One Pro Media, Share & Party Studio",
+                        color = HybridCyan,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (showAllExpanded) {
+                // Full 12-Feature Grid (6 crisp rows x 2 columns)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    allFeatures.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            pair.forEach { feature ->
+                                ShowcaseMiniTile(
+                                    feature = feature,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Smooth "Thoda-Thoda Karke" Rotating 2x2 Spotlight Pages (shows 4 crisp functions at a time)
+                AnimatedContent(
+                    targetState = activePage.coerceIn(0, pages.lastIndex),
+                    transitionSpec = {
+                        (fadeIn(animationSpec = tween(360)) + slideInHorizontally(animationSpec = tween(360)) { it / 8 })
+                            .togetherWith(fadeOut(animationSpec = tween(240)) + slideOutHorizontally(animationSpec = tween(240)) { -it / 8 })
+                    },
+                    label = "hybrid_showcase_pages"
+                ) { pageIdx ->
+                    val pageItems = pages[pageIdx]
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pageItems.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                pair.forEach { feature ->
+                                    ShowcaseMiniTile(
+                                        feature = feature,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Category Indicator + Interactive Page Dots (Tap any dot to switch immediately)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "${activePage + 1}/${pages.size} • ${pageLabels.getOrElse(activePage) { "" }}",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        pages.indices.forEach { idx ->
+                            val isSelected = idx == activePage
+                            Box(
+                                modifier = Modifier
+                                    .height(7.dp)
+                                    .width(if (isSelected) 22.dp else 7.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (isSelected) HybridEmerald else Color.White.copy(alpha = 0.28f)
+                                    )
+                                    .clickable { activePage = idx }
+                                    .testTag("showcase_page_dot_$idx")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShowcaseMiniTile(
+    feature: ShowcaseFeatureItem,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .heightIn(min = 50.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(feature.tint.copy(alpha = 0.12f))
+            .border(1.dp, feature.tint.copy(alpha = 0.42f), RoundedCornerShape(14.dp))
+            .clickable(onClick = feature.onClick)
+            .padding(horizontal = 9.dp, vertical = 8.dp)
+            .testTag(feature.testTag),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(feature.tint.copy(alpha = 0.22f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = feature.icon,
+                contentDescription = feature.title,
+                tint = feature.tint,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = feature.title,
+                color = Color.White,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = feature.subtitle,
+                color = Color.White.copy(alpha = 0.72f),
+                fontWeight = FontWeight.Medium,
+                fontSize = 9.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+

@@ -109,7 +109,7 @@
         <receiver
             android:name="com.example.helpers.MediaNotificationReceiver"
             android:enabled="true"
-            android:exported="false">
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
                 <action android:name="com.example.action.MEDIA_SHUFFLE" />

@@ -28,6 +28,8 @@ object PermanentDeleteHelper {
     @Volatile
     private var cachedRecycledIds: Set<String>? = null
     @Volatile
+    private var cachedRecycledPaths: Set<String>? = null
+    @Volatile
     private var cachedPermDeletedIds: Set<String>? = null
     @Volatile
     private var cachedPermDeletedPaths: Set<String>? = null
@@ -277,11 +279,20 @@ object PermanentDeleteHelper {
             }
             if (mediaPath in permPaths) return true
         }
-        val recycledIds = cachedRecycledIds ?: getRecycledItems(context)
+        val recycledItems by lazy { getRecycledItems(context) }
+        val recycledIds = cachedRecycledIds ?: recycledItems
             .map { it.mediaItem.id }
             .toSet()
             .also { cachedRecycledIds = it }
-        return mediaId in recycledIds
+        if (mediaId in recycledIds) return true
+        if (!mediaPath.isNullOrBlank()) {
+            val recycledPaths = cachedRecycledPaths ?: recycledItems
+                .mapNotNull { it.mediaItem.path.takeIf { p -> p.isNotBlank() } }
+                .toSet()
+                .also { cachedRecycledPaths = it }
+            if (mediaPath in recycledPaths) return true
+        }
+        return false
     }
 
     private fun saveRecycledItems(context: Context, items: List<RecycledMediaItem>) {
@@ -310,5 +321,6 @@ object PermanentDeleteHelper {
             .putString(KEY_RECYCLED_ITEMS, array.toString())
             .apply()
         cachedRecycledIds = items.map { it.mediaItem.id }.toSet()
+        cachedRecycledPaths = items.mapNotNull { it.mediaItem.path.takeIf { p -> p.isNotBlank() } }.toSet()
     }
 }

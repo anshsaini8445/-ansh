@@ -154,6 +154,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        try {
+            com.example.helpers.HybridPerformanceGuard.init(applicationContext)
+            com.example.ui.components.AlbumArtBitmapCache.configureForDevice(applicationContext)
+        } catch (_: Throwable) {
+        }
         handleNotificationLaunchIntent(intent)
         syncOrientationWithSystemSetting(isVideoPlayerActive = false)
         try {
@@ -383,7 +388,14 @@ class MainActivity : ComponentActivity() {
                     val isPipMicroWindow = maxHeight < 215.dp || maxWidth < 230.dp
                     val isCompactSplitScreen = !isPipMicroWindow && maxHeight < 430.dp
 
-                    if (simpleModeEnabled) {
+                    if (currentScreen == ActiveScreen.VideoPlayer) {
+                        // Zero GPU/OLED overdraw during movie playback: pure black canvas behind fullscreen video
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black)
+                        )
+                    } else if (simpleModeEnabled) {
                         // Simple Mode Clean Flat MX/PLAYit Backdrop
                         Box(
                             modifier = Modifier
@@ -2149,6 +2161,7 @@ class MainActivity : ComponentActivity() {
                     }
                     val liveBeatEnergy by viewModel.beatEnergy.collectAsState()
                     val mascotStateSnapshot by viewModel.mascotState.collectAsState()
+                    val ultraBatterySaverEnabled by viewModel.ultraBatterySaverEnabled.collectAsState()
                     LaunchedEffect(isAnyAudioOrVideoPlaying) {
                         viewModel.dispatchMascotPlaybackEvent(
                             com.example.helpers.MascotPlaybackEvent.SyncPlaybackFlag(isAnyAudioOrVideoPlaying)
@@ -2168,10 +2181,10 @@ class MainActivity : ComponentActivity() {
                             bottomClearanceDp = dynamicMascotClearance,
                             danceModeId = companionDanceMode,
                             auraEffectId = companionAuraEffect,
-                            autoWalkEnabled = companionAutoWalk,
+                            autoWalkEnabled = companionAutoWalk && !ultraBatterySaverEnabled,
                             animSpeedMultiplier = companionAnimSpeed,
                             beatEnergy = liveBeatEnergy,
-                            tiltGravityEnabled = (currentScreen != ActiveScreen.VideoPlayer),
+                            tiltGravityEnabled = (currentScreen != ActiveScreen.VideoPlayer) && !ultraBatterySaverEnabled,
                             shakeSpinTriggerNonce = mascotShakeSpinNonce,
                             mascotStateSnapshot = mascotStateSnapshot,
                             onMascotStateEvent = { viewModel.dispatchMascotPlaybackEvent(it) },
@@ -2312,10 +2325,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        try {
+            viewModel.onAppResumedToForeground()
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         try {
             viewModel.onAppMinimizedToBackground()
+        } catch (_: Throwable) {
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        try {
+            com.example.ui.components.AlbumArtBitmapCache.trimMemory(level)
         } catch (_: Throwable) {
         }
     }
@@ -2381,6 +2410,7 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
     }
 
     LaunchedEffect(miniVideoViewRef, isMiniPlaying) {
+        var lastMiniSavedMs = 0L
         while (isMiniPlaying) {
             try {
                 val vv = miniVideoViewRef
@@ -2388,12 +2418,16 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                     val pos = vv.currentPosition.toLong()
                     if (pos > 0L) {
                         currentPosMs = pos
-                        onProgressUpdate(pos)
+                        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                        if (nowElapsed - lastMiniSavedMs >= 5_000L) {
+                            lastMiniSavedMs = nowElapsed
+                            onProgressUpdate(pos)
+                        }
                     }
                 }
             } catch (_: Exception) {
             }
-            kotlinx.coroutines.delay(1000L)
+            kotlinx.coroutines.delay(1500L)
         }
     }
 

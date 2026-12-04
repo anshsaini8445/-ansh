@@ -403,10 +403,10 @@ fun SyncMusicPartyScreen(
         }
     }
 
-    // Always run live radar discovery on Sync Music Party Home, Join screen, and Host QR waiting screen!
+    // Run live radar discovery ONLY on Join screen or Host QR waiting screen (not idle Home screen)
     val isHostQrWaitingScreen = role == SyncPartyRole.HOST && (showHostQrExpanded || connectedGuests.isEmpty())
     LaunchedEffect(showJoinPanel, role, isHostQrWaitingScreen, hasBtPermission, hasWifiPermission, hasLocationPermission) {
-        if (role == SyncPartyRole.IDLE || isHostQrWaitingScreen) {
+        if ((showJoinPanel && role == SyncPartyRole.IDLE) || isHostQrWaitingScreen) {
             HybridSyncMusicEngine.startDiscoveringParties(context)
             pairedBtDevices = HybridSyncMusicEngine.getPairedBluetoothDevices(context)
         } else {
@@ -414,11 +414,15 @@ fun SyncMusicPartyScreen(
         }
     }
 
-    BackHandler {
+    fun handleSyncBackNavigation() {
         when {
             showSequentialPermWizard -> {
                 showSequentialPermWizard = false
                 pendingActionAfterPerm = null
+            }
+            role == SyncPartyRole.HOST && connectedGuests.isEmpty() -> {
+                HybridSyncMusicEngine.stopParty()
+                showHostQrExpanded = false
             }
             showJoinPanel && role == SyncPartyRole.IDLE -> {
                 showJoinPanel = false
@@ -427,6 +431,10 @@ fun SyncMusicPartyScreen(
                 onBackClick()
             }
         }
+    }
+
+    BackHandler {
+        handleSyncBackNavigation()
     }
 
     val screenBgModifier = if (isSimpleMode) {
@@ -446,7 +454,7 @@ fun SyncMusicPartyScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Top Header
+        // Ultra-Clean Minimal Top Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -455,20 +463,7 @@ fun SyncMusicPartyScreen(
         ) {
             if (isSimpleMode) {
                 IconButton(
-                    onClick = {
-                        when {
-                            showSequentialPermWizard -> {
-                                showSequentialPermWizard = false
-                                pendingActionAfterPerm = null
-                            }
-                            showJoinPanel && role == SyncPartyRole.IDLE -> {
-                                showJoinPanel = false
-                            }
-                            else -> {
-                                onBackClick()
-                            }
-                        }
-                    },
+                    onClick = { handleSyncBackNavigation() },
                     modifier = Modifier.size(44.dp)
                 ) {
                     Icon(
@@ -485,41 +480,21 @@ fun SyncMusicPartyScreen(
                     iconSize = 20.dp,
                     tintColor = HybridCyan,
                     glowColor = HybridCyan,
-                    onClick = {
-                        when {
-                            showSequentialPermWizard -> {
-                                showSequentialPermWizard = false
-                                pendingActionAfterPerm = null
-                            }
-                            showJoinPanel && role == SyncPartyRole.IDLE -> {
-                                showJoinPanel = false
-                            }
-                            else -> {
-                                onBackClick()
-                            }
-                        }
-                    }
+                    onClick = { handleSyncBackNavigation() }
                 )
             }
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (isHindi) "सिंक म्यूज़िक पार्टी" else "Sync Music Party",
-                    color = Color.White,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 19.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = if (isHindi) "1 होस्ट + 5 फ़ोन • सराउंड स्प्लिट • ज़ीरो-ड्रिफ्ट" else "1 Host + 5 Phones • Surround L/R • Zero-Drift Sync",
-                    color = if (isSimpleMode) simpleMuted else HybridCyan.copy(alpha = 0.85f),
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (role == SyncPartyRole.HOST && connectedGuests.size < HybridSyncMusicEngine.MAX_GUEST_DEVICES) {
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = if (isHindi) "सिंक म्यूज़िक पार्टी" else "Sync Music Party",
+                color = Color.White,
+                fontWeight = FontWeight.Black,
+                fontSize = 19.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            // Show QR+ & END controls ONLY during an active connected Host party session
+            if (role == SyncPartyRole.HOST && connectedGuests.isNotEmpty() && connectedGuests.size < HybridSyncMusicEngine.MAX_GUEST_DEVICES) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
@@ -532,7 +507,7 @@ fun SyncMusicPartyScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Icon(Icons.Default.QrCode2, contentDescription = "Show QR", tint = HybridEmerald, modifier = Modifier.size(14.dp))
                         Text(
-                            text = if (showHostQrExpanded) (if (isHindi) "छिपाएँ" else "Hide") else "QR +",
+                            text = if (showHostQrExpanded) (if (isHindi) "बंद" else "Deck") else "QR +",
                             color = HybridEmerald,
                             fontWeight = FontWeight.Black,
                             fontSize = 11.sp
@@ -541,7 +516,7 @@ fun SyncMusicPartyScreen(
                 }
                 Spacer(modifier = Modifier.width(6.dp))
             }
-            if (role != SyncPartyRole.IDLE) {
+            if (role == SyncPartyRole.HOST && connectedGuests.isNotEmpty()) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
@@ -1760,72 +1735,16 @@ fun SyncMusicPartyScreen(
                 }
 
                 // =============================================================
-                // ROLE 0: CLEAN HOME CHOICE (HOST PARTY vs JOIN PARTY)
+                // ROLE 0: CLEAN HOME CHOICE (HOST PARTY vs JOIN PARTY + LIVE RADAR)
                 // =============================================================
                 else -> {
-                    item(key = "sync_home_hero") {
-                        LiquidGlassBox(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 24.dp,
-                            tintColor = HybridEmerald,
-                            glassAlpha = 0.22f
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(50.dp)
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(Brush.linearGradient(listOf(HybridEmerald, HybridCyan))),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.SpeakerGroup,
-                                            contentDescription = null,
-                                            tint = Color.Black,
-                                            modifier = Modifier.size(28.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = if (isHindi) "मल्टी-फ़ोन लाइव म्यूज़िक शेयरिंग" else "Multi-Phone Live Sync Party",
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Black,
-                                            fontSize = 16.5.sp
-                                        )
-                                        Text(
-                                            text = if (isHindi) "1 होस्ट + 5 गेस्ट फ़ोन • बिना इंटरनेट • केवल Hybrid Player"
-                                            else "1 Host + up to 5 Guest Phones • Offline • Hybrid Player Only",
-                                            color = HybridCyan,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.5.sp
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = if (isHindi) "एक फ़ोन में जो गाना बजेगा, वही गाना एक साथ 5 दोस्तों के फ़ोन में बिल्कुल सिंक होकर बजेगा — लाइव QR कोड या कॉम्पैक्ट रडार से तुरंत जुड़ें!"
-                                    else "Play any audio or video on your phone and stream it in tight beat-sync to up to 5 friends' phones via Live QR Code or Compact Radar.",
-                                    color = Color.White.copy(alpha = 0.80f),
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 18.sp
-                                )
-                            }
-                        }
-                    }
-
                     // HOST & JOIN Big Hero Action Cards
                     item(key = "sync_home_role_cards") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            // HOST CARD -> Sequential 1-by-1 permissions -> Opens Single Live Square QR (Zero Radar)!
+                            // HOST CARD -> Sequential 1-by-1 permissions -> Opens Single Live Square QR + Radar!
                             LiquidGlassBox(
                                 modifier = Modifier
                                     .weight(1f)
@@ -1879,7 +1798,7 @@ fun SyncMusicPartyScreen(
                                         fontSize = 15.5.sp
                                     )
                                     Text(
-                                        text = if (isHindi) "लाइव QR बनाएँ और 5 फ़ोन जोड़ें" else "Live QR Code • Up to 5 phones",
+                                        text = if (isHindi) "लाइव QR + रडार" else "Live QR Code + Radar",
                                         color = Color.White.copy(alpha = 0.72f),
                                         fontSize = 11.sp,
                                         textAlign = TextAlign.Center
@@ -1887,7 +1806,7 @@ fun SyncMusicPartyScreen(
                                 }
                             }
 
-                            // JOIN CARD -> Sequential 1-by-1 permissions (Wi-Fi -> Location -> Camera) -> Opens Mini Radar + Square QR Scanner!
+                            // JOIN CARD -> Sequential 1-by-1 permissions -> Opens Square QR Scanner + Radar!
                             LiquidGlassBox(
                                 modifier = Modifier
                                     .weight(1f)
@@ -1931,70 +1850,12 @@ fun SyncMusicPartyScreen(
                                         fontSize = 15.5.sp
                                     )
                                     Text(
-                                        text = if (isHindi) "रडार से टैप करें या QR स्कैन करें" else "1-Tap Radar or Live QR Scan",
+                                        text = if (isHindi) "स्कैनर + लाइव रडार" else "QR Scanner + Live Radar",
                                         color = Color.White.copy(alpha = 0.72f),
                                         fontSize = 11.sp,
                                         textAlign = TextAlign.Center
                                     )
                                 }
-                            }
-                        }
-                    }
-
-                    // Live Interactive Sonar Radar System right on the Sync Music Party Home screen!
-                    item(key = "sync_home_live_radar") {
-                        InteractiveSyncRadarSystem(
-                            discoveredParties = discoveredParties,
-                            isScanning = isScanningParties,
-                            isHindi = isHindi,
-                            isHostMode = false,
-                            onPartyTap = { party ->
-                                runWithCorePartyPermissions(forJoin = true) {
-                                    HybridSyncMusicEngine.connectFromRadarSmart(context, party)
-                                }
-                            },
-                            onRescan = {
-                                runWithCorePartyPermissions(forJoin = false) {
-                                    HybridSyncMusicEngine.startDiscoveringParties(context)
-                                }
-                            }
-                        )
-                    }
-
-                    // 3-Step Quick Guide Card
-                    item(key = "sync_how_it_works") {
-                        LiquidGlassBox(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 20.dp,
-                            tintColor = HybridGold,
-                            glassAlpha = 0.14f
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                Text(
-                                    text = if (isHindi) "कैसे चलाएं (3 आसान स्टेप्स):" else "How It Works (3 Simple Steps):",
-                                    color = HybridGold,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.sp
-                                )
-                                Text(
-                                    text = if (isHindi) {
-                                        "1. होस्ट फ़ोन पर Hotspot या Wi-Fi चालू करें और 'होस्ट बनें' दबाएँ — लाइव QR कोड तुरंत बन जाएगा।\n" +
-                                            "2. बाकी (1 से 5) फ़ोन में 'पार्टी जॉइन करें' दबाकर रडार पर फ़ोन टैप करें या QR कोड स्कैन करें।\n" +
-                                            "3. कनेक्ट होते ही QR हट जाएगा और सीधे ऑडियो/वीडियो गाने सभी 5 फ़ोन में साथ बजेंगे!"
-                                    } else {
-                                        "1. Turn on Hotspot or shared Wi-Fi on Host and tap 'Host Party' to show your Live QR Code.\n" +
-                                            "2. On up to 5 other phones, tap 'Join Party' and click the nearby phone on Radar or scan the QR.\n" +
-                                            "3. Once connected, QR closes automatically and you land straight on live Audio & Video sync!"
-                                    },
-                                    color = Color.White.copy(alpha = 0.82f),
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 17.sp
-                                )
                             }
                         }
                     }
@@ -2441,33 +2302,24 @@ private fun InteractiveSyncRadarSystem(
                         .background(if (discoveredParties.isNotEmpty()) HybridEmerald else radarAccent)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Column {
-                    Text(
-                        text = if (discoveredParties.isNotEmpty()) {
-                            if (isHindi) "लाइव रडार • ${discoveredParties.size} फ़ोन मिला (टैप करके जोड़ें)"
-                            else "Live Sonar Radar • ${discoveredParties.size} Phone Found (Tap to Connect)"
-                        } else if (isScanning) {
-                            if (isHindi) "लाइव रडार सिस्टम • पास के फ़ोन खोज रहे हैं..."
-                            else "Live Sonar Radar • Scanning nearby phones..."
-                        } else {
-                            if (isHindi) "लाइव रडार तैयार • 1-टैप कनेक्ट"
-                            else "Live Sonar Radar Ready • 1-Tap Connect"
-                        },
-                        color = Color.White,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 12.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (isHindi) "Wi-Fi • Hotspot • Bluetooth Auto-Radar (5 फ़ोन तक)"
-                        else "Wi-Fi • Hotspot • Bluetooth Auto-Radar (Up to 5 Phones)",
-                        color = radarAccent.copy(alpha = 0.82f),
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
+                Text(
+                    text = if (discoveredParties.isNotEmpty()) {
+                        if (isHindi) "रडार • ${discoveredParties.size} फ़ोन मिला"
+                        else "Radar • ${discoveredParties.size} Phone Found"
+                    } else if (isScanning) {
+                        if (isHindi) "रडार • पास के फ़ोन खोज रहे हैं..."
+                        else "Radar • Scanning nearby..."
+                    } else {
+                        if (isHindi) "रडार तैयार"
+                        else "Radar Ready"
+                    },
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
             }
 
             Spacer(modifier = Modifier.width(8.dp))

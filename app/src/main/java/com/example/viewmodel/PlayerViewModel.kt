@@ -851,6 +851,7 @@ class PlayerViewModel(application: Application) :
                 } else if (!state.isPlaying && _isPlaying.value) {
                     pauseMusicInternal(abandonFocus = false)
                 }
+                val isGuestEngineReady = isMediaPlayerPrepared || (bgExoPlayer != null && bgExoPlayer?.playbackState == androidx.media3.common.Player.STATE_READY)
                 val liveLocalPos = try {
                     mediaPlayer?.takeIf { isMediaPlayerPrepared }?.currentPosition?.toLong()
                         ?: bgExoPlayer?.currentPosition
@@ -861,19 +862,19 @@ class PlayerViewModel(application: Application) :
                 val driftSigned = state.positionMs - liveLocalPos
                 val absDrift = abs(driftSigned)
                 HybridSyncMusicEngine.reportGuestMeasuredDriftMs(driftSigned)
-                if (isMediaPlayerPrepared) {
+                if (isGuestEngineReady) {
                     when {
-                        state.forceHardSync || absDrift > 280L -> {
+                        state.forceHardSync || absDrift > 220L -> {
                             seekTo(state.positionMs)
                             applySpeedAndPitch(tempSpeedMultiplier = 1.0f)
                         }
-                        absDrift in 45L..280L && state.isPlaying -> {
-                            val ratio = ((absDrift - 45f) / 235f).coerceIn(0f, 1f)
-                            val delta = 0.015f + (ratio * 0.030f) // Smooth 1.5%..4.5% proportional PLL nudge
+                        absDrift in 22L..220L && state.isPlaying -> {
+                            val ratio = ((absDrift - 22f) / 198f).coerceIn(0f, 1f)
+                            val delta = 0.012f + (ratio * 0.036f) // Smooth 1.2%..4.8% proportional PLL nudge
                             val nudge = if (driftSigned > 0L) 1.0f + delta else 1.0f - delta
                             applySpeedAndPitch(tempSpeedMultiplier = nudge)
                         }
-                        absDrift < 35L -> {
+                        absDrift < 18L -> {
                             applySpeedAndPitch(tempSpeedMultiplier = 1.0f)
                         }
                     }
@@ -1067,12 +1068,50 @@ class PlayerViewModel(application: Application) :
 
     // --- Hardware Accelerometer Double-Shake Registration & Anti-Pocket / Anti-Walking Filter ---
     private var isShakeSensorRegistered = false
+    @Volatile
+    private var isAppInBackground = false
+
+    val ultraBatterySaverEnabled: StateFlow<Boolean> =
+        com.example.helpers.HybridPerformanceGuard.ultraBatterySaverEnabled
+
+    fun setUltraBatterySaverEnabled(enabled: Boolean) {
+        val app = getApplication<Application>()
+        com.example.helpers.HybridPerformanceGuard.setUltraBatterySaverEnabled(app, enabled)
+        com.example.ui.components.AlbumArtBitmapCache.configureForDevice(app)
+        updateShakeSensorRegistration()
+        syncVisualizerPowerState()
+    }
+
+    private fun syncVisualizerPowerState() {
+        val eco = com.example.helpers.HybridPerformanceGuard.isEcoModeActive(getApplication())
+        val shouldRunVisualizer = !isAppInBackground &&
+            !_isForegroundVideoActive.value &&
+            !eco &&
+            (_visualizer3DEnabled.value || _companionEnabled.value) &&
+            _isPlaying.value
+        try {
+            if (!shouldRunVisualizer) {
+                audioVisualizer?.enabled = false
+            } else if (audioVisualizer != null) {
+                audioVisualizer?.enabled = true
+            } else {
+                activeAudioSessionId()?.let { attachAudioVisualizer(it) }
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     private fun updateShakeSensorRegistration() {
-        val shouldListen = _doubleShakeEnabled.value || (_vaultUnlocked.value && _panicShakeVaultLock.value)
+        val eco = com.example.helpers.HybridPerformanceGuard.isEcoModeActive(getApplication())
+        val vaultShakeNeeded = _vaultUnlocked.value && _panicShakeVaultLock.value && !isAppInBackground
+        val musicShakeNeeded = _doubleShakeEnabled.value &&
+            !_isForegroundVideoActive.value &&
+            !eco &&
+            (!isAppInBackground || _isPlaying.value)
+        val shouldListen = vaultShakeNeeded || musicShakeNeeded
         try {
             if (shouldListen && !isShakeSensorRegistered && accelerometer != null) {
-                sensorManager?.registerListener(this, accelerometer, SensorManager.SENSOR_DELAY_UI)
+                sensorManager?.registerListener(this, accelerometer, SensorManager.SENSOR_DELAY_NORMAL)
                 isShakeSensorRegistered = true
             } else if (!shouldListen && isShakeSensorRegistered) {
                 sensorManager?.unregisterListener(this)
@@ -1225,6 +1264,8 @@ class PlayerViewModel(application: Application) :
 
     fun setForegroundVideoActive(active: Boolean) {
         _isForegroundVideoActive.value = active
+        updateShakeSensorRegistration()
+        syncVisualizerPowerState()
         if (!active) {
             MediaNotificationHelper.setControlDelegate(this)
             if (_nowPlaying.value != null) {
@@ -1616,7 +1657,13 @@ class PlayerViewModel(application: Application) :
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
                 .setEnableDecoderFallback(true)
             val loadControl = DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 60_000, 1_000, 2_000)
+                .setBufferDurationsMs(
+                    com.example.helpers.HybridPerformanceGuard.audioMinBufferMs(app),
+                    com.example.helpers.HybridPerformanceGuard.audioMaxBufferMs(app),
+                    1_000,
+                    2_000
+                )
+                .setBackBuffer(0, false)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
             val musicAudioAttributes = Media3AudioAttributes.Builder()
@@ -2294,8 +2341,10 @@ class PlayerViewModel(application: Application) :
                 }
 
                 val nowElapsed = android.os.SystemClock.elapsedRealtime()
-                // Live Custom Notification Progress Bar Update every 2.5s (keeps progress strip & timer moving live!)
-                if (nowElapsed - lastCustomNotifTickMs >= 2500L) {
+                val ecoMode = com.example.helpers.HybridPerformanceGuard.isEcoModeActive(getApplication())
+                val notifIntervalMs = if (isAppInBackground || ecoMode) 10_000L else 3_000L
+                // Live Custom Notification Progress Bar Update (battery-throttled in background / Eco Mode)
+                if (nowElapsed - lastCustomNotifTickMs >= notifIntervalMs) {
                     val activeStyle = NotificationStyleStudio.getSavedStyle(getApplication())
                     if (!activeStyle.isNativeSystemMediaStyle && !isForegroundVideoActive.value) {
                         lastCustomNotifTickMs = nowElapsed
@@ -2303,8 +2352,8 @@ class PlayerViewModel(application: Application) :
                     }
                 }
 
-                // Throttle disk SharedPreferences & Room DB writes to every 5,000ms (prevents 5x/sec UI Flow recomposition & lag on Samsung M3x)
-                if (nowElapsed - lastSavedDbMs >= 5000L) {
+                // Throttle disk SharedPreferences & Room DB writes to every 8,000ms for lower flash I/O & battery use
+                if (nowElapsed - lastSavedDbMs >= 8_000L) {
                     lastSavedDbMs = nowElapsed
                     _nowPlaying.value?.let {
                         prefs.edit()
@@ -2315,7 +2364,12 @@ class PlayerViewModel(application: Application) :
                     }
                 }
 
-                if (audioVisualizer == null) {
+                // Skip synthetic FFT & beat math completely when in background, watching video, or Ultra Battery Saver is ON
+                val wantSyntheticVisuals = !isAppInBackground &&
+                    !_isForegroundVideoActive.value &&
+                    !ecoMode &&
+                    (_visualizer3DEnabled.value || _companionEnabled.value)
+                if (audioVisualizer == null && wantSyntheticVisuals) {
                     val bassBandBoost = (_equalizerBands.value.firstOrNull() ?: 50) / 100f
                     val bassBoostAdd = if (_bassBoostEnabled.value) 0.18f else 0f
                     val beatPhase = ((currentPos % 520L) / 520f) * Math.PI.toFloat()
@@ -2336,7 +2390,14 @@ class PlayerViewModel(application: Application) :
                     }
                 }
 
-                delay(250)
+                val needFastTick = _djCrossfadeEnabled.value || (_abPointAMs.value != null && _abPointBMs.value != null)
+                val tickMs = when {
+                    needFastTick -> 250L
+                    isAppInBackground -> 2_500L
+                    ecoMode -> 850L
+                    else -> 480L
+                }
+                delay(tickMs)
             }
             _beatEnergy.value = 0.25f
             _visualizerFrequencies.value = List(16) { 0.1f }
@@ -2346,6 +2407,11 @@ class PlayerViewModel(application: Application) :
     private fun attachAudioVisualizer(sessionId: Int) {
         try {
             if (sessionId == 0) return
+            val ecoMode = com.example.helpers.HybridPerformanceGuard.isEcoModeActive(getApplication())
+            if (isAppInBackground || _isForegroundVideoActive.value || ecoMode || (!_visualizer3DEnabled.value && !_companionEnabled.value)) {
+                audioVisualizer?.enabled = false
+                return
+            }
             val hasRecordAudio = ContextCompat.checkSelfPermission(
                 getApplication(),
                 Manifest.permission.RECORD_AUDIO
@@ -2375,10 +2441,12 @@ class PlayerViewModel(application: Application) :
                             if (fft == null || fft.size < 8) return
                             val bins = fft.size / 2
                             val bands = 16
-                            val outBands = MutableList(bands) { 0.1f }
                             var bassSum = 0f
                             var bassCount = 0
+                            val wantBands = _visualizer3DEnabled.value
+                            val outBands = if (wantBands) MutableList(bands) { 0.1f } else null
                             for (b in 0 until bands) {
+                                if (!wantBands && b >= 4) break
                                 val startIdx = ((b.toFloat() / bands) * (bins - 1)).toInt().coerceIn(1, bins - 1)
                                 val endIdx = (((b + 1).toFloat() / bands) * (bins - 1)).toInt().coerceIn(startIdx + 1, bins)
                                 var magSum = 0f
@@ -2391,7 +2459,9 @@ class PlayerViewModel(application: Application) :
                                 }
                                 val avgMag = if (count > 0) magSum / count else 0f
                                 val normalized = (avgMag / 64f).coerceIn(0.08f, 1.0f)
-                                outBands[b] = normalized
+                                if (outBands != null) {
+                                    outBands[b] = normalized
+                                }
                                 if (b < 4) {
                                     bassSum += normalized
                                     bassCount++
@@ -2399,12 +2469,12 @@ class PlayerViewModel(application: Application) :
                             }
                             val liveBass = if (bassCount > 0) (bassSum / bassCount).coerceIn(0.15f, 1.0f) else 0.45f
                             _beatEnergy.value = liveBass
-                            if (_visualizer3DEnabled.value) {
+                            if (outBands != null) {
                                 _visualizerFrequencies.value = outBands
                             }
                         }
                     },
-                    Visualizer.getMaxCaptureRate() / 2,
+                    (Visualizer.getMaxCaptureRate() / 4).coerceAtLeast(1000),
                     false,
                     true
                 )
@@ -2686,7 +2756,19 @@ class PlayerViewModel(application: Application) :
         updateShakeSensorRegistration()
     }
 
+    fun onAppResumedToForeground() {
+        isAppInBackground = false
+        updateShakeSensorRegistration()
+        syncVisualizerPowerState()
+    }
+
     fun onAppMinimizedToBackground() {
+        isAppInBackground = true
+        try {
+            audioVisualizer?.enabled = false
+        } catch (_: Exception) {
+        }
+        updateShakeSensorRegistration()
         if (_autoLockOnMinimize.value && _vaultUnlocked.value) {
             lockVault()
         }
