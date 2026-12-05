@@ -715,6 +715,11 @@ class PlayerViewModel(application: Application) :
     )
     val vaultLockoutSeconds: StateFlow<Int> = _vaultLockoutSeconds.asStateFlow()
 
+    private val _vaultRecoveryQuestion = MutableStateFlow(
+        prefs.getString("vault_recovery_question_v1", "") ?: ""
+    )
+    val vaultRecoveryQuestion: StateFlow<String> = _vaultRecoveryQuestion.asStateFlow()
+
     // --- 13 Live Notification Widget Styles & Customizable A-to-Z Action Slots ---
     private val _notificationStyleId = MutableStateFlow(
         NotificationStyleStudio.getSavedStyle(application).id
@@ -2788,7 +2793,102 @@ class PlayerViewModel(application: Application) :
             } else {
                 repository.encryptToVault(mediaItem.id)
             }
-            loadMedia()
+            loadMedia(forceRefresh = true)
+        }
+    }
+
+    fun lockItemsInVault(items: List<MediaItem>, onDone: (Int) -> Unit = {}) {
+        if (items.isEmpty()) {
+            onDone(0)
+            return
+        }
+        viewModelScope.launch {
+            var count = 0
+            items.forEach { item ->
+                if (!repository.isPrivateItem(item.id)) {
+                    repository.encryptToVault(item.id)
+                    count++
+                }
+            }
+            loadMedia(forceRefresh = true)
+            onDone(count)
+        }
+    }
+
+    fun unlockItemsFromVault(items: List<MediaItem>, onDone: (Int) -> Unit = {}) {
+        if (items.isEmpty()) {
+            onDone(0)
+            return
+        }
+        viewModelScope.launch {
+            var count = 0
+            items.forEach { item ->
+                repository.decryptFromVault(item.id)
+                count++
+            }
+            loadMedia(forceRefresh = true)
+            onDone(count)
+        }
+    }
+
+    fun saveVaultRecoveryQuestion(question: String, answer: String) {
+        val cleanQ = question.trim()
+        val cleanA = answer.trim().lowercase()
+        if (cleanQ.isBlank() || cleanA.isBlank()) return
+        val hashedAnswer = SecurityDefenseEngine.hashPinSha256("vault_qa_$cleanA")
+        prefs.edit()
+            .putString("vault_recovery_question_v1", cleanQ)
+            .putString("vault_recovery_answer_hash_v1", hashedAnswer)
+            .apply()
+        _vaultRecoveryQuestion.value = cleanQ
+    }
+
+    fun hasVaultRecoveryQuestion(): Boolean {
+        val q = prefs.getString("vault_recovery_question_v1", "") ?: ""
+        val aHash = prefs.getString("vault_recovery_answer_hash_v1", "") ?: ""
+        return q.isNotBlank() && aHash.isNotBlank()
+    }
+
+    fun verifyVaultRecoveryAnswer(answer: String): Boolean {
+        val storedHash = prefs.getString("vault_recovery_answer_hash_v1", "") ?: ""
+        if (storedHash.isBlank()) return false
+        val cleanA = answer.trim().lowercase()
+        val candidate = SecurityDefenseEngine.hashPinSha256("vault_qa_$cleanA")
+        return candidate == storedHash
+    }
+
+    fun changeVaultPin(currentPin: String, newPin: String, onResult: (Boolean) -> Unit) {
+        if (newPin.length != 4 || newPin == "0000") {
+            onResult(false)
+            return
+        }
+        val sha256Hash = SecurityDefenseEngine.hashPinSha256(currentPin)
+        val legacyHash = currentPin.hashCode().toString()
+        viewModelScope.launch {
+            val storedHash = repository.getVaultPinHash()
+            if (storedHash == sha256Hash || storedHash == legacyHash) {
+                val nextHash = SecurityDefenseEngine.hashPinSha256(newPin)
+                repository.setVaultPin(nextHash)
+                SecurityDefenseEngine.resetFailedPinAttempts(getApplication())
+                _vaultLockoutSeconds.value = 0
+                onResult(true)
+            } else {
+                onResult(false)
+            }
+        }
+    }
+
+    fun resetVaultPinAfterRecovery(newPin: String) {
+        if (newPin.length != 4 || newPin == "0000") return
+        viewModelScope.launch {
+            val pinHash = SecurityDefenseEngine.hashPinSha256(newPin)
+            repository.setVaultPin(pinHash)
+            SecurityDefenseEngine.resetFailedPinAttempts(getApplication())
+            _vaultLockoutSeconds.value = 0
+            _vaultPinSet.value = true
+            _isDecoyVault.value = false
+            _vaultUnlocked.value = true
+            updateShakeSensorRegistration()
         }
     }
 
