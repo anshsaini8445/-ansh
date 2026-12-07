@@ -15,10 +15,10 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -34,7 +34,7 @@ jobs:
           fi
 
       - name: Setup Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '9.3.1'
 
@@ -75,7 +75,7 @@ jobs:
           gradle :app:assembleDebug \
             -PautoVersionName="$POINT_VER" \
             -PautoVersionCode="$VER_CODE" \
-            --no-daemon --stacktrace
+            -Pkotlin.compiler.execution.strategy=daemon
 
       # Create a 100% pure classic PKZIP 2.0 archive (NO ZIP64, NO streaming data descriptors)
       # so Android's Files by Google, Oppo/Realme/OnePlus Files, Samsung My Files, and Xiaomi
@@ -126,11 +126,11 @@ jobs:
           EOF
 
           unzip -tq "$ZIP_FILE"
+          rm -f "$APK_FILE"
           ls -lh apk-output/
 
-      # CRITICAL: archive: false (actions/upload-artifact@v7) uploads our verified pure PKZIP 2.0
-      # .zip byte-for-byte without GitHub's streaming archiver wrapper that breaks Android's Files app.
-      - name: Upload Android-Compatible ZIP (Extract to get APK)
+      # ONLY ONE ARTIFACT: Pure PKZIP 2.0 ZIP containing the single versioned APK inside.
+      - name: Upload Hybrid-Player-APK (Single Extractable ZIP)
         uses: actions/upload-artifact@v7
         with:
           path: apk-output/Hybrid-Player-APK-v${{ env.POINT_VER }}.zip
@@ -138,31 +138,3 @@ jobs:
           overwrite: true
           if-no-files-found: error
           retention-days: 30
-
-      # Bonus: Also upload the direct .apk (no ZIP extraction needed at all!)
-      - name: Upload Direct Installable APK (1-Tap Update)
-        uses: actions/upload-artifact@v7
-        with:
-          path: apk-output/Hybrid-Player-v${{ env.POINT_VER }}.apk
-          archive: false
-          overwrite: true
-          if-no-files-found: error
-          retention-days: 30
-
-      # Also publish both direct APK and clean ZIP to GitHub Releases.
-      - name: Publish Direct APK & Clean ZIP to GitHub Releases
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="v${POINT_VER}"
-          APK_FILE="apk-output/Hybrid-Player-v${POINT_VER}.apk"
-          ZIP_FILE="apk-output/Hybrid-Player-APK-v${POINT_VER}.zip"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_FILE" "$ZIP_FILE" --clobber
-          else
-            gh release create "$TAG" "$APK_FILE" "$ZIP_FILE" \
-              --title "Hybrid Player v${POINT_VER}" \
-              --notes "Hybrid Player v${POINT_VER} (versionCode ${VER_CODE}) — updates directly over previous installs without reinstalling."
-          fi
