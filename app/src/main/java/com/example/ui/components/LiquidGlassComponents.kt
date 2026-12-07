@@ -18,12 +18,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Vibration
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -76,7 +76,7 @@ internal object AlbumArtBitmapCache {
 
     fun trimMemory(level: Int) {
         try {
-            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND || level >= 10) {
                 cache.evictAll()
                 noArtPaths.clear()
             } else {
@@ -670,7 +670,7 @@ fun LiquidGlassVolumeBoosterWidget(
 ) {
     if (SimpleModeUiState.isEnabled) {
         LiquidGlassIconOrb(
-            icon = Icons.Default.VolumeUp,
+            icon = Icons.AutoMirrored.Filled.VolumeUp,
             contentDescription = "Volume Boost",
             onClick = onClick,
             modifier = modifier,

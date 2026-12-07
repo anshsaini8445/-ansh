@@ -27,7 +27,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -1724,7 +1728,7 @@ fun VideoSectionScreen(
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.PlaylistAdd, contentDescription = null, tint = HybridEmerald)
+                        Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, tint = HybridEmerald)
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
                             text = if (isHindi) "प्लेलिस्ट में जोड़ें (Add to Playlist)" else "Add to Playlist",
@@ -1884,7 +1888,7 @@ fun VideoSectionScreen(
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.PlaylistPlay, contentDescription = null, tint = HybridEmerald)
+                            Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = HybridEmerald)
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(pl.name, color = Color.White, fontWeight = FontWeight.SemiBold)
                         }
@@ -2616,7 +2620,7 @@ private fun StatusReelsVerticalPagerView(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                    imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                                     contentDescription = "Mute",
                                     tint = if (isMuted) HybridCoralRed else Color.White,
                                     modifier = Modifier.size(22.dp)

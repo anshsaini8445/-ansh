@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -85,7 +86,7 @@ internal fun PrivateFolderSettingsDialog(
                     onClick = onChangePin
                 )
                 VaultSettingsActionRow(
-                    icon = Icons.Default.HelpOutline,
+                    icon = Icons.AutoMirrored.Filled.HelpOutline,
                     title = if (isHindi) "सुरक्षा प्रश्न" else "Security Question",
                     subtitle = if (hasRecoveryQuestion) {
                         if (isHindi) "सेट है • बदलने के लिए टैप करें" else "Configured • Tap to update"

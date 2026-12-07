@@ -22,6 +22,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ManageSearch
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -611,7 +613,7 @@ class MainActivity : ComponentActivity() {
                                                                 val icon = when (tab) {
                                                                     MainBottomTab.VIDEO -> if (selected) Icons.Filled.VideoLibrary else Icons.Outlined.VideoLibrary
                                                                     MainBottomTab.MUSIC -> if (selected) Icons.Filled.GraphicEq else Icons.Outlined.MusicNote
-                                                                    MainBottomTab.SEARCH -> if (selected) Icons.Filled.ManageSearch else Icons.Outlined.Search
+                                                                    MainBottomTab.SEARCH -> if (selected) Icons.AutoMirrored.Filled.ManageSearch else Icons.Outlined.Search
                                                                     MainBottomTab.ME -> if (selected) Icons.Filled.AutoAwesomeMosaic else Icons.Outlined.DashboardCustomize
                                                                 }
                                                                 LiquidGlassBox(
@@ -1431,7 +1433,7 @@ class MainActivity : ComponentActivity() {
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.QueueMusic,
+                                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                                         contentDescription = "Playing Queue",
                                         tint = Color(0xFFFFD54F),
                                         modifier = Modifier.size(14.dp)
@@ -1867,7 +1869,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                             IconButton(onClick = { showBgVideoQueueSheet = true }) {
                                                 Icon(
-                                                    imageVector = Icons.Default.QueueMusic,
+                                                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                                                     contentDescription = "Playing Queue",
                                                     tint = Color(0xFFFFD54F),
                                                     modifier = Modifier.size(26.dp)
@@ -1889,7 +1891,7 @@ class MainActivity : ComponentActivity() {
                                         ) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Icon(
-                                                    imageVector = Icons.Default.QueueMusic,
+                                                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                                                     contentDescription = null,
                                                     tint = Color(0xFFFFD54F),
                                                     modifier = Modifier.size(20.dp)

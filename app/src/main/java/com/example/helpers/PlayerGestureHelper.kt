@@ -231,10 +231,15 @@ class PlayerGestureHelper(
     fun performThresholdHaptic(targetView: View?, pulseType: HapticPulseType) {
         val hapticConstant = mapPulseToHapticConstant(pulseType)
         try {
-            targetView?.performHapticFeedback(
-                hapticConstant,
-                HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
-            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                targetView?.performHapticFeedback(hapticConstant)
+            } else {
+                @Suppress("DEPRECATION")
+                targetView?.performHapticFeedback(
+                    hapticConstant,
+                    HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+                )
+            }
         } catch (_: Exception) {
         }
 

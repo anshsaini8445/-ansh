@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -234,7 +235,7 @@ fun VisualVideoControlsStrip(
 
         // 17. Video Queue Playlist
         PureLiquidControlOrb(
-            icon = Icons.Default.PlaylistPlay,
+            icon = Icons.AutoMirrored.Filled.PlaylistPlay,
             badgeText = "QUEUE",
             active = false,
             onClick = onOpenQueueSheet

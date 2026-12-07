@@ -160,7 +160,7 @@ class GoogleTtsVoiceEngine(context: Context) {
     private fun configureLanguage(isHindi: Boolean) {
         val engine = tts ?: return
         runCatching {
-            val targetLocale = if (isHindi) Locale("hi", "IN") else Locale("en", "IN")
+            val targetLocale = Locale.forLanguageTag(if (isHindi) "hi-IN" else "en-IN")
             val result = engine.setLanguage(targetLocale)
             if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
                 engine.setLanguage(Locale.US)

@@ -181,6 +181,7 @@ object WifiDirectTransferEngine {
         if (context != null) {
             runCatching {
                 val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                @Suppress("DEPRECATION")
                 cm?.allNetworks?.forEach { net ->
                     cm.getLinkProperties(net)?.linkAddresses?.forEach { linkAddr ->
                         val addr = linkAddr.address
@@ -240,6 +241,7 @@ object WifiDirectTransferEngine {
             if (context != null) {
                 runCatching {
                     val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    @Suppress("DEPRECATION")
                     cm?.allNetworks?.forEach { net ->
                         val caps = cm.getNetworkCapabilities(net) ?: return@forEach
                         val isWifiOrEth = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
@@ -330,6 +332,7 @@ object WifiDirectTransferEngine {
             // 2. LinkProperties route gateways on Wi-Fi networks
             runCatching {
                 val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                @Suppress("DEPRECATION")
                 cm?.allNetworks?.forEach { net ->
                     val caps = cm.getNetworkCapabilities(net) ?: return@forEach
                     if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) &&
@@ -432,7 +435,7 @@ object WifiDirectTransferEngine {
     fun isBluetoothRadioEnabled(context: Context): Boolean {
         return try {
             val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-            val adapter = bm?.adapter ?: BluetoothAdapter.getDefaultAdapter()
+            val adapter = bm?.adapter
             adapter?.isEnabled == true
         } catch (_: Exception) {
             false
@@ -449,7 +452,7 @@ object WifiDirectTransferEngine {
         return try {
             if (hasBluetoothPermissions(context)) {
                 val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-                val adapter = bm?.adapter ?: BluetoothAdapter.getDefaultAdapter()
+                val adapter = bm?.adapter
                 adapter?.name?.replace("|", " ")?.trim()?.takeIf { it.isNotBlank() } ?: modelFallback
             } else {
                 modelFallback
@@ -466,7 +469,7 @@ object WifiDirectTransferEngine {
     ) = withContext(Dispatchers.IO) {
         if (!hasBluetoothPermissions(context) || !isBluetoothRadioEnabled(context)) return@withContext
         val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        val adapter = bm?.adapter ?: BluetoothAdapter.getDefaultAdapter() ?: return@withContext
+        val adapter = bm?.adapter ?: return@withContext
 
         // 1. Immediately surface paired Bluetooth phones
         runCatching {
@@ -1294,7 +1297,7 @@ object WifiDirectTransferEngine {
                 continue
             }
             val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-            val adapter = bm?.adapter ?: BluetoothAdapter.getDefaultAdapter()
+            val adapter = bm?.adapter
             if (adapter == null || !adapter.isEnabled) {
                 delay(1500L)
                 continue
@@ -1479,7 +1482,7 @@ object WifiDirectTransferEngine {
     ): Boolean = withContext(Dispatchers.IO) {
         if (!hasBluetoothPermissions(context) || !isBluetoothRadioEnabled(context)) return@withContext false
         val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        val adapter = bm?.adapter ?: BluetoothAdapter.getDefaultAdapter() ?: return@withContext false
+        val adapter = bm?.adapter ?: return@withContext false
 
         val candidates = LinkedHashMap<String, BluetoothDevice>()
         senderPeer.bluetoothDevice?.let { dev ->
