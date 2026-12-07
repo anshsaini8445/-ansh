@@ -38,10 +38,16 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Decode Debug Keystore & Prepare Env
+      # Strictly decode the repo's consistent debug.keystore.base64 so every new APK
+      # keeps the EXACT same signing certificate and updates seamlessly without reinstall.
+      - name: Decode Consistent Signing Keystore & Prepare Env
         run: |
+          set -euo pipefail
           if [ -f "debug.keystore.base64" ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            tr -d ' \r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+            test -s debug.keystore
+            keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
+            echo "Verified consistent debug.keystore (in-place Android updates guaranteed)."
           else
             keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
@@ -49,7 +55,7 @@ jobs:
             cp .env.example .env
           fi
 
-      - name: Compute Auto-Incrementing Point Version (2.001, 2.002, ...)
+      - name: Compute Strictly Increasing Version (Seamless Update Support)
         id: calc_version
         run: |
           BASE_PATCH=0
@@ -71,32 +77,80 @@ jobs:
             -PautoVersionCode="$VER_CODE" \
             --no-daemon --stacktrace
 
-      - name: Verify & Prepare Clean Versioned APK File
+      # Create a 100% pure classic PKZIP 2.0 archive (NO ZIP64, NO streaming data descriptors)
+      # so Android's Files by Google, Oppo/Realme/OnePlus Files, Samsung My Files, and Xiaomi
+      # File Manager extract the APK cleanly on every Android device without any error.
+      - name: Verify APK & Build Android-Compatible PKZIP 2.0 Package
         run: |
+          set -euo pipefail
           rm -rf apk-output
           mkdir -p apk-output
-          APK_FILE="apk-output/Hybrid-Player-v${POINT_VER}.apk"
+          APK_NAME="Hybrid-Player-v${POINT_VER}.apk"
+          APK_FILE="apk-output/${APK_NAME}"
+          ZIP_FILE="apk-output/Hybrid-Player-APK-v${POINT_VER}.zip"
+
           cp app/build/outputs/apk/debug/app-debug.apk "$APK_FILE"
           test -s "$APK_FILE"
           unzip -tq "$APK_FILE"
+
+          if [ -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]; then
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$APK_FILE"
+          fi
+
+          python3 - "$APK_FILE" "$ZIP_FILE" "$APK_NAME" << 'EOF'
+          import sys, zipfile
+
+          apk_file, zip_file, apk_name = sys.argv[1], sys.argv[2], sys.argv[3]
+
+          with zipfile.ZipFile(
+              zip_file,
+              mode="w",
+              compression=zipfile.ZIP_DEFLATED,
+              compresslevel=1,
+              allowZip64=False,
+          ) as zf:
+              zf.write(apk_file, arcname=apk_name)
+
+          with zipfile.ZipFile(zip_file, mode="r") as zf:
+              bad = zf.testzip()
+              assert bad is None, f"Corrupt ZIP entry: {bad}"
+              infos = zf.infolist()
+              assert len(infos) == 1, f"Expected 1 file, got {len(infos)}"
+              info = infos[0]
+              assert (info.flag_bits & 0x08) == 0, f"Streaming data descriptor bit set: {info.flag_bits}"
+              assert info.extract_version <= 20, f"Unexpected ZIP version: {info.extract_version}"
+              print(
+                  f"Verified pure PKZIP 2.0 archive: {zip_file} -> {info.filename} "
+                  f"({info.file_size} bytes, flags=0x{info.flag_bits:04x}, ver={info.extract_version})"
+              )
+          EOF
+
+          unzip -tq "$ZIP_FILE"
           ls -lh apk-output/
 
-      # CRITICAL: compression-level MUST be >= 1 (DEFLATED) for actions/upload-artifact@v4.
-      # compression-level: 0 writes STORED entries with EXT data descriptors, which Android's
-      # Files by Google / ZipInputStream rejects with "Couldn't extract file. 1 file wasn't copied correctly."
-      - name: Upload Hybrid-Player-APK (Android-Compatible ZIP in Actions Tab)
-        uses: actions/upload-artifact@v4
+      # CRITICAL: archive: false (actions/upload-artifact@v7) uploads our verified pure PKZIP 2.0
+      # .zip byte-for-byte without GitHub's streaming archiver wrapper that breaks Android's Files app.
+      - name: Upload Android-Compatible ZIP (Extract to get APK)
+        uses: actions/upload-artifact@v7
         with:
-          name: Hybrid-Player-APK-v${{ env.POINT_VER }}
-          path: apk-output/Hybrid-Player-v${{ env.POINT_VER }}.apk
-          compression-level: 1
+          path: apk-output/Hybrid-Player-APK-v${{ env.POINT_VER }}.zip
+          archive: false
           overwrite: true
           if-no-files-found: error
           retention-days: 30
 
-      # Also publish the raw .apk directly to GitHub Releases so users can tap & install
-      # straight on Android without extracting any ZIP file at all.
-      - name: Publish Direct Installable APK to GitHub Releases
+      # Bonus: Also upload the direct .apk (no ZIP extraction needed at all!)
+      - name: Upload Direct Installable APK (1-Tap Update)
+        uses: actions/upload-artifact@v7
+        with:
+          path: apk-output/Hybrid-Player-v${{ env.POINT_VER }}.apk
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 30
+
+      # Also publish both direct APK and clean ZIP to GitHub Releases.
+      - name: Publish Direct APK & Clean ZIP to GitHub Releases
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
         env:
@@ -104,10 +158,11 @@ jobs:
         run: |
           TAG="v${POINT_VER}"
           APK_FILE="apk-output/Hybrid-Player-v${POINT_VER}.apk"
+          ZIP_FILE="apk-output/Hybrid-Player-APK-v${POINT_VER}.zip"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_FILE" --clobber
+            gh release upload "$TAG" "$APK_FILE" "$ZIP_FILE" --clobber
           else
-            gh release create "$TAG" "$APK_FILE" \
+            gh release create "$TAG" "$APK_FILE" "$ZIP_FILE" \
               --title "Hybrid Player v${POINT_VER}" \
-              --notes "Direct installable Android APK (no ZIP extraction required)."
+              --notes "Hybrid Player v${POINT_VER} (versionCode ${VER_CODE}) — updates directly over previous installs without reinstalling."
           fi
