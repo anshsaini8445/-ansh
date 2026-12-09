@@ -68,6 +68,9 @@ import com.example.helpers.NotificationStyleStudio
 import com.example.helpers.PermanentDeleteHelper
 import com.example.helpers.RemoteSyncTrackState
 import com.example.helpers.SecurityDefenseEngine
+import com.example.helpers.ShakeDetectionEvent
+import com.example.helpers.ShakeDetectorEngine
+import com.example.helpers.ShakeSkipAction
 import com.example.helpers.SyncSpeakerChannel
 import com.example.helpers.SyncPartyRole
 import com.example.helpers.SyncedLyricLine
@@ -110,6 +113,8 @@ class PlayerViewModel(application: Application) :
     } catch (_: Throwable) {
         null
     }
+    val hasAccelerometerHardware: Boolean
+        get() = accelerometer != null
 
     // --- Universal Demographic & Global Experience Mode (Kids, Seniors, Youth, Bharat, Global) ---
     private val _demographicMode = MutableStateFlow(
@@ -394,7 +399,7 @@ class PlayerViewModel(application: Application) :
     private val _audioVolumePercent = MutableStateFlow(readCurrentSystemVolumePercent())
     val audioVolumePercent: StateFlow<Int> = _audioVolumePercent.asStateFlow()
 
-    // --- Double-Shake (2x Shake to Next Track + Vibration) Engine (OFF by default until user enables) ---
+    // --- Double-Shake (2x Shake Next / Prev / Shuffle + Vibration) Engine ---
     private val _doubleShakeEnabled = MutableStateFlow(
         prefs.getBoolean("permanent_double_shake_enabled_v2", false)
     )
@@ -405,14 +410,15 @@ class PlayerViewModel(application: Application) :
     )
     val shakeSensitivity: StateFlow<String> = _shakeSensitivity.asStateFlow()
 
+    private val _shakeActionMode = MutableStateFlow(
+        prefs.getString("double_shake_action_mode", ShakeSkipAction.NEXT.id) ?: ShakeSkipAction.NEXT.id
+    )
+    val shakeActionMode: StateFlow<String> = _shakeActionMode.asStateFlow()
+
     private val _isForegroundVideoActive = MutableStateFlow(false)
     val isForegroundVideoActive: StateFlow<Boolean> = _isForegroundVideoActive.asStateFlow()
 
-    private var firstShakeTimestampMs: Long = 0L
-    private var firstShakeDirectionSign: Int = 0
-    private var lastDoubleShakeTriggerMs: Long = 0L
-    private val gravityFilter = FloatArray(3) { 0f }
-    private var gravityInitialized = false
+    private val shakeDetectorEngine = ShakeDetectorEngine()
 
     // --- A-B Repeat ---
     private val _abPointAMs = MutableStateFlow<Long?>(null)
@@ -950,6 +956,18 @@ class PlayerViewModel(application: Application) :
         registerBecomingNoisyReceiver()
         checkVaultPinStatus()
         updateShakeSensorRegistration()
+        viewModelScope.launch {
+            combine(
+                _isPlaying,
+                _nowPlaying,
+                _doubleShakeEnabled,
+                _vaultUnlocked,
+                _panicShakeVaultLock
+            ) { _, _, _, _, _ -> Unit }
+                .collect {
+                    updateShakeSensorRegistration()
+                }
+        }
         registerMediaStoreObserver()
         if (_vaultLockoutSeconds.value > 0) {
             startVaultLockoutCountdown()
@@ -1071,8 +1089,9 @@ class PlayerViewModel(application: Application) :
         }
     }
 
-    // --- Hardware Accelerometer Double-Shake Registration & Anti-Pocket / Anti-Walking Filter ---
+    // --- Hardware Accelerometer Double-Shake Registration & Orientation-Free 3D DSP Filter ---
     private var isShakeSensorRegistered = false
+    private var registeredSensorDelay: Int = -1
     @Volatile
     private var isAppInBackground = false
 
@@ -1111,16 +1130,29 @@ class PlayerViewModel(application: Application) :
         val vaultShakeNeeded = _vaultUnlocked.value && _panicShakeVaultLock.value && !isAppInBackground
         val musicShakeNeeded = _doubleShakeEnabled.value &&
             !_isForegroundVideoActive.value &&
-            !eco &&
             (!isAppInBackground || _isPlaying.value)
         val shouldListen = vaultShakeNeeded || musicShakeNeeded
+        val desiredDelay = if (isAppInBackground || eco) {
+            SensorManager.SENSOR_DELAY_UI
+        } else {
+            SensorManager.SENSOR_DELAY_GAME
+        }
         try {
-            if (shouldListen && !isShakeSensorRegistered && accelerometer != null) {
-                sensorManager?.registerListener(this, accelerometer, SensorManager.SENSOR_DELAY_NORMAL)
-                isShakeSensorRegistered = true
+            if (shouldListen && accelerometer != null) {
+                if (!isShakeSensorRegistered || registeredSensorDelay != desiredDelay) {
+                    if (isShakeSensorRegistered) {
+                        sensorManager?.unregisterListener(this)
+                    }
+                    shakeDetectorEngine.reset()
+                    sensorManager?.registerListener(this, accelerometer, desiredDelay)
+                    isShakeSensorRegistered = true
+                    registeredSensorDelay = desiredDelay
+                }
             } else if (!shouldListen && isShakeSensorRegistered) {
                 sensorManager?.unregisterListener(this)
                 isShakeSensorRegistered = false
+                registeredSensorDelay = -1
+                shakeDetectorEngine.reset()
             }
         } catch (_: Exception) {
         }
@@ -1128,47 +1160,22 @@ class PlayerViewModel(application: Application) :
 
     override fun onSensorChanged(event: SensorEvent?) {
         if (event?.sensor?.type != Sensor.TYPE_ACCELEROMETER) return
-        if (!_doubleShakeEnabled.value && !_vaultUnlocked.value) return
-        val x = event.values[0]
-        val y = event.values[1]
-        val z = event.values[2]
+        val vaultPanicActive = _vaultUnlocked.value && _panicShakeVaultLock.value
+        val musicShakeActive = _doubleShakeEnabled.value && !_isForegroundVideoActive.value && _nowPlaying.value != null
+        if (!vaultPanicActive && !musicShakeActive) return
 
-        if (!gravityInitialized) {
-            gravityFilter[0] = x
-            gravityFilter[1] = y
-            gravityFilter[2] = z
-            gravityInitialized = true
-        }
-        val alpha = 0.85f
-        gravityFilter[0] = alpha * gravityFilter[0] + (1f - alpha) * x
-        gravityFilter[1] = alpha * gravityFilter[1] + (1f - alpha) * y
-        gravityFilter[2] = alpha * gravityFilter[2] + (1f - alpha) * z
+        val outcome = shakeDetectorEngine.processSample(
+            rawX = event.values[0],
+            rawY = event.values[1],
+            rawZ = event.values[2],
+            timestampMs = System.currentTimeMillis(),
+            sensitivity = _shakeSensitivity.value,
+            doubleShakeEnabled = musicShakeActive,
+            vaultPanicActive = vaultPanicActive
+        )
 
-        val linearX = x - gravityFilter[0]
-        val linearY = y - gravityFilter[1]
-        val linearZ = z - gravityFilter[2]
-        val linearMagnitude = sqrt(linearX * linearX + linearY * linearY + linearZ * linearZ)
-
-        // Anti-Walking / Anti-Pocket Filter:
-        // Requires deliberate lateral wrist snap (X-axis dominant over Y-axis vertical walking bounce)
-        // plus a sharp direction reversal on the second shake.
-        val lateralThreshold = when (_shakeSensitivity.value) {
-            "High" -> 12.8f
-            "Firm" -> 18.5f
-            else -> 15.5f
-        }
-
-        val absX = kotlin.math.abs(linearX)
-        val absY = kotlin.math.abs(linearY)
-        val isIntentionalLateralSnap = absX > lateralThreshold && absX > absY * 1.15f && linearMagnitude > lateralThreshold
-
-        if (isIntentionalLateralSnap) {
-            val now = System.currentTimeMillis()
-            val currentSign = if (linearX >= 0f) 1 else -1
-
-            // 1. Check Emergency Panic Shake inside Unlocked Privacy Vault
-            if (_vaultUnlocked.value && _panicShakeVaultLock.value && now - lastDoubleShakeTriggerMs > 1100L) {
-                lastDoubleShakeTriggerMs = now
+        when (outcome) {
+            ShakeDetectionEvent.PANIC_SHAKE_LOCK -> {
                 triggerDoubleShakeVibration(isSingleTick = false)
                 lockVault()
                 Toast.makeText(
@@ -1176,24 +1183,14 @@ class PlayerViewModel(application: Application) :
                     "🛡️ Panic Shake Triggered: Privacy Vault Locked!",
                     Toast.LENGTH_SHORT
                 ).show()
-                return
             }
-
-            // 2. Check Double-Shake to Skip Song (Only when explicitly enabled by user & not in foreground video)
-            if (!_doubleShakeEnabled.value || _isForegroundVideoActive.value || _nowPlaying.value == null) return
-            if (now - lastDoubleShakeTriggerMs < 1300L) return
-
-            val gap = now - firstShakeTimestampMs
-            if (gap in 160L..680L && firstShakeDirectionSign != 0 && currentSign != firstShakeDirectionSign) {
-                firstShakeTimestampMs = 0L
-                firstShakeDirectionSign = 0
-                lastDoubleShakeTriggerMs = now
-                executeDoubleShakeNextSong()
-            } else if (gap > 680L || firstShakeTimestampMs == 0L) {
-                firstShakeTimestampMs = now
-                firstShakeDirectionSign = currentSign
+            ShakeDetectionEvent.FIRST_SHAKE_ARMED -> {
                 triggerDoubleShakeVibration(isSingleTick = true)
             }
+            ShakeDetectionEvent.DOUBLE_SHAKE_TRIGGERED -> {
+                executeDoubleShakeNextSong()
+            }
+            ShakeDetectionEvent.NONE -> Unit
         }
     }
 
@@ -1203,15 +1200,25 @@ class PlayerViewModel(application: Application) :
         triggerDoubleShakeVibration(isSingleTick = false)
         _mascotShakeSpinNonce.value = _mascotShakeSpinNonce.value + 1L
         val pool = getActiveAudioPool()
-        if (pool.size > 1) {
-            shufflePlayMusic()
-        } else {
-            playNext(fromAutoCompletion = false)
+        val action = ShakeSkipAction.fromId(_shakeActionMode.value)
+        val actionLabel = when (action) {
+            ShakeSkipAction.PREVIOUS -> {
+                playPrevious()
+                "Previous"
+            }
+            ShakeSkipAction.SHUFFLE -> {
+                if (pool.size > 1) shufflePlayMusic() else playNext(fromAutoCompletion = false)
+                "Shuffle"
+            }
+            ShakeSkipAction.NEXT -> {
+                playNext(fromAutoCompletion = false)
+                "Next"
+            }
         }
-        val trackTitle = _nowPlaying.value?.cleanTitle ?: "Random Track"
+        val trackTitle = _nowPlaying.value?.cleanTitle ?: "Track"
         Toast.makeText(
             getApplication(),
-            "Shake Shuffle -> $trackTitle",
+            "2x Shake ($actionLabel) -> $trackTitle",
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -1258,12 +1265,26 @@ class PlayerViewModel(application: Application) :
         updateShakeSensorRegistration()
         if (enabled) {
             triggerDoubleShakeVibration(isSingleTick = false)
+            if (accelerometer == null) {
+                Toast.makeText(
+                    getApplication(),
+                    "Accelerometer sensor unavailable on this device",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
     fun setShakeSensitivity(level: String) {
         _shakeSensitivity.value = level
         prefs.edit().putString("double_shake_sensitivity", level).apply()
+        triggerDoubleShakeVibration(isSingleTick = true)
+    }
+
+    fun setShakeActionMode(modeId: String) {
+        val resolved = ShakeSkipAction.fromId(modeId).id
+        _shakeActionMode.value = resolved
+        prefs.edit().putString("double_shake_action_mode", resolved).apply()
         triggerDoubleShakeVibration(isSingleTick = true)
     }
 

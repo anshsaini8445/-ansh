@@ -15,8 +15,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,6 +24,13 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -326,291 +331,350 @@ fun Modifier.detectVideoPlayerGestures(
     onDoubleTapSeek: (deltaMs: Long, targetMs: Long) -> Unit,
     onBrightnessChanged: (newPercent: Int, hud: GestureHudState) -> Unit,
     onVolumeChanged: (newPercent: Int, hud: GestureHudState) -> Unit,
+    onHorizontalSeekStarted: () -> Unit = {},
     onHorizontalSeekChanged: (newPositionMs: Long, hud: GestureHudState) -> Unit,
+    onHorizontalSeekCommitted: (finalPositionMs: Long) -> Unit = {},
     onDynamicSpeedChanged: (newSpeed: Float, isActive: Boolean, hud: GestureHudState?) -> Unit,
     onGestureEnded: () -> Unit
 ): Modifier {
-    return this
-        .pointerInput(isLocked) {
-            detectTapGestures(
-                onTap = { onSingleTap() },
-                onDoubleTap = { tapOffset ->
-                    if (!isLocked) {
-                        val delta = if (tapOffset.x < size.width / 2f) -10_000L else 10_000L
-                        val target = (getCurrentPositionMs() + delta).coerceIn(0L, getDurationMs().coerceAtLeast(1L))
-                        VideoGestureHelper.triggerHapticPulse(context, hostView, HapticPulseType.STEP_TICK)
-                        onDoubleTapSeek(delta, target)
+    return this.pointerInput(isLocked) {
+        val pointerJob = kotlin.coroutines.coroutineContext[Job]
+        val tapScope = CoroutineScope(SupervisorJob(pointerJob) + Dispatchers.Main.immediate)
+        var pendingSingleTapJob: Job? = null
+        var lastTapUpTimeMs = 0L
+        var lastTapUpX = 0f
+        var lastTapUpY = 0f
+
+        val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+        val dragTouchSlopPx = 14f * density
+        val holdMaxJitterPx = 22f * density
+        val doubleTapMaxSlopPx = 56f * density
+        val longPressTimeoutMs = 240L
+        val doubleTapWindowMs = 230L
+
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val downTimeMs = System.currentTimeMillis()
+            val startTouchX = down.position.x
+            val startTouchY = down.position.y
+            var latestX = startTouchX
+            var latestY = startTouchY
+
+            if (isLocked) {
+                var hadMultiTouch = false
+                var moved = false
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val pressed = event.changes.filter { it.pressed }
+                    if (pressed.size >= 2) hadMultiTouch = true
+                    if (pressed.isEmpty()) break
+                    val p = pressed.first()
+                    if (abs(p.position.x - startTouchX) > dragTouchSlopPx || abs(p.position.y - startTouchY) > dragTouchSlopPx) {
+                        moved = true
                     }
                 }
-            )
-        }
-        .pointerInput(isLocked) {
-            if (!isLocked) {
-                val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
-                val dragTouchSlopPx = 14f * density
-                val holdMaxJitterPx = 24f * density
-                val longPressTimeoutMs = 240L
+                if (!hadMultiTouch && !moved) {
+                    onSingleTap()
+                }
+                return@awaitEachGesture
+            }
 
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val downTimeMs = System.currentTimeMillis()
-                    val startTouchX = down.position.x
-                    val startTouchY = down.position.y
-                    var latestX = startTouchX
-                    var latestY = startTouchY
+            val seekOriginMs = getCurrentPositionMs()
+            var latestSeekTargetMs = seekOriginMs
+            val startBrightness = getBrightness()
+            val startVolume = getVolume()
+            val savedBaseSpeed = getPlaybackSpeed().coerceIn(0.25f, 8.0f)
 
-                    val seekOriginMs = getCurrentPositionMs()
-                    val startBrightness = getBrightness()
-                    val startVolume = getVolume()
-                    val savedBaseSpeed = getPlaybackSpeed().coerceIn(0.25f, 8.0f)
+            var activeMode = LockedGestureMode.NONE
+            var speedSlideAnchorX = startTouchX
+            var speedSlideBase = 2.0f
+            var hadMultiTouch = false
+            var isPointerStillDown = true
 
-                    var activeMode = LockedGestureMode.NONE
-                    var speedSlideAnchorX = startTouchX
-                    var speedSlideBase = 2.0f
-                    var isPointerStillDown = true
+            // Cancel any queued single-tap immediately if second finger tap begins inside double-tap window
+            val isPotentialDoubleTap = (downTimeMs - lastTapUpTimeMs) <= doubleTapWindowMs &&
+                abs(startTouchX - lastTapUpX) <= doubleTapMaxSlopPx * 3f &&
+                abs(startTouchY - lastTapUpY) <= doubleTapMaxSlopPx * 3f
+            if (isPotentialDoubleTap) {
+                pendingSingleTapJob?.cancel()
+                pendingSingleTapJob = null
+            }
 
-                    try {
-                        while (isPointerStillDown) {
-                            val waitMs = if (activeMode == LockedGestureMode.NONE) 35L else 120L
-                            val event = withTimeoutOrNull(waitMs) {
-                                awaitPointerEvent()
-                            }
+            try {
+                while (isPointerStillDown) {
+                    val waitMs = if (activeMode == LockedGestureMode.NONE) 32L else 120L
+                    val event = withTimeoutOrNull(waitMs) {
+                        awaitPointerEvent()
+                    }
 
-                            if (event != null) {
-                                val pressedChanges = event.changes.filter { it.pressed }
-                                if (pressedChanges.isEmpty()) {
-                                    isPointerStillDown = false
-                                    break
-                                }
-                                // If user places a 2nd finger for pinch-to-zoom, yield to pinch detector
-                                if (pressedChanges.size >= 2) {
-                                    if (activeMode == LockedGestureMode.DYNAMIC_SPEED_SLIDE) {
-                                        onDynamicSpeedChanged(savedBaseSpeed, false, null)
-                                    }
-                                    activeMode = LockedGestureMode.NONE
-                                    onGestureEnded()
-                                    break
-                                }
-
-                                val primary = pressedChanges.first()
-                                latestX = primary.position.x
-                                latestY = primary.position.y
-                            }
-
-                            val w = size.width.toFloat().coerceAtLeast(1f)
-                            val h = size.height.toFloat().coerceAtLeast(1f)
-                            val totalDragDx = latestX - startTouchX
-                            val totalDragDy = latestY - startTouchY
-                            val absDx = abs(totalDragDx)
-                            val absDy = abs(totalDragDy)
-                            val elapsedMs = System.currentTimeMillis() - downTimeMs
-
-                            if (activeMode == LockedGestureMode.NONE) {
-                                // 1. Fast Press-and-Hold triggers 2.0x Dynamic Speed Slide Mode immediately (even with 0 movement!)
-                                if (elapsedMs >= longPressTimeoutMs && absDx <= holdMaxJitterPx && absDy <= holdMaxJitterPx) {
-                                    activeMode = LockedGestureMode.DYNAMIC_SPEED_SLIDE
-                                    speedSlideAnchorX = latestX
-                                    speedSlideBase = if (savedBaseSpeed >= 1.95f) {
-                                        (savedBaseSpeed + 1.0f).coerceIn(2.0f, 4.0f)
-                                    } else {
-                                        2.0f
-                                    }
-                                    VideoGestureHelper.triggerHapticPulse(context, hostView, HapticPulseType.BOOST_THRESHOLD)
-                                    val speedFraction = ((speedSlideBase - 0.25f) / (8.0f - 0.25f)).coerceIn(0f, 1f)
-                                    onDynamicSpeedChanged(
-                                        speedSlideBase,
-                                        true,
-                                        GestureHudState(
-                                            mode = LockedGestureMode.DYNAMIC_SPEED_SLIDE,
-                                            titleText = String.format(Locale.US, "%.2fx", speedSlideBase),
-                                            subText = "⚡ FAST FORWARD • Slide Left / Right",
-                                            progressFraction = speedFraction,
-                                            thresholdReached = true
-                                        )
-                                    )
-                                    event?.changes?.forEach { it.consume() }
-                                    continue
-                                }
-
-                                // 2. Immediate Drag before long-press timeout locks into Horizontal Seek or Vertical Brightness/Volume
-                                if (absDx > dragTouchSlopPx || absDy > dragTouchSlopPx) {
-                                    activeMode = VideoGestureHelper.resolveGestureMode(
-                                        startX = startTouchX,
-                                        viewportWidth = w,
-                                        dragDx = totalDragDx,
-                                        dragDy = totalDragDy,
-                                        isLongPressSpeedActive = false
-                                    )
-                                }
-                            }
-
-                            if (activeMode != LockedGestureMode.NONE && event != null) {
-                                event.changes.forEach { it.consume() }
-                            }
-
-                            when (activeMode) {
-                                LockedGestureMode.VERTICAL_BRIGHTNESS -> {
-                                    if (event != null) {
-                                        val prev = getBrightness()
-                                        val deltaPct = ((-totalDragDy / h) * 130f).toInt()
-                                        val next = (startBrightness + deltaPct).coerceIn(2, 100)
-                                        val pulse = VideoGestureHelper.detectThresholdCrossing(
-                                            previous = prev,
-                                            current = next,
-                                            minBound = 2,
-                                            maxBound = 100,
-                                            midThresholds = setOf(50),
-                                            boostThreshold = null
-                                        )
-                                        if (pulse != null) {
-                                            VideoGestureHelper.triggerHapticPulse(context, hostView, pulse)
-                                        }
-                                        onBrightnessChanged(
-                                            next,
-                                            GestureHudState(
-                                                mode = LockedGestureMode.VERTICAL_BRIGHTNESS,
-                                                titleText = "Brightness $next%",
-                                                subText = "Slide Up / Down",
-                                                progressFraction = (next / 100f).coerceIn(0.02f, 1f),
-                                                thresholdReached = next in VideoGestureHelper.BRIGHTNESS_THRESHOLDS
-                                            )
-                                        )
-                                    }
-                                }
-
-                                LockedGestureMode.VERTICAL_VOLUME -> {
-                                    if (event != null) {
-                                        val prev = getVolume()
-                                        val deltaPct = ((-totalDragDy / h) * 165f).toInt()
-                                        val next = (startVolume + deltaPct).coerceIn(0, 200)
-                                        val pulse = VideoGestureHelper.detectThresholdCrossing(
-                                            previous = prev,
-                                            current = next,
-                                            minBound = 0,
-                                            maxBound = 200,
-                                            midThresholds = setOf(50, 150),
-                                            boostThreshold = 100
-                                        )
-                                        if (pulse != null) {
-                                            VideoGestureHelper.triggerHapticPulse(context, hostView, pulse)
-                                        }
-                                        val isBoost = next > 100
-                                        onVolumeChanged(
-                                            next,
-                                            GestureHudState(
-                                                mode = LockedGestureMode.VERTICAL_VOLUME,
-                                                titleText = "Volume $next%",
-                                                subText = if (isBoost) "200% Boost Active" else "Slide Up / Down",
-                                                progressFraction = (next / 200f).coerceIn(0f, 1f),
-                                                isBoostZone = isBoost,
-                                                thresholdReached = next in VideoGestureHelper.VOLUME_THRESHOLDS
-                                            )
-                                        )
-                                    }
-                                }
-
-                                LockedGestureMode.HORIZONTAL_SEEK -> {
-                                    if (event != null) {
-                                        val prevPos = getCurrentPositionMs()
-                                        val total = getDurationMs().coerceAtLeast(1000L)
-                                        val maxScrubSpanMs = 150_000L.coerceAtMost((total * 0.85f).toLong().coerceAtLeast(20_000L))
-                                        val deltaMs = ((totalDragDx / w) * maxScrubSpanMs).toLong()
-                                        val nextPos = (seekOriginMs + deltaMs).coerceIn(0L, total)
-                                        val pulse = when {
-                                            (nextPos == 0L && prevPos > 0L) ||
-                                                (nextPos == total && prevPos < total) -> HapticPulseType.BOUNDARY_LIMIT
-                                            (nextPos / VideoGestureHelper.SEEK_HAPTIC_STEP_MS) != (prevPos / VideoGestureHelper.SEEK_HAPTIC_STEP_MS) -> HapticPulseType.STEP_TICK
-                                            else -> null
-                                        }
-                                        if (pulse != null) {
-                                            VideoGestureHelper.triggerHapticPulse(context, hostView, pulse)
-                                        }
-                                        val diffMs = nextPos - seekOriginMs
-                                        val sign = if (diffMs >= 0) "+" else "-"
-                                        val absMs = abs(diffMs)
-                                        val diffSec = absMs / 1000L
-                                        val diffTenth = (absMs % 1000L) / 100L
-                                        val diffFormatted = String.format(Locale.US, "%s%02d:%02d.%1ds", sign, diffSec / 60, diffSec % 60, diffTenth)
-                                        onHorizontalSeekChanged(
-                                            nextPos,
-                                            GestureHudState(
-                                                mode = LockedGestureMode.HORIZONTAL_SEEK,
-                                                titleText = "${VideoGestureHelper.formatTimestamp(nextPos)} / ${VideoGestureHelper.formatTimestamp(total)}",
-                                                subText = diffFormatted,
-                                                progressFraction = (nextPos.toFloat() / total.toFloat()).coerceIn(0f, 1f),
-                                                thresholdReached = pulse != null
-                                            )
-                                        )
-                                    }
-                                }
-
-                                LockedGestureMode.DYNAMIC_SPEED_SLIDE -> {
-                                    if (event != null) {
-                                        val prevSpd = getPlaybackSpeed()
-                                        val slideDx = latestX - speedSlideAnchorX
-                                        // High-responsiveness asymmetric scaling around speedSlideBase (default 2.0x):
-                                        // Sliding right 42% of screen width reaches 8.0x; sliding left 32% of screen width reaches 0.25x
-                                        val rawSpd = if (slideDx >= 0f) {
-                                            val rightSpan = (w * 0.42f).coerceAtLeast(80f)
-                                            speedSlideBase + (slideDx / rightSpan) * (8.0f - speedSlideBase)
-                                        } else {
-                                            val leftSpan = (w * 0.32f).coerceAtLeast(60f)
-                                            speedSlideBase + (slideDx / leftSpan) * (speedSlideBase - 0.25f)
-                                        }
-                                        val nextSpd = (Math.round(rawSpd * 20f) / 20f).coerceIn(0.25f, 8.0f)
-                                        val pulse = if ((prevSpd * 4f).toInt() != (nextSpd * 4f).toInt()) HapticPulseType.STEP_TICK else null
-                                        if (pulse != null) {
-                                            VideoGestureHelper.triggerHapticPulse(context, hostView, pulse)
-                                        }
-                                        val speedFraction = ((nextSpd - 0.25f) / (8.0f - 0.25f)).coerceIn(0f, 1f)
-                                        val speedTier = when {
-                                            nextSpd >= 6.0f -> "🔥 ULTRA TURBO ${String.format(Locale.US, "%.1fx", nextSpd)}"
-                                            nextSpd >= 3.5f -> "🚀 SUPER FAST ${String.format(Locale.US, "%.1fx", nextSpd)}"
-                                            nextSpd >= 1.75f -> "⚡ FAST FORWARD ${String.format(Locale.US, "%.2fx", nextSpd)}"
-                                            nextSpd >= 0.95f -> "▶ NORMAL SPEED ${String.format(Locale.US, "%.2fx", nextSpd)}"
-                                            else -> "🐢 SLOW MOTION ${String.format(Locale.US, "%.2fx", nextSpd)}"
-                                        }
-                                        onDynamicSpeedChanged(
-                                            nextSpd,
-                                            true,
-                                            GestureHudState(
-                                                mode = LockedGestureMode.DYNAMIC_SPEED_SLIDE,
-                                                titleText = String.format(Locale.US, "%.2fx", nextSpd),
-                                                subText = speedTier,
-                                                progressFraction = speedFraction,
-                                                isBoostZone = nextSpd >= 2.0f,
-                                                thresholdReached = pulse != null
-                                            )
-                                        )
-                                    }
-                                }
-
-                                LockedGestureMode.NONE -> Unit
-                            }
+                    if (event != null) {
+                        val pressedChanges = event.changes.filter { it.pressed }
+                        if (pressedChanges.isEmpty()) {
+                            isPointerStillDown = false
+                            break
                         }
-                    } finally {
-                        if (activeMode == LockedGestureMode.DYNAMIC_SPEED_SLIDE) {
-                            VideoGestureHelper.triggerHapticPulse(context, hostView, HapticPulseType.STEP_TICK)
-                            onDynamicSpeedChanged(savedBaseSpeed, false, null)
-                        }
-                        if (activeMode != LockedGestureMode.NONE) {
+                        if (pressedChanges.size >= 2) {
+                            hadMultiTouch = true
+                            pendingSingleTapJob?.cancel()
+                            pendingSingleTapJob = null
+                            if (activeMode == LockedGestureMode.DYNAMIC_SPEED_SLIDE) {
+                                onDynamicSpeedChanged(savedBaseSpeed, false, null)
+                            } else if (activeMode == LockedGestureMode.HORIZONTAL_SEEK) {
+                                onHorizontalSeekCommitted(latestSeekTargetMs)
+                            }
+                            activeMode = LockedGestureMode.NONE
                             onGestureEnded()
+                            break
+                        }
+
+                        val primary = pressedChanges.first()
+                        latestX = primary.position.x
+                        latestY = primary.position.y
+                    }
+
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val h = size.height.toFloat().coerceAtLeast(1f)
+                    val totalDragDx = latestX - startTouchX
+                    val totalDragDy = latestY - startTouchY
+                    val absDx = abs(totalDragDx)
+                    val absDy = abs(totalDragDy)
+                    val elapsedMs = System.currentTimeMillis() - downTimeMs
+
+                    if (activeMode == LockedGestureMode.NONE) {
+                        // 1. Press-and-Hold triggers 2.0x Dynamic Speed Slide Mode
+                        if (elapsedMs >= longPressTimeoutMs && absDx <= holdMaxJitterPx && absDy <= holdMaxJitterPx) {
+                            pendingSingleTapJob?.cancel()
+                            pendingSingleTapJob = null
+                            activeMode = LockedGestureMode.DYNAMIC_SPEED_SLIDE
+                            speedSlideAnchorX = latestX
+                            speedSlideBase = if (savedBaseSpeed >= 1.95f) {
+                                (savedBaseSpeed + 1.0f).coerceIn(2.0f, 4.0f)
+                            } else {
+                                2.0f
+                            }
+                            VideoGestureHelper.triggerHapticPulse(context, hostView, HapticPulseType.BOOST_THRESHOLD)
+                            val speedFraction = ((speedSlideBase - 0.25f) / (8.0f - 0.25f)).coerceIn(0f, 1f)
+                            onDynamicSpeedChanged(
+                                speedSlideBase,
+                                true,
+                                GestureHudState(
+                                    mode = LockedGestureMode.DYNAMIC_SPEED_SLIDE,
+                                    titleText = String.format(Locale.US, "%.2fx", speedSlideBase),
+                                    subText = "FAST FORWARD • Slide Left / Right",
+                                    progressFraction = speedFraction,
+                                    thresholdReached = true
+                                )
+                            )
+                            event?.changes?.forEach { it.consume() }
+                            continue
+                        }
+
+                        // 2. Drag locks into Horizontal Seek or Vertical Brightness / Volume
+                        if (absDx > dragTouchSlopPx || absDy > dragTouchSlopPx) {
+                            pendingSingleTapJob?.cancel()
+                            pendingSingleTapJob = null
+                            activeMode = VideoGestureHelper.resolveGestureMode(
+                                startX = startTouchX,
+                                viewportWidth = w,
+                                dragDx = totalDragDx,
+                                dragDy = totalDragDy,
+                                isLongPressSpeedActive = false
+                            )
+                            if (activeMode == LockedGestureMode.HORIZONTAL_SEEK) {
+                                onHorizontalSeekStarted()
+                            }
                         }
                     }
+
+                    if (activeMode != LockedGestureMode.NONE && event != null) {
+                        event.changes.forEach { it.consume() }
+                    }
+
+                    when (activeMode) {
+                        LockedGestureMode.VERTICAL_BRIGHTNESS -> {
+                            if (event != null) {
+                                val prev = getBrightness()
+                                val deltaPct = ((-totalDragDy / h) * 130f).toInt()
+                                val next = (startBrightness + deltaPct).coerceIn(2, 100)
+                                val pulse = VideoGestureHelper.detectThresholdCrossing(
+                                    previous = prev,
+                                    current = next,
+                                    minBound = 2,
+                                    maxBound = 100,
+                                    midThresholds = setOf(50),
+                                    boostThreshold = null
+                                )
+                                if (pulse != null) {
+                                    VideoGestureHelper.triggerHapticPulse(context, hostView, pulse)
+                                }
+                                onBrightnessChanged(
+                                    next,
+                                    GestureHudState(
+                                        mode = LockedGestureMode.VERTICAL_BRIGHTNESS,
+                                        titleText = "Brightness $next%",
+                                        subText = "Slide Up / Down",
+                                        progressFraction = (next / 100f).coerceIn(0.02f, 1f),
+                                        thresholdReached = next in VideoGestureHelper.BRIGHTNESS_THRESHOLDS
+                                    )
+                                )
+                            }
+                        }
+
+                        LockedGestureMode.VERTICAL_VOLUME -> {
+                            if (event != null) {
+                                val prev = getVolume()
+                                val deltaPct = ((-totalDragDy / h) * 165f).toInt()
+                                val next = (startVolume + deltaPct).coerceIn(0, 200)
+                                val pulse = VideoGestureHelper.detectThresholdCrossing(
+                                    previous = prev,
+                                    current = next,
+                                    minBound = 0,
+                                    maxBound = 200,
+                                    midThresholds = setOf(50, 150),
+                                    boostThreshold = 100
+                                )
+                                if (pulse != null) {
+                                    VideoGestureHelper.triggerHapticPulse(context, hostView, pulse)
+                                }
+                                val isBoost = next > 100
+                                onVolumeChanged(
+                                    next,
+                                    GestureHudState(
+                                        mode = LockedGestureMode.VERTICAL_VOLUME,
+                                        titleText = "Volume $next%",
+                                        subText = if (isBoost) "200% Boost Active" else "Slide Up / Down",
+                                        progressFraction = (next / 200f).coerceIn(0f, 1f),
+                                        isBoostZone = isBoost,
+                                        thresholdReached = next in VideoGestureHelper.VOLUME_THRESHOLDS
+                                    )
+                                )
+                            }
+                        }
+
+                        LockedGestureMode.HORIZONTAL_SEEK -> {
+                            if (event != null) {
+                                val prevPos = latestSeekTargetMs
+                                val total = getDurationMs().coerceAtLeast(1000L)
+                                val maxScrubSpanMs = 150_000L.coerceAtMost((total * 0.85f).toLong().coerceAtLeast(20_000L))
+                                val deltaMs = ((totalDragDx / w) * maxScrubSpanMs).toLong()
+                                val nextPos = (seekOriginMs + deltaMs).coerceIn(0L, total)
+                                latestSeekTargetMs = nextPos
+                                val pulse = when {
+                                    (nextPos == 0L && prevPos > 0L) ||
+                                        (nextPos == total && prevPos < total) -> HapticPulseType.BOUNDARY_LIMIT
+                                    (nextPos / VideoGestureHelper.SEEK_HAPTIC_STEP_MS) != (prevPos / VideoGestureHelper.SEEK_HAPTIC_STEP_MS) -> HapticPulseType.STEP_TICK
+                                    else -> null
+                                }
+                                if (pulse != null) {
+                                    VideoGestureHelper.triggerHapticPulse(context, hostView, pulse)
+                                }
+                                val diffMs = nextPos - seekOriginMs
+                                val sign = if (diffMs >= 0) "+" else "-"
+                                val absMs = abs(diffMs)
+                                val diffSec = absMs / 1000L
+                                val diffTenth = (absMs % 1000L) / 100L
+                                val diffFormatted = String.format(Locale.US, "%s%02d:%02d.%1ds", sign, diffSec / 60, diffSec % 60, diffTenth)
+                                onHorizontalSeekChanged(
+                                    nextPos,
+                                    GestureHudState(
+                                        mode = LockedGestureMode.HORIZONTAL_SEEK,
+                                        titleText = "${VideoGestureHelper.formatTimestamp(nextPos)} / ${VideoGestureHelper.formatTimestamp(total)}",
+                                        subText = diffFormatted,
+                                        progressFraction = (nextPos.toFloat() / total.toFloat()).coerceIn(0f, 1f),
+                                        thresholdReached = pulse != null
+                                    )
+                                )
+                            }
+                        }
+
+                        LockedGestureMode.DYNAMIC_SPEED_SLIDE -> {
+                            if (event != null) {
+                                val prevSpd = getPlaybackSpeed()
+                                val slideDx = latestX - speedSlideAnchorX
+                                val rawSpd = if (slideDx >= 0f) {
+                                    val rightSpan = (w * 0.42f).coerceAtLeast(80f)
+                                    speedSlideBase + (slideDx / rightSpan) * (8.0f - speedSlideBase)
+                                } else {
+                                    val leftSpan = (w * 0.32f).coerceAtLeast(60f)
+                                    speedSlideBase + (slideDx / leftSpan) * (speedSlideBase - 0.25f)
+                                }
+                                val nextSpd = (Math.round(rawSpd * 20f) / 20f).coerceIn(0.25f, 8.0f)
+                                val pulse = if ((prevSpd * 4f).toInt() != (nextSpd * 4f).toInt()) HapticPulseType.STEP_TICK else null
+                                if (pulse != null) {
+                                    VideoGestureHelper.triggerHapticPulse(context, hostView, pulse)
+                                }
+                                val speedFraction = ((nextSpd - 0.25f) / (8.0f - 0.25f)).coerceIn(0f, 1f)
+                                val speedTier = when {
+                                    nextSpd >= 6.0f -> "ULTRA TURBO ${String.format(Locale.US, "%.1fx", nextSpd)}"
+                                    nextSpd >= 3.5f -> "SUPER FAST ${String.format(Locale.US, "%.1fx", nextSpd)}"
+                                    nextSpd >= 1.75f -> "FAST FORWARD ${String.format(Locale.US, "%.2fx", nextSpd)}"
+                                    nextSpd >= 0.95f -> "NORMAL SPEED ${String.format(Locale.US, "%.2fx", nextSpd)}"
+                                    else -> "SLOW MOTION ${String.format(Locale.US, "%.2fx", nextSpd)}"
+                                }
+                                onDynamicSpeedChanged(
+                                    nextSpd,
+                                    true,
+                                    GestureHudState(
+                                        mode = LockedGestureMode.DYNAMIC_SPEED_SLIDE,
+                                        titleText = String.format(Locale.US, "%.2fx", nextSpd),
+                                        subText = speedTier,
+                                        progressFraction = speedFraction,
+                                        isBoostZone = nextSpd >= 2.0f,
+                                        thresholdReached = pulse != null
+                                    )
+                                )
+                            }
+                        }
+
+                        LockedGestureMode.NONE -> Unit
+                    }
+                }
+            } finally {
+                val upTimeMs = System.currentTimeMillis()
+                val totalMove = kotlin.math.hypot((latestX - startTouchX).toDouble(), (latestY - startTouchY).toDouble()).toFloat()
+                if (activeMode == LockedGestureMode.DYNAMIC_SPEED_SLIDE) {
+                    VideoGestureHelper.triggerHapticPulse(context, hostView, HapticPulseType.STEP_TICK)
+                    onDynamicSpeedChanged(savedBaseSpeed, false, null)
+                } else if (activeMode == LockedGestureMode.HORIZONTAL_SEEK) {
+                    onHorizontalSeekCommitted(latestSeekTargetMs)
+                } else if (activeMode == LockedGestureMode.NONE && !hadMultiTouch && totalMove <= dragTouchSlopPx && (upTimeMs - downTimeMs) < longPressTimeoutMs) {
+                    // Clean tap recognition with zero conflict against long-press or pinch!
+                    if (isPotentialDoubleTap) {
+                        lastTapUpTimeMs = 0L
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val delta = if (latestX < w / 2f) -10_000L else 10_000L
+                        val dur = getDurationMs().coerceAtLeast(1L)
+                        val target = (getCurrentPositionMs() + delta).coerceIn(0L, dur)
+                        VideoGestureHelper.triggerHapticPulse(context, hostView, HapticPulseType.STEP_TICK)
+                        onDoubleTapSeek(delta, target)
+                    } else {
+                        lastTapUpTimeMs = upTimeMs
+                        lastTapUpX = latestX
+                        lastTapUpY = latestY
+                        pendingSingleTapJob?.cancel()
+                        pendingSingleTapJob = tapScope.launch {
+                            delay(doubleTapWindowMs)
+                            onSingleTap()
+                        }
+                    }
+                }
+                if (activeMode != LockedGestureMode.NONE) {
+                    onGestureEnded()
                 }
             }
         }
+    }
 }
 
 /**
- * Center HUD Overlay displaying real-time Speedometer Needle Gauge ("sui" & "bindu"),
- * Millisecond/Tenth-second Horizontal Seek scrubbing card, Brightness, and 200% Volume Boost.
- * Styled in razor-sharp clean white & crystal translucent dark glass.
+ * Center HUD Overlay displaying Studio Speedometer Needle Gauge, Seek Scrubbing Card,
+ * and Brightness/Volume Level Cards aligned with the user's selected [accentColor].
  */
 @Composable
 fun VideoGestureHudOverlay(
     hudState: GestureHudState?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    accentColor: Color = HybridEmerald
 ) {
     AnimatedVisibility(
         visible = hudState != null && hudState.mode != LockedGestureMode.NONE,
@@ -622,81 +686,122 @@ fun VideoGestureHudOverlay(
 
         when (state.mode) {
             LockedGestureMode.DYNAMIC_SPEED_SLIDE -> {
-                // Realistic Enlarged Speedometer Gauge with Glowing Needle ("Sui") & Graduation Dots ("Bindu")
-                SpeedometerGaugeHud(state = state)
+                SpeedometerGaugeHud(state = state, themeAccent = accentColor)
             }
             LockedGestureMode.HORIZONTAL_SEEK -> {
-                // High-precision Seek Scrubbing Card with +/- seconds/tenths
-                SeekScrubHud(state = state)
+                SeekScrubHud(state = state, accentColor = accentColor)
             }
             else -> {
-                // Standard Clean White/Glass HUD for Brightness & Volume (with 200% Boost Indicator)
-                StandardLevelHud(state = state)
+                StandardLevelHud(state = state, accentColor = accentColor)
             }
         }
     }
 }
 
 /**
- * Enlarged Studio Speedometer Gauge Dial with an animated glowing needle ("sui"),
- * neon color-coded speed arc, graduation dots & tick marks ("bindu" at 0.25x, 0.5x, 1x, 2x, 3x, 4x, 6x, 8x),
- * live horizontal speed bar, and large center digital readout.
+ * High-Precision Studio Tachometer Speedometer Dial with animated spring needle,
+ * segmented radial arc, crisp tick marks, and cohesive [themeAccent] obsidian glass styling.
  */
 @Composable
-private fun SpeedometerGaugeHud(state: GestureHudState) {
+private fun SpeedometerGaugeHud(
+    state: GestureHudState,
+    themeAccent: Color
+) {
     val activeAccent = when {
-        state.progressFraction >= 0.70f -> Color(0xFFFF2A85) // Turbo Magenta-Red (6x - 8x)
-        state.progressFraction >= 0.40f -> Color(0xFFFFB300) // High Speed Gold (3.5x - 6x)
-        state.progressFraction >= 0.20f -> Color(0xFF00E676) // Fast Forward Emerald (2x - 3.5x)
-        else -> Color(0xFF00E5FF)                            // Slow / Normal Cyan (0.25x - 1.75x)
+        state.progressFraction >= 0.70f -> Color(0xFFFF4D6D) // Ultra Turbo Coral-Crimson (6x - 8x)
+        state.progressFraction >= 0.42f -> Color(0xFFFFB300) // Super Fast Amber Gold (3.5x - 6x)
+        state.progressFraction >= 0.22f -> themeAccent       // Fast Forward User Accent (2x - 3.5x)
+        else -> Color(0xFF38BDF8)                            // Slow / Normal Crisp Sky Blue (0.25x - 1.75x)
     }
+    val animatedFraction by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = state.progressFraction.coerceIn(0f, 1f),
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = 0.78f,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+        ),
+        label = "speedNeedleFraction"
+    )
 
     Column(
         modifier = Modifier
-            .widthIn(min = 315.dp, max = 355.dp)
+            .widthIn(min = 310.dp, max = 360.dp)
             .clip(RoundedCornerShape(28.dp))
-            .background(Color(0xF0080C16))
-            .border(1.8.dp, activeAccent.copy(alpha = 0.85f), RoundedCornerShape(28.dp))
-            .padding(horizontal = 24.dp, vertical = 20.dp),
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    listOf(Color(0xF5111827), Color(0xF5070A12))
+                )
+            )
+            .border(1.5.dp, activeAccent.copy(alpha = 0.85f), RoundedCornerShape(28.dp))
+            .padding(horizontal = 22.dp, vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(activeAccent.copy(alpha = 0.16f))
+                .border(1.dp, activeAccent.copy(alpha = 0.45f), RoundedCornerShape(50))
+                .padding(horizontal = 12.dp, vertical = 4.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Speed,
-                contentDescription = null,
-                tint = activeAccent,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "LIVE SPEED CONTROLLER",
-                color = activeAccent,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 1.4.sp
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Speed,
+                    contentDescription = null,
+                    tint = activeAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = state.subText.ifBlank { "SPEED METER" },
+                    color = activeAccent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 1.0.sp
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Enlarged Canvas Speedometer Arc & Glowing Needle ("Sui" & "Bindu")
+        // Studio Analog + Digital Speedometer Dial
         Box(
-            modifier = Modifier.size(244.dp, 148.dp),
+            modifier = Modifier.size(248.dp, 150.dp),
             contentAlignment = Alignment.BottomCenter
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val cx = size.width / 2f
-                val cy = size.height * 0.92f
+                val cy = size.height * 0.90f
                 val radius = size.width * 0.43f
                 val arcStartAngle = 180f
                 val arcSweep = 180f
 
-                // Outer Background Arc Track
+                // Subtle radial core glow
+                drawCircle(
+                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                        colors = listOf(activeAccent.copy(alpha = 0.24f), Color.Transparent),
+                        center = Offset(cx, cy),
+                        radius = radius * 1.05f
+                    ),
+                    radius = radius * 1.05f,
+                    center = Offset(cx, cy)
+                )
+
+                // Inner reference dial ring
                 drawArc(
-                    color = Color(0x33FFFFFF),
+                    color = Color(0x1EFFFFFF),
+                    startAngle = arcStartAngle,
+                    sweepAngle = arcSweep,
+                    useCenter = false,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx()),
+                    topLeft = Offset(cx - radius * 0.76f, cy - radius * 0.76f),
+                    size = Size(radius * 1.52f, radius * 1.52f)
+                )
+
+                // Outer Track Arc
+                drawArc(
+                    color = Color(0x2BFFFFFF),
                     startAngle = arcStartAngle,
                     sweepAngle = arcSweep,
                     useCenter = false,
@@ -708,22 +813,22 @@ private fun SpeedometerGaugeHud(state: GestureHudState) {
                     size = Size(radius * 2f, radius * 2f)
                 )
 
-                // Active Glow Arc
-                val activeSweep = (arcSweep * state.progressFraction).coerceIn(3f, arcSweep)
+                // Active Glow Halo
+                val activeSweep = (arcSweep * animatedFraction).coerceIn(3f, arcSweep)
                 drawArc(
-                    color = activeAccent.copy(alpha = 0.32f),
+                    color = activeAccent.copy(alpha = 0.26f),
                     startAngle = arcStartAngle,
                     sweepAngle = activeSweep,
                     useCenter = false,
                     style = androidx.compose.ui.graphics.drawscope.Stroke(
-                        width = 18.dp.toPx(),
+                        width = 20.dp.toPx(),
                         cap = androidx.compose.ui.graphics.StrokeCap.Round
                     ),
                     topLeft = Offset(cx - radius, cy - radius),
                     size = Size(radius * 2f, radius * 2f)
                 )
 
-                // Active Crisp Filled Arc
+                // Crisp Active Progress Arc
                 drawArc(
                     color = activeAccent,
                     startAngle = arcStartAngle,
@@ -737,151 +842,137 @@ private fun SpeedometerGaugeHud(state: GestureHudState) {
                     size = Size(radius * 2f, radius * 2f)
                 )
 
-                // Graduation Notches & Dots ("Bindu") at 0.25x, 0.5x, 1x, 2x, 3x, 4x, 6x, 8x
-                val notches = listOf(0.0f, 0.10f, 0.22f, 0.36f, 0.50f, 0.65f, 0.82f, 1.0f)
-                for (n in notches) {
-                    val angleDeg = arcStartAngle + (arcSweep * n)
+                // Fine 21-tick bezel + 8 major graduation dots ("Bindu")
+                for (i in 0..20) {
+                    val frac = i / 20f
+                    val angleDeg = arcStartAngle + (arcSweep * frac)
                     val rad = Math.toRadians(angleDeg.toDouble())
-                    val outerX = cx + (radius + 12.dp.toPx()) * Math.cos(rad).toFloat()
-                    val outerY = cy + (radius + 12.dp.toPx()) * Math.sin(rad).toFloat()
-                    val innerX = cx + (radius - 11.dp.toPx()) * Math.cos(rad).toFloat()
-                    val innerY = cy + (radius - 11.dp.toPx()) * Math.sin(rad).toFloat()
-
-                    val isReached = n <= state.progressFraction + 0.01f
+                    val isMajor = i % 5 == 0
+                    val innerR = radius - (if (isMajor) 13.dp.toPx() else 9.dp.toPx())
+                    val outerR = radius + (if (isMajor) 11.dp.toPx() else 7.dp.toPx())
+                    val isReached = frac <= animatedFraction + 0.01f
                     drawLine(
-                        color = if (isReached) Color.White else Color.White.copy(alpha = 0.38f),
-                        start = Offset(innerX, innerY),
-                        end = Offset(outerX, outerY),
-                        strokeWidth = if (isReached) 3.dp.toPx() else 2.dp.toPx(),
+                        color = when {
+                            isReached && isMajor -> Color.White
+                            isReached -> activeAccent.copy(alpha = 0.85f)
+                            else -> Color.White.copy(alpha = 0.24f)
+                        },
+                        start = Offset(cx + innerR * Math.cos(rad).toFloat(), cy + innerR * Math.sin(rad).toFloat()),
+                        end = Offset(cx + outerR * Math.cos(rad).toFloat(), cy + outerR * Math.sin(rad).toFloat()),
+                        strokeWidth = if (isMajor) 2.6.dp.toPx() else 1.4.dp.toPx(),
                         cap = androidx.compose.ui.graphics.StrokeCap.Round
-                    )
-
-                    val dotX = cx + (radius + 21.dp.toPx()) * Math.cos(rad).toFloat()
-                    val dotY = cy + (radius + 21.dp.toPx()) * Math.sin(rad).toFloat()
-                    drawCircle(
-                        color = if (isReached) activeAccent else Color.White.copy(alpha = 0.30f),
-                        radius = if (isReached) 3.8.dp.toPx() else 2.6.dp.toPx(),
-                        center = Offset(dotX, dotY)
                     )
                 }
 
-                // Center Needle ("Sui")
-                val needleAngleDeg = arcStartAngle + (arcSweep * state.progressFraction)
+                // Glowing Center Needle ("Sui")
+                val needleAngleDeg = arcStartAngle + (arcSweep * animatedFraction)
                 val needleRad = Math.toRadians(needleAngleDeg.toDouble())
-                val needleLen = radius * 0.90f
+                val needleLen = radius * 0.88f
                 val tipX = cx + needleLen * Math.cos(needleRad).toFloat()
                 val tipY = cy + needleLen * Math.sin(needleRad).toFloat()
+                val tailX = cx - (radius * 0.10f) * Math.cos(needleRad).toFloat()
+                val tailY = cy - (radius * 0.10f) * Math.sin(needleRad).toFloat()
 
-                // Needle Outer Glow
                 drawLine(
                     color = activeAccent.copy(alpha = 0.45f),
-                    start = Offset(cx, cy),
+                    start = Offset(tailX, tailY),
                     end = Offset(tipX, tipY),
                     strokeWidth = 9.dp.toPx(),
                     cap = androidx.compose.ui.graphics.StrokeCap.Round
                 )
-                // Crisp White Needle Core
                 drawLine(
                     color = Color.White,
-                    start = Offset(cx, cy),
+                    start = Offset(tailX, tailY),
                     end = Offset(tipX, tipY),
-                    strokeWidth = 4.dp.toPx(),
+                    strokeWidth = 3.5.dp.toPx(),
                     cap = androidx.compose.ui.graphics.StrokeCap.Round
                 )
 
-                // Center Hub Pivot
+                // Hub Pivot
                 drawCircle(
                     color = activeAccent,
-                    radius = 10.dp.toPx(),
+                    radius = 9.dp.toPx(),
                     center = Offset(cx, cy)
                 )
                 drawCircle(
                     color = Color.White,
-                    radius = 5.dp.toPx(),
+                    radius = 4.5.dp.toPx(),
                     center = Offset(cx, cy)
                 )
             }
 
-            // Extra-Large Speed Text Centered Above Pivot
             Text(
                 text = state.titleText,
                 color = Color.White,
                 fontSize = 36.sp,
                 fontWeight = FontWeight.Black,
-                modifier = Modifier.padding(bottom = 10.dp)
+                modifier = Modifier.padding(bottom = 14.dp)
             )
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
 
-        // Speed range scale markers under the dial
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("0.25x", color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            Text("1.0x", color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            Text("2.0x", color = activeAccent, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-            Text("4.0x", color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            Text("8.0x", color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text("0.25x", color = Color.White.copy(alpha = 0.6f), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+            Text("1.0x", color = Color.White.copy(alpha = 0.7f), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+            Text("2.0x", color = themeAccent, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+            Text("4.0x", color = Color(0xFFFFB300), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+            Text("8.0x", color = Color(0xFFFF4D6D), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
         }
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Live Horizontal Speed Progress Bar
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(10.dp)
+                .height(8.dp)
         ) {
             val w = size.width
             val h = size.height
             drawRoundRect(
-                color = Color(0x33FFFFFF),
+                color = Color(0x28FFFFFF),
                 size = Size(w, h),
                 cornerRadius = CornerRadius(h / 2f)
             )
-            val fillW = (w * state.progressFraction.coerceIn(0.03f, 1f))
+            val fillW = (w * animatedFraction.coerceIn(0.03f, 1f))
             drawRoundRect(
-                color = activeAccent,
+                brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+                    listOf(Color(0xFF38BDF8), themeAccent, activeAccent)
+                ),
                 size = Size(fillW, h),
                 cornerRadius = CornerRadius(h / 2f)
             )
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         Text(
-            text = state.subText,
-            color = Color.White,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 0.4.sp
-        )
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Text(
-            text = "◀ Slide Left (Slow)  •  Slide Right (Fast 8x) ▶",
-            color = activeAccent.copy(alpha = 0.9f),
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Bold
+            text = "Slide Left (Slow)  •  Slide Right (Fast 8x)",
+            color = Color.White.copy(alpha = 0.68f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium
         )
     }
 }
 
 /**
  * Clean Seek Scrubbing HUD card displaying +/- seconds & tenths, target/total duration,
- * and a razor-sharp scrubber track.
+ * and an accent-tinted precision scrubber bar.
  */
 @Composable
-private fun SeekScrubHud(state: GestureHudState) {
+private fun SeekScrubHud(
+    state: GestureHudState,
+    accentColor: Color
+) {
     Column(
         modifier = Modifier
-            .widthIn(min = 230.dp, max = 280.dp)
+            .widthIn(min = 236.dp, max = 290.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(Color(0xE60A0D16))
-            .border(1.2.dp, Color(0x55FFFFFF), RoundedCornerShape(22.dp))
+            .background(Color(0xEB0A0F1A))
+            .border(1.4.dp, accentColor.copy(alpha = 0.70f), RoundedCornerShape(22.dp))
             .padding(horizontal = 22.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -893,7 +984,7 @@ private fun SeekScrubHud(state: GestureHudState) {
             Icon(
                 imageVector = if (isForward) Icons.Default.FastForward else Icons.Default.FastRewind,
                 contentDescription = null,
-                tint = Color.White,
+                tint = accentColor,
                 modifier = Modifier.size(24.dp)
             )
             Spacer(modifier = Modifier.width(10.dp))
@@ -909,14 +1000,13 @@ private fun SeekScrubHud(state: GestureHudState) {
 
         Text(
             text = state.titleText,
-            color = Color.White.copy(alpha = 0.75f),
+            color = Color.White.copy(alpha = 0.80f),
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold
         )
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Clean White Scrubber Bar
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -925,17 +1015,15 @@ private fun SeekScrubHud(state: GestureHudState) {
             val barWidth = size.width
             val barHeight = size.height
 
-            // Background Track
             drawRoundRect(
-                color = Color(0x33FFFFFF),
+                color = Color(0x30FFFFFF),
                 size = Size(barWidth, barHeight),
                 cornerRadius = CornerRadius(barHeight / 2f)
             )
 
-            // Progress Fill
             val fillW = (barWidth * state.progressFraction.coerceIn(0f, 1f))
             drawRoundRect(
-                color = Color.White,
+                color = accentColor,
                 size = Size(fillW, barHeight),
                 cornerRadius = CornerRadius(barHeight / 2f)
             )
@@ -944,10 +1032,18 @@ private fun SeekScrubHud(state: GestureHudState) {
 }
 
 /**
- * Clean White Level HUD for Brightness & Volume (with 200% Hardware Boost indication).
+ * Clean Level HUD for Brightness & Volume (aligned with [accentColor] & Gold boost zone).
  */
 @Composable
-private fun StandardLevelHud(state: GestureHudState) {
+private fun StandardLevelHud(
+    state: GestureHudState,
+    accentColor: Color
+) {
+    val activeCol = when {
+        state.isBoostZone -> Color(0xFFFFB300)
+        state.mode == LockedGestureMode.VERTICAL_BRIGHTNESS -> Color(0xFFFFD54F)
+        else -> accentColor
+    }
     val icon = when (state.mode) {
         LockedGestureMode.VERTICAL_BRIGHTNESS -> Icons.Default.BrightnessHigh
         LockedGestureMode.VERTICAL_VOLUME -> {
@@ -959,10 +1055,10 @@ private fun StandardLevelHud(state: GestureHudState) {
 
     Column(
         modifier = Modifier
-            .widthIn(min = 210.dp, max = 260.dp)
+            .widthIn(min = 216.dp, max = 266.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(Color(0xE60A0D16))
-            .border(1.2.dp, Color(0x55FFFFFF), RoundedCornerShape(22.dp))
+            .background(Color(0xEB0A0F1A))
+            .border(1.4.dp, activeCol.copy(alpha = 0.65f), RoundedCornerShape(22.dp))
             .padding(horizontal = 20.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -973,7 +1069,7 @@ private fun StandardLevelHud(state: GestureHudState) {
             Icon(
                 imageVector = icon,
                 contentDescription = state.titleText,
-                tint = Color.White,
+                tint = activeCol,
                 modifier = Modifier.size(24.dp)
             )
             Spacer(modifier = Modifier.width(10.dp))
@@ -989,14 +1085,13 @@ private fun StandardLevelHud(state: GestureHudState) {
 
         Text(
             text = state.subText,
-            color = Color.White.copy(alpha = 0.75f),
+            color = activeCol.copy(alpha = 0.9f),
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold
         )
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Custom Canvas Progress Bar with Threshold Tick Marks (e.g., 50% / 100% Boost Marker)
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1005,22 +1100,19 @@ private fun StandardLevelHud(state: GestureHudState) {
             val barWidth = size.width
             val barHeight = size.height
 
-            // Track background
             drawRoundRect(
-                color = Color(0x33FFFFFF),
+                color = Color(0x30FFFFFF),
                 size = Size(barWidth, barHeight),
                 cornerRadius = CornerRadius(barHeight / 2f)
             )
 
-            // Active progress fill
             val fillW = (barWidth * state.progressFraction.coerceIn(0f, 1f))
             drawRoundRect(
-                color = Color.White,
+                color = activeCol,
                 size = Size(fillW, barHeight),
                 cornerRadius = CornerRadius(barHeight / 2f)
             )
 
-            // Draw midpoint / 100% threshold marker line at 50% of bar width
             val midX = barWidth * 0.5f
             drawLine(
                 color = Color.White.copy(alpha = 0.85f),
@@ -1031,3 +1123,4 @@ private fun StandardLevelHud(state: GestureHudState) {
         }
     }
 }
+

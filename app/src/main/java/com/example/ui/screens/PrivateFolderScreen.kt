@@ -166,6 +166,12 @@ fun PrivateFolderScreen(
                 viewModel.playVideoInBackground(currentVideo, 0L)
                 activeVaultVideo = null
                 showVaultFullAudioPlayer = true
+            },
+            onBackgroundAudioPlayWithPosition = { currentPosMs, currentSpeed ->
+                viewModel.saveVideoProgress(currentVideo.id, currentPosMs)
+                viewModel.playVideoInBackground(currentVideo, currentPosMs, currentSpeed)
+                activeVaultVideo = null
+                showVaultFullAudioPlayer = true
             }
         )
         return

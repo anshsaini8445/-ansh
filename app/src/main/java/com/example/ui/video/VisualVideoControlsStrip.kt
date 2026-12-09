@@ -82,13 +82,15 @@ fun VisualVideoControlsStrip(
     onToggleLoopSingle: () -> Unit = {},
     onOpenQueueSheet: () -> Unit = {},
     onOpenProControlSheet: () -> Unit = {},
+    isProToolsOpen: Boolean = false,
+    accentColor: Color = Color(0xFF2ECC71),
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 6.dp, vertical = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -97,6 +99,7 @@ fun VisualVideoControlsStrip(
             icon = Icons.Default.LockOpen,
             badgeText = "LOCK",
             active = false,
+            accentColor = accentColor,
             onClick = onLockClick
         )
 
@@ -105,6 +108,7 @@ fun VisualVideoControlsStrip(
             icon = if (volumeBoostPercent > 100) Icons.Default.GraphicEq else Icons.AutoMirrored.Filled.VolumeUp,
             badgeText = "${volumeBoostPercent}%",
             active = volumeBoostPercent > 100,
+            accentColor = if (volumeBoostPercent > 100) Color(0xFFFFB300) else accentColor,
             onClick = onCycleVolumeBoost
         )
 
@@ -113,6 +117,7 @@ fun VisualVideoControlsStrip(
             icon = Icons.Default.Speed,
             badgeText = "${playbackSpeed}x",
             active = playbackSpeed != 1.0f,
+            accentColor = accentColor,
             onClick = onCyclePlaybackSpeed
         )
 
@@ -129,6 +134,7 @@ fun VisualVideoControlsStrip(
             icon = Icons.Default.AspectRatio,
             badgeText = aspectSymbol,
             active = aspectCycleIndex != 0,
+            accentColor = accentColor,
             onClick = onCycleAspectRatio
         )
 
@@ -137,6 +143,7 @@ fun VisualVideoControlsStrip(
             icon = Icons.Default.ScreenRotation,
             badgeText = "ROTATE",
             active = false,
+            accentColor = accentColor,
             onClick = onRotateOrientation
         )
 
@@ -145,6 +152,7 @@ fun VisualVideoControlsStrip(
             icon = Icons.Default.PictureInPictureAlt,
             badgeText = "PiP",
             active = false,
+            accentColor = accentColor,
             onClick = onEnterPipClick
         )
 
@@ -153,6 +161,7 @@ fun VisualVideoControlsStrip(
             icon = Icons.Default.CameraAlt,
             badgeText = "SHOT",
             active = false,
+            accentColor = accentColor,
             onClick = onCaptureScreenshot
         )
 
@@ -161,6 +170,7 @@ fun VisualVideoControlsStrip(
             icon = Icons.Default.Headphones,
             badgeText = "BG AUDIO",
             active = isBgAudioEnabled,
+            accentColor = accentColor,
             onClick = onToggleBgAudio
         )
 
@@ -174,14 +184,16 @@ fun VisualVideoControlsStrip(
             icon = Icons.Default.Repeat,
             badgeText = abBadge,
             active = abStartMs != null,
+            accentColor = accentColor,
             onClick = onToggleAbRepeat
         )
 
-        // 10. Subtitles (.srt / .vtt)
+        // 10. Subtitles (.srt / .vtt / .ass)
         PureLiquidControlOrb(
             icon = Icons.Default.Subtitles,
             badgeText = if (subtitlesEnabled) "CC ON" else "CC",
             active = subtitlesEnabled,
+            accentColor = accentColor,
             onClick = onOpenSubtitles
         )
 
@@ -190,22 +202,25 @@ fun VisualVideoControlsStrip(
             icon = Icons.Default.Audiotrack,
             badgeText = "TRACK",
             active = false,
+            accentColor = accentColor,
             onClick = onOpenAudioTrack
         )
 
-        // 12. 8K/4K Color Visual Enhancer Filter
+        // 12. Visual Color Grading Filter
         PureLiquidControlOrb(
             icon = Icons.Default.Palette,
             badgeText = if (visualFilterName != "Original") visualFilterName else "FILTER",
             active = visualFilterName != "Original",
+            accentColor = accentColor,
             onClick = onOpenVisualFilters
         )
 
-        // 13. Night Eye Comfort Mode (2% Ultra-Dim)
+        // 13. Night Eye Comfort Mode
         PureLiquidControlOrb(
             icon = Icons.Default.DarkMode,
             badgeText = if (isNightEyeActive) "NIGHT" else "EYE",
             active = isNightEyeActive,
+            accentColor = Color(0xFFFFB300),
             onClick = onToggleNightEye
         )
 
@@ -214,6 +229,7 @@ fun VisualVideoControlsStrip(
             icon = Icons.Default.Flip,
             badgeText = if (isMirrorFlipped) "FLIP" else "MIRROR",
             active = isMirrorFlipped,
+            accentColor = accentColor,
             onClick = onToggleMirrorFlip
         )
 
@@ -222,6 +238,7 @@ fun VisualVideoControlsStrip(
             icon = Icons.Default.Shuffle,
             badgeText = if (isShuffleActive) "SHUFFLE" else "ORDER",
             active = isShuffleActive,
+            accentColor = accentColor,
             onClick = onToggleShuffle
         )
 
@@ -230,6 +247,7 @@ fun VisualVideoControlsStrip(
             icon = Icons.Default.RepeatOne,
             badgeText = if (isLoopSingleActive) "LOOP 1" else "LOOP ALL",
             active = isLoopSingleActive,
+            accentColor = accentColor,
             onClick = onToggleLoopSingle
         )
 
@@ -238,59 +256,66 @@ fun VisualVideoControlsStrip(
             icon = Icons.AutoMirrored.Filled.PlaylistPlay,
             badgeText = "QUEUE",
             active = false,
+            accentColor = accentColor,
             onClick = onOpenQueueSheet
         )
 
         // 18. Full Pro Suite (25 Tools)
         PureLiquidControlOrb(
-            icon = Icons.Default.MoreHoriz,
-            badgeText = "25 TOOLS",
-            active = true,
+            icon = Icons.Default.Tune,
+            badgeText = "TOOLS",
+            active = isProToolsOpen,
+            accentColor = accentColor,
             onClick = onOpenProControlSheet
         )
     }
 }
 
 /**
- * Clean Liquid Glass Action Orb with crisp white typography and high-contrast styling.
+ * Smoked Obsidian Liquid Glass Control Pill with active theme accent highlight.
  */
 @Composable
 fun PureLiquidControlOrb(
     icon: ImageVector,
     badgeText: String?,
     active: Boolean,
+    accentColor: Color = Color(0xFF2ECC71),
     onClick: () -> Unit
 ) {
     val bgCol by animateColorAsState(
-        targetValue = if (active) Color(0x55FFFFFF) else Color(0x22FFFFFF),
+        targetValue = if (active) accentColor.copy(alpha = 0.24f) else Color(0xA60B101B),
         label = "orbBg"
     )
     val borderCol by animateColorAsState(
-        targetValue = if (active) Color.White else Color(0x38FFFFFF),
+        targetValue = if (active) accentColor.copy(alpha = 0.90f) else Color(0x2EFFFFFF),
         label = "orbBorder"
+    )
+    val contentCol by animateColorAsState(
+        targetValue = if (active) accentColor else Color.White,
+        label = "orbTint"
     )
 
     Row(
         modifier = Modifier
-            .height(38.dp)
+            .height(40.dp)
             .clip(CircleShape)
             .background(bgCol)
-            .border(1.dp, borderCol, CircleShape)
+            .border(1.1.dp, borderCol, CircleShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = badgeText,
-            tint = Color.White,
+            tint = contentCol,
             modifier = Modifier.size(17.dp)
         )
         if (badgeText != null) {
             Text(
                 text = badgeText,
-                color = Color.White,
+                color = if (active) Color.White else Color.White.copy(alpha = 0.94f),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
@@ -299,4 +324,5 @@ fun PureLiquidControlOrb(
         }
     }
 }
+
 

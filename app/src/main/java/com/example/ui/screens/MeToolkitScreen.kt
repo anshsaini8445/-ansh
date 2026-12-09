@@ -185,6 +185,8 @@ fun MeToolkitScreen(
     val visualizer3DEnabled by viewModel.visualizer3DEnabled.collectAsState()
     val selected3DThemeName by viewModel.active3DMusicTheme.collectAsState()
     val shakeToSkipEnabled by viewModel.doubleShakeEnabled.collectAsState()
+    val shakeActionMode by viewModel.shakeActionMode.collectAsState()
+    val activeShakeAction = com.example.helpers.ShakeSkipAction.fromId(shakeActionMode)
     val ultraBatterySaverEnabled by viewModel.ultraBatterySaverEnabled.collectAsState()
     val companionEnabled by viewModel.companionEnabled.collectAsState()
     val selectedCompanionName by viewModel.companionBreed.collectAsState()
@@ -553,7 +555,7 @@ fun MeToolkitScreen(
                                 icon = Icons.Default.Vibration,
                                 title = if (isHindi) "2x शेक स्किप" else "2x Shake to Skip",
                                 subtitle = if (shakeToSkipEnabled) {
-                                    if (isHindi) "चालू" else "Enabled"
+                                    if (isHindi) "चालू • ${activeShakeAction.labelHi}" else "ON • ${activeShakeAction.labelEn}"
                                 } else {
                                     if (isHindi) "बंद" else "Off"
                                 },
@@ -1167,7 +1169,7 @@ fun MeToolkitScreen(
                                 icon = Icons.Default.Vibration,
                                 title = if (isHindi) "2x शेक स्किप" else "2x Shake Skip",
                                 subtitle = if (shakeToSkipEnabled) {
-                                    if (isHindi) "चालू • कलाई झटकें" else "ON • Wrist Snap"
+                                    if (isHindi) "चालू • ${activeShakeAction.labelHi}" else "ON • ${activeShakeAction.labelEn}"
                                 } else {
                                     if (isHindi) "बंद (OFF)" else "OFF (Pocket Safe)"
                                 },

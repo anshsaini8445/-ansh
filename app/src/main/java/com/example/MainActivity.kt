@@ -164,7 +164,17 @@ class MainActivity : ComponentActivity() {
         handleNotificationLaunchIntent(intent)
         syncOrientationWithSystemSetting(isVideoPlayerActive = false)
         try {
-            enableEdgeToEdge()
+            enableEdgeToEdge(
+                statusBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                navigationBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.BLACK)
+            )
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = android.graphics.Color.BLACK
+            }
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                 window.attributes = window.attributes.apply {
                     layoutInDisplayCutoutMode =
@@ -277,19 +287,33 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(currentScreen, isFloatingMiniVideoActive, activeVideoItem) {
+                LaunchedEffect(currentScreen, isFloatingMiniVideoActive, activeVideoItem, isFullVideoActivelyPlaying, isMiniVideoActivelyPlaying) {
                     val videoActive = (currentScreen == ActiveScreen.VideoPlayer || isFloatingMiniVideoActive) && activeVideoItem != null
+                    val activelyPlayingVideo = when {
+                        isFloatingMiniVideoActive -> isMiniVideoActivelyPlaying
+                        currentScreen == ActiveScreen.VideoPlayer -> isFullVideoActivelyPlaying
+                        else -> false
+                    }
                     viewModel.setForegroundVideoActive(videoActive)
-                    shouldAutoEnterPipOnLeave = videoActive
+                    shouldAutoEnterPipOnLeave = videoActive && activelyPlayingVideo
                     updateSystemPipParams(videoActive)
                     if (videoActive) {
                         // Automatically pause background audio when any foreground/mini video starts playing
                         viewModel.pauseMusicForVideoPlayback()
                     }
                     try {
-                        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
-                            isAppearanceLightStatusBars = false
-                            isAppearanceLightNavigationBars = false
+                        val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                        controller.isAppearanceLightStatusBars = false
+                        controller.isAppearanceLightNavigationBars = false
+                        if (currentScreen != ActiveScreen.VideoPlayer) {
+                            controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                        }
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                            window.isNavigationBarContrastEnforced = false
+                        }
+                        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                            @Suppress("DEPRECATION")
+                            window.navigationBarColor = android.graphics.Color.BLACK
                         }
                     } catch (_: Exception) {
                     }
@@ -872,6 +896,9 @@ class MainActivity : ComponentActivity() {
                                         onBufferingStateChanged = { bufferingNow ->
                                             viewModel.reportPlaybackBuffering(bufferingNow, isFullVideoActivelyPlaying)
                                         },
+                                        onSpeedChanged = { newSpeed ->
+                                            activeVideoSpeed = newSpeed
+                                        },
                                         onPlaybackError = { errorMsg ->
                                             viewModel.reportPlaybackError(errorMsg)
                                         },
@@ -1039,6 +1066,7 @@ class MainActivity : ComponentActivity() {
                             HybridFloatingMiniVideoWindow(
                                 video = floatingVid,
                                 initialPositionMs = activeVideoProgress,
+                                playbackSpeed = activeVideoSpeed,
                                 accentColor = accentColor,
                                 onProgressUpdate = { posMs ->
                                     activeVideoProgress = posMs
@@ -1147,7 +1175,8 @@ class MainActivity : ComponentActivity() {
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(horizontal = 10.dp, vertical = 88.dp)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 10.dp, vertical = 84.dp)
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(24.dp))
                                 .background(
@@ -2143,6 +2172,32 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    // Dedicated solid black dock strictly inside system navigation-bar insets
+                    // so 3-button system navigation stays in its own clean dark zone on ALL non-video screens (API 24-36)
+                    if (currentScreen != ActiveScreen.VideoPlayer && !isPipMicroWindow) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .windowInsetsBottomHeight(WindowInsets.navigationBars)
+                                .background(Color.Black)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .fillMaxHeight()
+                                .windowInsetsStartWidth(WindowInsets.navigationBars)
+                                .background(Color.Black)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .windowInsetsEndWidth(WindowInsets.navigationBars)
+                                .background(Color.Black)
+                        )
+                    }
+
                     // --- REALISTIC 3D ANIMATED COMPANION OVERLAY ---
                     // Respects `simpleHideMascot` in Simple Mode and stays raised above any bottom mini-player
                     val hideMascotInSimple = simpleModeEnabled && simpleHideMascot
@@ -2338,7 +2393,9 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         try {
-            viewModel.onAppMinimizedToBackground()
+            if (!isChangingConfigurations) {
+                viewModel.onAppMinimizedToBackground()
+            }
         } catch (_: Throwable) {
         }
     }
@@ -2384,6 +2441,7 @@ class MainActivity : ComponentActivity() {
 private fun BoxScope.HybridFloatingMiniVideoWindow(
     video: MediaItem,
     initialPositionMs: Long,
+    playbackSpeed: Float = 1.0f,
     accentColor: Color,
     onProgressUpdate: (Long) -> Unit,
     onExpandToFullScreen: (Long) -> Unit,
@@ -2433,211 +2491,244 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
         }
     }
 
-    val boxWidth = if (isLargeMiniSize) 286.dp else 224.dp
-    val boxHeight = if (isLargeMiniSize) 168.dp else 134.dp
+    val boxWidth = if (isLargeMiniSize) 288.dp else 228.dp
+    val boxHeight = if (isLargeMiniSize) 172.dp else 138.dp
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     LaunchedEffect(configuration.orientation, configuration.screenWidthDp, configuration.screenHeightDp) {
-        // Reset floating offset cleanly on Portrait <-> Landscape rotation so mini player never clips off-screen
         offsetX = 0f
         offsetY = 0f
     }
 
-    Surface(
-        modifier = Modifier
-            .align(androidx.compose.ui.Alignment.BottomEnd)
-            .padding(end = 14.dp, bottom = 94.dp)
-            .offset {
-                androidx.compose.ui.unit.IntOffset(
-                    offsetX.toInt(),
-                    offsetY.toInt()
-                )
-            }
-            .size(width = boxWidth, height = boxHeight)
-            .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    offsetX += dragAmount.x
-                    offsetY += dragAmount.y
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val padEndPx = with(density) { 14.dp.toPx() }
+        val padBottomPx = with(density) { 94.dp.toPx() }
+        val winWidthPx = with(density) { boxWidth.toPx() }
+        val winHeightPx = with(density) { boxHeight.toPx() }
+        val containerW = with(density) { maxWidth.toPx() }
+        val containerH = with(density) { maxHeight.toPx() }
+        val minOffsetX = -(containerW - winWidthPx - padEndPx - 8f).coerceAtLeast(0f)
+        val maxOffsetX = (padEndPx - 4f).coerceAtLeast(0f)
+        val minOffsetY = -(containerH - winHeightPx - padBottomPx - 16f).coerceAtLeast(0f)
+        val maxOffsetY = (padBottomPx - 12f).coerceAtLeast(0f)
+
+        Surface(
+            modifier = Modifier
+                .align(androidx.compose.ui.Alignment.BottomEnd)
+                .padding(end = 14.dp, bottom = 94.dp)
+                .offset {
+                    androidx.compose.ui.unit.IntOffset(
+                        offsetX.coerceIn(minOffsetX, maxOffsetX).toInt(),
+                        offsetY.coerceIn(minOffsetY, maxOffsetY).toInt()
+                    )
                 }
-            },
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
-        color = Color.Black,
-        border = androidx.compose.foundation.BorderStroke(1.8.dp, accentColor.copy(alpha = 0.85f)),
-        shadowElevation = 20.dp
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            androidx.compose.ui.viewinterop.AndroidView(
-                factory = { ctx ->
-                    android.widget.VideoView(ctx).apply {
-                        miniVideoViewRef = this
-                        try {
-                            setVideoPath(video.path)
-                            setOnPreparedListener { mp ->
-                                try {
-                                    mp.setVideoScalingMode(android.media.MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
-                                    val vw = mp.videoWidth.coerceAtLeast(1)
-                                    val vh = mp.videoHeight.coerceAtLeast(1)
-                                    if (vw > 960 || vh > 960) {
-                                        val ratio = minOf(960f / vw, 960f / vh)
-                                        holder.setFixedSize(((vw * ratio).toInt() / 2) * 2, ((vh * ratio).toInt() / 2) * 2)
-                                    }
-                                } catch (_: Exception) {
-                                }
-                                if (initialPositionMs > 0L) {
-                                    mp.seekTo(initialPositionMs.toInt())
-                                }
-                                mp.start()
-                                isMiniPlaying = true
-                            }
-                            setOnCompletionListener { isMiniPlaying = false }
-                            setOnErrorListener { _, _, _ ->
-                                isMiniPlaying = false
-                                true
-                            }
-                        } catch (_: Exception) {
-                        }
+                .size(width = boxWidth, height = boxHeight)
+                .pointerInput(boxWidth, boxHeight, maxWidth, maxHeight) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        offsetX = (offsetX + dragAmount.x).coerceIn(minOffsetX, maxOffsetX)
+                        offsetY = (offsetY + dragAmount.y).coerceIn(minOffsetY, maxOffsetY)
                     }
                 },
-                modifier = Modifier.fillMaxSize()
-            )
-
-            // Top Compact Bar: Title + Resize + System PiP + Expand + Close
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(androidx.compose.ui.Alignment.TopCenter)
-                    .background(Color.Black.copy(alpha = 0.58f))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-            ) {
-                Text(
-                    text = video.cleanTitle,
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-
-                IconButton(
-                    onClick = { isLargeMiniSize = !isLargeMiniSize },
-                    modifier = Modifier.size(24.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AspectRatio,
-                        contentDescription = "Resize Mini Window",
-                        tint = HybridCyan,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = { onEnterSystemPip(currentPosMs) },
-                    modifier = Modifier.size(24.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PictureInPictureAlt,
-                        contentDescription = "System PiP",
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = { onExpandToFullScreen(currentPosMs) },
-                    modifier = Modifier.size(24.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.OpenInFull,
-                        contentDescription = "Full Screen",
-                        tint = accentColor,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = { onCloseMiniPlayer(currentPosMs) },
-                    modifier = Modifier.size(24.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Close Mini Player",
-                        tint = HybridCoralRed,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-            }
-
-            // Center Play/Pause & -10s/+10s Mini Controls
-            Row(
-                modifier = Modifier.align(androidx.compose.ui.Alignment.Center),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = {
-                        miniVideoViewRef?.let { vv ->
-                            val next = (vv.currentPosition - 10_000).coerceAtLeast(0)
-                            vv.seekTo(next)
-                            currentPosMs = next.toLong()
-                        }
-                    },
-                    modifier = Modifier
-                        .size(30.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), androidx.compose.foundation.shape.CircleShape)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Replay10,
-                        contentDescription = "-10s",
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        miniVideoViewRef?.let { vv ->
-                            if (vv.isPlaying) {
-                                vv.pause()
-                                isMiniPlaying = false
-                            } else {
-                                vv.start()
-                                isMiniPlaying = true
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+            color = Color.Black,
+            border = androidx.compose.foundation.BorderStroke(1.5.dp, accentColor.copy(alpha = 0.85f)),
+            shadowElevation = 20.dp
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                androidx.compose.ui.viewinterop.AndroidView(
+                    factory = { ctx ->
+                        android.widget.VideoView(ctx).apply {
+                            miniVideoViewRef = this
+                            try {
+                                if (video.path.startsWith("content://") ||
+                                    video.path.startsWith("http://", ignoreCase = true) ||
+                                    video.path.startsWith("https://", ignoreCase = true)
+                                ) {
+                                    setVideoURI(android.net.Uri.parse(video.path))
+                                } else {
+                                    setVideoPath(video.path)
+                                }
+                                setOnPreparedListener { mp ->
+                                    try {
+                                        mp.setVideoScalingMode(android.media.MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+                                        val vw = mp.videoWidth.coerceAtLeast(1)
+                                        val vh = mp.videoHeight.coerceAtLeast(1)
+                                        if (vw > 960 || vh > 960) {
+                                            val ratio = minOf(960f / vw, 960f / vh)
+                                            holder.setFixedSize(((vw * ratio).toInt() / 2) * 2, ((vh * ratio).toInt() / 2) * 2)
+                                        }
+                                    } catch (_: Exception) {
+                                    }
+                                    if (initialPositionMs > 0L) {
+                                        try {
+                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                                mp.seekTo(initialPositionMs, android.media.MediaPlayer.SEEK_CLOSEST)
+                                            } else {
+                                                mp.seekTo(initialPositionMs.toInt())
+                                            }
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M && playbackSpeed != 1.0f) {
+                                        try {
+                                            mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed.coerceIn(0.25f, 8.0f))
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                    mp.start()
+                                    isMiniPlaying = true
+                                }
+                                setOnCompletionListener { isMiniPlaying = false }
+                                setOnErrorListener { _, _, _ ->
+                                    isMiniPlaying = false
+                                    true
+                                }
+                            } catch (_: Exception) {
                             }
                         }
                     },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Top Compact Bar: Title + Resize + System PiP + Expand + Close
+                Row(
                     modifier = Modifier
-                        .size(36.dp)
-                        .background(accentColor.copy(alpha = 0.9f), androidx.compose.foundation.shape.CircleShape)
+                        .fillMaxWidth()
+                        .align(androidx.compose.ui.Alignment.TopCenter)
+                        .background(Color(0xC8090D16))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = if (isMiniPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = "Play/Pause",
-                        tint = Color.Black,
-                        modifier = Modifier.size(20.dp)
+                    Text(
+                        text = video.cleanTitle,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+
+                    IconButton(
+                        onClick = { isLargeMiniSize = !isLargeMiniSize },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AspectRatio,
+                            contentDescription = "Resize Mini Window",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { onEnterSystemPip(currentPosMs) },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PictureInPictureAlt,
+                            contentDescription = "System PiP",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { onExpandToFullScreen(currentPosMs) },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.OpenInFull,
+                            contentDescription = "Full Screen",
+                            tint = accentColor,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { onCloseMiniPlayer(currentPosMs) },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close Mini Player",
+                            tint = Color(0xFFFF6B6B),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
 
-                IconButton(
-                    onClick = {
-                        miniVideoViewRef?.let { vv ->
-                            val dur = vv.duration.coerceAtLeast(1000)
-                            val next = (vv.currentPosition + 10_000).coerceAtMost(dur)
-                            vv.seekTo(next)
-                            currentPosMs = next.toLong()
-                        }
-                    },
-                    modifier = Modifier
-                        .size(30.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), androidx.compose.foundation.shape.CircleShape)
+                // Center Play/Pause & -10s/+10s Mini Controls
+                Row(
+                    modifier = Modifier.align(androidx.compose.ui.Alignment.Center),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Forward10,
-                        contentDescription = "+10s",
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    IconButton(
+                        onClick = {
+                            miniVideoViewRef?.let { vv ->
+                                val next = (vv.currentPosition - 10_000).coerceAtLeast(0)
+                                vv.seekTo(next)
+                                currentPosMs = next.toLong()
+                            }
+                        },
+                        modifier = Modifier
+                            .size(34.dp)
+                            .background(Color(0xA60B101B), androidx.compose.foundation.shape.CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Replay10,
+                            contentDescription = "-10s",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            miniVideoViewRef?.let { vv ->
+                                if (vv.isPlaying) {
+                                    vv.pause()
+                                    isMiniPlaying = false
+                                } else {
+                                    vv.start()
+                                    isMiniPlaying = true
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .background(accentColor.copy(alpha = 0.92f), androidx.compose.foundation.shape.CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = if (isMiniPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "Play/Pause",
+                            tint = Color.Black,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            miniVideoViewRef?.let { vv ->
+                                val dur = vv.duration.coerceAtLeast(1000)
+                                val next = (vv.currentPosition + 10_000).coerceAtMost(dur)
+                                vv.seekTo(next)
+                                currentPosMs = next.toLong()
+                            }
+                        },
+                        modifier = Modifier
+                            .size(34.dp)
+                            .background(Color(0xA60B101B), androidx.compose.foundation.shape.CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Forward10,
+                            contentDescription = "+10s",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }

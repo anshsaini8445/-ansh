@@ -114,6 +114,7 @@ fun MusicPlayerScreen(
     val audioVolumePercent by viewModel.audioVolumePercent.collectAsState()
     val doubleShakeEnabled by viewModel.doubleShakeEnabled.collectAsState()
     val shakeSensitivity by viewModel.shakeSensitivity.collectAsState()
+    val shakeActionMode by viewModel.shakeActionMode.collectAsState()
     val isShuffleMode by viewModel.isShuffleMode.collectAsState()
     val repeatMode by viewModel.repeatMode.collectAsState()
     val sleepTimerMinutes by viewModel.sleepTimerMinutes.collectAsState()
@@ -1794,17 +1795,28 @@ fun MusicPlayerScreen(
     if (showShakeConfigSheet) {
         AlertDialog(
             onDismissRequest = { showShakeConfigSheet = false },
-            containerColor = HybridCardBg,
+            containerColor = Color(0xF50B101B),
             title = {
-                Text(
-                    text = if (isHindi) "2x शेक से अगला गाना (Shake Control)" else "2x Shake to Skip Song",
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 16.sp
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Vibration,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = if (isHindi) "2x शेक से गाना बदलें (Shake Control)" else "2x Shake Track Control",
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.5.sp
+                    )
+                }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1812,54 +1824,126 @@ fun MusicPlayerScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (isHindi) "2x फ़ोन हिलाने पर अगला गाना" else "Enable 2x Shake Next Track",
+                                text = if (isHindi) "2x फ़ोन हिलाने पर गाना बदलें" else "Enable 2x Shake Skip",
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp
                             )
                             Text(
-                                text = if (isHindi) "वाइब्रेशन के साथ तुरंत गाना बदलेगा" else "Vibrates & skips track on double wrist shake",
-                                color = HybridTextSecondary,
+                                text = if (viewModel.hasAccelerometerHardware) {
+                                    if (isHindi) "हर एंगल में काम करता है • वाइब्रेशन ऑन" else "Works in any angle • Anti-pocket filter"
+                                } else {
+                                    if (isHindi) "इस डिवाइस में एक्सेलेरोमीटर नहीं है" else "Accelerometer sensor unavailable"
+                                },
+                                color = if (viewModel.hasAccelerometerHardware) accentColor.copy(alpha = 0.85f) else Color(0xFFFF6B6B),
                                 fontSize = 11.sp
                             )
                         }
                         Switch(
                             checked = doubleShakeEnabled,
                             onCheckedChange = { viewModel.setDoubleShakeEnabled(it) },
-                            colors = SwitchDefaults.colors(checkedThumbColor = HybridEmerald)
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = accentColor
+                            )
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf("High", "Normal", "Firm").forEach { level ->
-                            val selected = shakeSensitivity == level
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (selected) HybridEmerald.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f))
-                                    .border(1.dp, if (selected) HybridEmerald else Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
-                                    .clickable { viewModel.setShakeSensitivity(level) }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = level,
-                                    color = if (selected) HybridEmerald else Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
-                                )
+                    // Action Selector: Next / Previous / Shuffle
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (isHindi) "2x शेक एक्शन (आगे / पीछे)" else "2x Shake Action",
+                            color = HybridTextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            com.example.helpers.ShakeSkipAction.entries.forEach { action ->
+                                val selected = shakeActionMode.equals(action.id, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) accentColor.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f))
+                                        .border(
+                                            1.dp,
+                                            if (selected) accentColor else Color.White.copy(alpha = 0.16f),
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                        .clickable { viewModel.setShakeActionMode(action.id) }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (isHindi) action.labelHi else action.labelEn,
+                                        color = if (selected) accentColor else Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Sensitivity Selector
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (isHindi) "शेक सेंसिटिविटी" else "Shake Sensitivity",
+                            color = HybridTextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf("High", "Normal", "Firm").forEach { level ->
+                                val selected = shakeSensitivity == level
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) accentColor.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f))
+                                        .border(1.dp, if (selected) accentColor else Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                                        .clickable { viewModel.setShakeSensitivity(level) }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = level,
+                                        color = if (selected) accentColor else Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                }
                             }
                         }
                     }
                 }
             },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        if (!doubleShakeEnabled) {
+                            viewModel.setDoubleShakeEnabled(true)
+                        }
+                        viewModel.executeDoubleShakeNextSong()
+                    }
+                ) {
+                    Text(
+                        if (isHindi) "टेस्ट शेक" else "Test Shake",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
             confirmButton = {
                 TextButton(onClick = { showShakeConfigSheet = false }) {
-                    Text(if (isHindi) "ठीक है" else "Done", color = HybridEmerald, fontWeight = FontWeight.Bold)
+                    Text(if (isHindi) "ठीक है" else "Done", color = accentColor, fontWeight = FontWeight.Bold)
                 }
             }
         )
