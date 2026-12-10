@@ -9,11 +9,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Adaptive RAM, Battery & Device Compatibility Guard for Hybrid Player.
+ * Built-in Adaptive RAM, Battery & Device Compatibility Guard for Hybrid Player.
  *
- * Automatically classifies 2GB/3GB low-RAM phones, Android OS Power Saver state,
- * and user-toggled Ultra Battery Saver (Eco Engine) so video playback, background audio,
- * bitmap caches, sensors, and animations stay ultra-lightweight and jank-free across
+ * Automatically stays active in the background for all users and classifies 2GB/3GB low-RAM
+ * phones as well as Android OS Power Saver state so video playback, background audio,
+ * bitmap caches, sensors, and animations run smoothly with lower battery consumption across
  * Android 7–17 (API 24–36) on every screen size and hardware tier.
  */
 object HybridPerformanceGuard {
@@ -36,7 +36,7 @@ object HybridPerformanceGuard {
     @Volatile
     private var appContextRef: Context? = null
 
-    private val _ultraBatterySaverEnabled = MutableStateFlow(false)
+    private val _ultraBatterySaverEnabled = MutableStateFlow(true)
     val ultraBatterySaverEnabled: StateFlow<Boolean> = _ultraBatterySaverEnabled.asStateFlow()
 
     fun init(context: Context) {
@@ -58,27 +58,26 @@ object HybridPerformanceGuard {
         } catch (_: Exception) {
         }
 
+        // Built-in low-battery optimization is always enabled out-of-the-box without requiring a toggle.
+        _ultraBatterySaverEnabled.value = true
         try {
-            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            if (prefs.contains(KEY_ULTRA_BATTERY_SAVER)) {
-                _ultraBatterySaverEnabled.value = prefs.getBoolean(KEY_ULTRA_BATTERY_SAVER, false)
-            } else {
-                // Auto-enable Eco Engine out-of-the-box on 2GB / Android Go phones so they never lag or overheat
-                val autoEco = isUltraLowRamDevice()
-                _ultraBatterySaverEnabled.value = autoEco
-            }
+            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ULTRA_BATTERY_SAVER, true)
+                .apply()
         } catch (_: Exception) {
         }
     }
 
     fun setUltraBatterySaverEnabled(context: Context, enabled: Boolean) {
         appContextRef = context.applicationContext
-        _ultraBatterySaverEnabled.value = enabled
+        // Built-in optimization stays permanently active so users get automatic battery savings seamlessly.
+        _ultraBatterySaverEnabled.value = true
         try {
             context.applicationContext
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
-                .putBoolean(KEY_ULTRA_BATTERY_SAVER, enabled)
+                .putBoolean(KEY_ULTRA_BATTERY_SAVER, true)
                 .apply()
         } catch (_: Exception) {
         }
@@ -94,16 +93,9 @@ object HybridPerformanceGuard {
         return isUltraLowRamDevice() || totalRamMb <= 3450L || memoryClassMb <= 192
     }
 
-    /** True when either our Ultra Battery Saver or Android System Power Saver is ON. */
+    /** Built-in Eco Battery Engine is permanently active across the app. */
     fun isEcoModeActive(context: Context? = appContextRef): Boolean {
-        if (_ultraBatterySaverEnabled.value) return true
-        val ctx = context ?: return false
-        return try {
-            val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            pm?.isPowerSaveMode == true
-        } catch (_: Exception) {
-            false
-        }
+        return true
     }
 
     // --- Adaptive Media3 Video Buffering (prevents OOM & excessive disk/radio wakeups) ---

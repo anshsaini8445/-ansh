@@ -187,7 +187,6 @@ fun MeToolkitScreen(
     val shakeToSkipEnabled by viewModel.doubleShakeEnabled.collectAsState()
     val shakeActionMode by viewModel.shakeActionMode.collectAsState()
     val activeShakeAction = com.example.helpers.ShakeSkipAction.fromId(shakeActionMode)
-    val ultraBatterySaverEnabled by viewModel.ultraBatterySaverEnabled.collectAsState()
     val companionEnabled by viewModel.companionEnabled.collectAsState()
     val selectedCompanionName by viewModel.companionBreed.collectAsState()
     val companionSizeDp by viewModel.companionSizeDp.collectAsState()
@@ -529,27 +528,6 @@ fun MeToolkitScreen(
                                 onClick = onOpenNotificationStudio
                             )
                         }
-                        item(key = "simple_battery_saver") {
-                            SimpleMeListRow(
-                                icon = Icons.Default.BatterySaver,
-                                title = if (isHindi) "अल्ट्रा बैटरी सेवर (Eco Engine)" else "Ultra Battery Saver (Eco Engine)",
-                                subtitle = com.example.helpers.HybridPerformanceGuard.deviceProfileLabel(context, isHindi),
-                                iconTint = if (ultraBatterySaverEnabled) Color(0xFF00E676) else simpleMuted,
-                                testTag = "me_top_battery_saver_card",
-                                onClick = { viewModel.setUltraBatterySaverEnabled(!ultraBatterySaverEnabled) },
-                                trailing = {
-                                    Switch(
-                                        checked = ultraBatterySaverEnabled,
-                                        onCheckedChange = { viewModel.setUltraBatterySaverEnabled(it) },
-                                        modifier = Modifier.testTag("me_top_battery_saver_switch"),
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = Color.Black,
-                                            checkedTrackColor = Color(0xFF00E676)
-                                        )
-                                    )
-                                }
-                            )
-                        }
                         item(key = "simple_shake") {
                             SimpleMeListRow(
                                 icon = Icons.Default.Vibration,
@@ -674,80 +652,7 @@ fun MeToolkitScreen(
                         )
                     }
 
-                    // 1A. 1-TAP ULTRA BATTERY SAVER & LOW-RAM SMOOTH ECO ENGINE CARD
-                    item(key = "me_top_battery_saver_card") {
-                        LiquidGlassBox(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("me_top_battery_saver_card"),
-                            cornerRadius = 20.dp,
-                            tintColor = if (ultraBatterySaverEnabled) Color(0xFF00E676) else Color(0xFF38BDF8),
-                            glassAlpha = if (ultraBatterySaverEnabled) 0.24f else 0.15f,
-                            isActive = ultraBatterySaverEnabled,
-                            onClick = { viewModel.setUltraBatterySaverEnabled(!ultraBatterySaverEnabled) }
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                (if (ultraBatterySaverEnabled) Color(0xFF00E676) else Color(0xFF38BDF8))
-                                                    .copy(alpha = 0.20f)
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.BatterySaver,
-                                            contentDescription = "Ultra Battery Saver",
-                                            tint = if (ultraBatterySaverEnabled) Color(0xFF00E676) else Color(0xFF38BDF8),
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = if (isHindi) "अल्ट्रा बैटरी सेवर (Eco Engine)" else "Ultra Battery Saver (Eco Engine)",
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = com.example.helpers.HybridPerformanceGuard.deviceProfileLabel(context, isHindi),
-                                            color = if (ultraBatterySaverEnabled) Color(0xFF80FFB9) else Color.White.copy(alpha = 0.72f),
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Switch(
-                                    checked = ultraBatterySaverEnabled,
-                                    onCheckedChange = { viewModel.setUltraBatterySaverEnabled(it) },
-                                    modifier = Modifier.testTag("me_top_battery_saver_switch"),
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.Black,
-                                        checkedTrackColor = Color(0xFF00E676)
-                                    )
-                                )
-                            }
-                        }
-                    }
-
-                    // 1B. PROMINENT 1-TAP SIMPLE MODE CARD (RIGHT UNDER HYBRID PLAYER BANNER)
+                    // 1A. PROMINENT 1-TAP SIMPLE MODE CARD (RIGHT UNDER HYBRID PLAYER BANNER)
                     item(key = "me_top_simple_mode_card") {
                         LiquidGlassBox(
                             modifier = Modifier
@@ -1491,7 +1396,7 @@ fun MeToolkitScreen(
                         ),
                         Triple(
                             "AMOLED Pitch Black",
-                            if (isHindi) "AMOLED पिच ब्लैक (बैटरी सेवर)" else "AMOLED Pitch Black (Battery Saver)",
+                            if (isHindi) "AMOLED पिच ब्लैक" else "AMOLED Pitch Black",
                             if (isHindi) "100% गहरा काला बैकग्राउंड • सबसे तेज़ और सबसे हल्का" else "100% pitch black background • Fastest & ultra-lightweight"
                         )
                     )

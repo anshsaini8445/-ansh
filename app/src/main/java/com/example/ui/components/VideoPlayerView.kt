@@ -1594,7 +1594,7 @@ fun VideoPlayerView(
                 subtitlesEnabled -> 100L
                 showControls || (abPointA != null && abPointB != null) -> 250L
                 isPartialDownloadStream -> 450L
-                ecoMode -> 1_600L
+                ecoMode -> 1_400L
                 else -> 1_100L
             }
             delay(sleepMs)

@@ -2218,7 +2218,6 @@ class MainActivity : ComponentActivity() {
                     }
                     val liveBeatEnergy by viewModel.beatEnergy.collectAsState()
                     val mascotStateSnapshot by viewModel.mascotState.collectAsState()
-                    val ultraBatterySaverEnabled by viewModel.ultraBatterySaverEnabled.collectAsState()
                     LaunchedEffect(isAnyAudioOrVideoPlaying) {
                         viewModel.dispatchMascotPlaybackEvent(
                             com.example.helpers.MascotPlaybackEvent.SyncPlaybackFlag(isAnyAudioOrVideoPlaying)
@@ -2238,10 +2237,10 @@ class MainActivity : ComponentActivity() {
                             bottomClearanceDp = dynamicMascotClearance,
                             danceModeId = companionDanceMode,
                             auraEffectId = companionAuraEffect,
-                            autoWalkEnabled = companionAutoWalk && !ultraBatterySaverEnabled,
+                            autoWalkEnabled = companionAutoWalk,
                             animSpeedMultiplier = companionAnimSpeed,
                             beatEnergy = liveBeatEnergy,
-                            tiltGravityEnabled = (currentScreen != ActiveScreen.VideoPlayer) && !ultraBatterySaverEnabled,
+                            tiltGravityEnabled = (currentScreen != ActiveScreen.VideoPlayer),
                             shakeSpinTriggerNonce = mascotShakeSpinNonce,
                             mascotStateSnapshot = mascotStateSnapshot,
                             onMascotStateEvent = { viewModel.dispatchMascotPlaybackEvent(it) },

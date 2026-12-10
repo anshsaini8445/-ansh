@@ -436,8 +436,7 @@ fun Music3DAnimatedBackdrop(
     frequencies: List<Float>,
     modifier: Modifier = Modifier
 ) {
-    val ecoMode by HybridPerformanceGuard.ultraBatterySaverEnabled.collectAsState()
-    val shouldAnimate3D = isPlaying && !ecoMode && !HybridPerformanceGuard.isUltraLowRamDevice()
+    val shouldAnimate3D = isPlaying && !HybridPerformanceGuard.isUltraLowRamDevice()
     val phase: Float
     val depthPulse: Float
     if (shouldAnimate3D) {
@@ -446,7 +445,7 @@ fun Music3DAnimatedBackdrop(
             initialValue = 0f,
             targetValue = (2f * PI).toFloat(),
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 6400, easing = LinearEasing)
+                animation = tween(durationMillis = 7600, easing = LinearEasing)
             ),
             label = "3d_phase"
         )
@@ -454,7 +453,7 @@ fun Music3DAnimatedBackdrop(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2200, easing = LinearEasing)
+                animation = tween(durationMillis = 2600, easing = LinearEasing)
             ),
             label = "3d_depth"
         )

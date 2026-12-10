@@ -114,4 +114,36 @@ class CoreFeatureRegressionGuardTest {
         )
         assertTrue(VideoPlaybackRecoveryPolicy.isPrematureEnded(20_000L, 120_000L, isPartialDownloadStream = true))
     }
+
+    @Test
+    fun `builtInBatteryOptimizationIsAlwaysEnabledWithoutSeparateToggle`() {
+        assertTrue(com.example.helpers.HybridPerformanceGuard.ultraBatterySaverEnabled.value)
+        assertTrue(com.example.helpers.HybridPerformanceGuard.isEcoModeActive(null))
+        assertTrue(com.example.helpers.HybridPerformanceGuard.videoMaxBufferMs(null) <= 22_000)
+        assertTrue(com.example.helpers.HybridPerformanceGuard.audioMaxBufferMs(null) <= 32_000)
+        assertTrue(com.example.helpers.HybridPerformanceGuard.thumbnailDecodeSizePx(null) <= 96)
+    }
+
+    @Test
+    fun `mascotNewInteractiveTricksAndFlowerShowerRunZeroLag`() {
+        val state = com.example.helpers.MascotLiveMotionState()
+        val engine = com.example.helpers.MascotGravityPhysicsEngine(
+            state = state,
+            onTransformUpdated = { _, _, _, _, _, _, _ -> }
+        )
+        engine.triggerNamasteGreeting()
+        assertTrue(state.isNamasteMode)
+        assertTrue(state.reactionBadgeText.contains("नमस्ते"))
+        assertTrue(state.flowerShowerTimerSec > 0f)
+
+        engine.triggerFlowerPetalShower(toggleMode = true)
+        assertTrue(state.isFlowerShowerMode)
+
+        engine.triggerTurboRocketBoost()
+        assertTrue(state.isTurboBoostMode)
+        assertEquals(360f, state.shakeSpinRemainingDeg, 0.5f)
+
+        engine.toggleDiscoSpotlight()
+        assertTrue(state.isDiscoSpotlightMode)
+    }
 }

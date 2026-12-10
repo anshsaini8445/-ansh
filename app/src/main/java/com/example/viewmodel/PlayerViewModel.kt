@@ -1107,10 +1107,8 @@ class PlayerViewModel(application: Application) :
     }
 
     private fun syncVisualizerPowerState() {
-        val eco = com.example.helpers.HybridPerformanceGuard.isEcoModeActive(getApplication())
         val shouldRunVisualizer = !isAppInBackground &&
             !_isForegroundVideoActive.value &&
-            !eco &&
             (_visualizer3DEnabled.value || _companionEnabled.value) &&
             _isPlaying.value
         try {
@@ -1126,13 +1124,12 @@ class PlayerViewModel(application: Application) :
     }
 
     private fun updateShakeSensorRegistration() {
-        val eco = com.example.helpers.HybridPerformanceGuard.isEcoModeActive(getApplication())
         val vaultShakeNeeded = _vaultUnlocked.value && _panicShakeVaultLock.value && !isAppInBackground
         val musicShakeNeeded = _doubleShakeEnabled.value &&
             !_isForegroundVideoActive.value &&
             (!isAppInBackground || _isPlaying.value)
         val shouldListen = vaultShakeNeeded || musicShakeNeeded
-        val desiredDelay = if (isAppInBackground || eco) {
+        val desiredDelay = if (isAppInBackground) {
             SensorManager.SENSOR_DELAY_UI
         } else {
             SensorManager.SENSOR_DELAY_GAME
@@ -2368,8 +2365,8 @@ class PlayerViewModel(application: Application) :
 
                 val nowElapsed = android.os.SystemClock.elapsedRealtime()
                 val ecoMode = com.example.helpers.HybridPerformanceGuard.isEcoModeActive(getApplication())
-                val notifIntervalMs = if (isAppInBackground || ecoMode) 10_000L else 3_000L
-                // Live Custom Notification Progress Bar Update (battery-throttled in background / Eco Mode)
+                val notifIntervalMs = if (isAppInBackground) 10_000L else 6_000L
+                // Live Custom Notification Progress Bar Update (built-in battery-smart throttling)
                 if (nowElapsed - lastCustomNotifTickMs >= notifIntervalMs) {
                     val activeStyle = NotificationStyleStudio.getSavedStyle(getApplication())
                     if (!activeStyle.isNativeSystemMediaStyle && !isForegroundVideoActive.value) {
@@ -2390,10 +2387,9 @@ class PlayerViewModel(application: Application) :
                     }
                 }
 
-                // Skip synthetic FFT & beat math completely when in background, watching video, or Ultra Battery Saver is ON
+                // Run beat/FFT fallback in foreground when visual features are active (skipped in background or during video)
                 val wantSyntheticVisuals = !isAppInBackground &&
                     !_isForegroundVideoActive.value &&
-                    !ecoMode &&
                     (_visualizer3DEnabled.value || _companionEnabled.value)
                 if (audioVisualizer == null && wantSyntheticVisuals) {
                     val bassBandBoost = (_equalizerBands.value.firstOrNull() ?: 50) / 100f
@@ -2420,7 +2416,7 @@ class PlayerViewModel(application: Application) :
                 val tickMs = when {
                     needFastTick -> 250L
                     isAppInBackground -> 2_500L
-                    ecoMode -> 850L
+                    ecoMode -> 580L
                     else -> 480L
                 }
                 delay(tickMs)
@@ -2433,8 +2429,7 @@ class PlayerViewModel(application: Application) :
     private fun attachAudioVisualizer(sessionId: Int) {
         try {
             if (sessionId == 0) return
-            val ecoMode = com.example.helpers.HybridPerformanceGuard.isEcoModeActive(getApplication())
-            if (isAppInBackground || _isForegroundVideoActive.value || ecoMode || (!_visualizer3DEnabled.value && !_companionEnabled.value)) {
+            if (isAppInBackground || _isForegroundVideoActive.value || (!_visualizer3DEnabled.value && !_companionEnabled.value)) {
                 audioVisualizer?.enabled = false
                 return
             }
@@ -2500,7 +2495,7 @@ class PlayerViewModel(application: Application) :
                             }
                         }
                     },
-                    (Visualizer.getMaxCaptureRate() / 4).coerceAtLeast(1000),
+                    (Visualizer.getMaxCaptureRate() / 5).coerceAtLeast(1000),
                     false,
                     true
                 )
