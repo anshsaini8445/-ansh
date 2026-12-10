@@ -185,8 +185,12 @@ fun MeToolkitScreen(
     val visualizer3DEnabled by viewModel.visualizer3DEnabled.collectAsState()
     val selected3DThemeName by viewModel.active3DMusicTheme.collectAsState()
     val shakeToSkipEnabled by viewModel.doubleShakeEnabled.collectAsState()
+    val shakeSensitivity by viewModel.shakeSensitivity.collectAsState()
+    val normalizedShakeLevel = com.example.helpers.ShakeDetectorEngine.normalizeSensitivity(shakeSensitivity)
+    val shakeJoltLabel = if (normalizedShakeLevel == "Low") "3x" else "2x"
     val shakeActionMode by viewModel.shakeActionMode.collectAsState()
     val activeShakeAction = com.example.helpers.ShakeSkipAction.fromId(shakeActionMode)
+    var showMeShakeConfigDialog by remember { mutableStateOf(false) }
     val companionEnabled by viewModel.companionEnabled.collectAsState()
     val selectedCompanionName by viewModel.companionBreed.collectAsState()
     val companionSizeDp by viewModel.companionSizeDp.collectAsState()
@@ -287,6 +291,175 @@ fun MeToolkitScreen(
 
     BackHandler(enabled = subScreen != MeSubScreen.MAIN_LIST) {
         subScreen = MeSubScreen.MAIN_LIST
+    }
+
+    if (showMeShakeConfigDialog) {
+        val accentColor = Color(0xFF00E676)
+        AlertDialog(
+            onDismissRequest = { showMeShakeConfigDialog = false },
+            containerColor = Color(0xF50B101B),
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Vibration,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = if (isHindi) "$shakeJoltLabel शेक कंट्रोल (Low • Normal • High)" else "$shakeJoltLabel Shake Track Control",
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.sp
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isHindi) "2x/3x फ़ोन झटकने पर गाना बदलें" else "Enable 2x/3x Shake Skip",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = if (isHindi) {
+                                    "वॉकिंग, जॉगिंग, रेसिंग, बाइक और पॉकेट-मिसमैच सेफ़"
+                                } else {
+                                    "Anti-Pocket, Walking, Jogging, Racing & Bike Safe"
+                                },
+                                color = accentColor.copy(alpha = 0.85f),
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = shakeToSkipEnabled,
+                            onCheckedChange = { viewModel.setDoubleShakeEnabled(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = accentColor
+                            )
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (isHindi) "शेक एक्शन (आगे / पीछे / शफ़ल)" else "Shake Action",
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            com.example.helpers.ShakeSkipAction.entries.forEach { action ->
+                                val selected = shakeActionMode.equals(action.id, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) accentColor.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f))
+                                        .border(
+                                            1.dp,
+                                            if (selected) accentColor else Color.White.copy(alpha = 0.16f),
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                        .clickable { viewModel.setShakeActionMode(action.id) }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (isHindi) action.labelHi else action.labelEn,
+                                        color = if (selected) accentColor else Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (isHindi) "शेक सेंसिटिविटी (Low • Normal • High)" else "Shake Sensitivity (Low • Normal • High)",
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                Triple("Low", "Low (3x)", if (isHindi) "3 झटके • पॉकेट/बाइक सेफ़" else "3 Jolts • Bike/Run Safe"),
+                                Triple("Normal", "Normal (2x)", if (isHindi) "2 झटके • वॉकिंग सेफ़" else "2 Jolts • Walk Safe"),
+                                Triple("High", "High (2x)", if (isHindi) "2 झटके • तेज़ रिस्पॉन्स" else "2 Jolts • Fast Flick")
+                            ).forEach { (level, titleText, subText) ->
+                                val selected = normalizedShakeLevel.equals(level, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) accentColor.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f))
+                                        .border(1.dp, if (selected) accentColor else Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                                        .clickable { viewModel.setShakeSensitivity(level) }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = titleText,
+                                            color = if (selected) accentColor else Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = subText,
+                                            color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
+                                            fontSize = 9.sp,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        if (!shakeToSkipEnabled) {
+                            viewModel.setDoubleShakeEnabled(true)
+                        }
+                        viewModel.executeDoubleShakeNextSong()
+                    }
+                ) {
+                    Text(
+                        if (isHindi) "टेस्ट शेक" else "Test Shake",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMeShakeConfigDialog = false }) {
+                    Text(if (isHindi) "ठीक है" else "Done", color = accentColor, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 
     Column(
@@ -531,14 +704,14 @@ fun MeToolkitScreen(
                         item(key = "simple_shake") {
                             SimpleMeListRow(
                                 icon = Icons.Default.Vibration,
-                                title = if (isHindi) "2x शेक स्किप" else "2x Shake to Skip",
+                                title = if (isHindi) "$shakeJoltLabel शेक स्किप ($normalizedShakeLevel)" else "$shakeJoltLabel Shake to Skip ($normalizedShakeLevel)",
                                 subtitle = if (shakeToSkipEnabled) {
-                                    if (isHindi) "चालू • ${activeShakeAction.labelHi}" else "ON • ${activeShakeAction.labelEn}"
+                                    if (isHindi) "चालू • $normalizedShakeLevel ($shakeJoltLabel) • ${activeShakeAction.labelHi}" else "ON • $normalizedShakeLevel ($shakeJoltLabel) • ${activeShakeAction.labelEn}"
                                 } else {
-                                    if (isHindi) "बंद" else "Off"
+                                    if (isHindi) "बंद • सेटिंग्स के लिए टैप करें" else "Off • Tap for Low/Normal/High"
                                 },
                                 iconTint = simpleMuted,
-                                onClick = { viewModel.toggleDoubleShakeEnabled() },
+                                onClick = { showMeShakeConfigDialog = true },
                                 trailing = {
                                     Switch(
                                         checked = shakeToSkipEnabled,
@@ -1072,16 +1245,16 @@ fun MeToolkitScreen(
                             CompactGridBoxWithToggle(
                                 modifier = Modifier.weight(1f),
                                 icon = Icons.Default.Vibration,
-                                title = if (isHindi) "2x शेक स्किप" else "2x Shake Skip",
+                                title = if (isHindi) "$shakeJoltLabel शेक स्किप ($normalizedShakeLevel)" else "$shakeJoltLabel Shake Skip ($normalizedShakeLevel)",
                                 subtitle = if (shakeToSkipEnabled) {
-                                    if (isHindi) "चालू • ${activeShakeAction.labelHi}" else "ON • ${activeShakeAction.labelEn}"
+                                    if (isHindi) "$normalizedShakeLevel ($shakeJoltLabel) • ${activeShakeAction.labelHi}" else "$normalizedShakeLevel ($shakeJoltLabel) • ${activeShakeAction.labelEn}"
                                 } else {
-                                    if (isHindi) "बंद (OFF)" else "OFF (Pocket Safe)"
+                                    if (isHindi) "बंद (टैप: Low/Normal/High)" else "OFF (Tap: Low/Normal/High)"
                                 },
                                 accentColor = Color(0xFF00E676),
                                 checked = shakeToSkipEnabled,
                                 onCheckedChange = { viewModel.setDoubleShakeEnabled(it) },
-                                onClick = { viewModel.toggleDoubleShakeEnabled() }
+                                onClick = { showMeShakeConfigDialog = true }
                             )
                             CompactGridBoxWithToggle(
                                 modifier = Modifier.weight(1f),
