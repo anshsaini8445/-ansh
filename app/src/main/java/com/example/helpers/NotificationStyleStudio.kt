@@ -576,9 +576,19 @@ object NotificationStyleStudio {
             builder.setCustomContentView(compactView)
             builder.setCustomBigContentView(expandedView)
             builder.setCustomHeadsUpContentView(compactView)
+            builder.setStyle(
+                Notification.DecoratedMediaCustomViewStyle()
+                    .setMediaSession(session.sessionToken)
+                    .setShowActionsInCompactView(1, 2, 3)
+            )
         } else {
             @Suppress("DEPRECATION")
             builder.setContent(compactView)
+            builder.setStyle(
+                Notification.MediaStyle()
+                    .setMediaSession(session.sessionToken)
+                    .setShowActionsInCompactView(1, 2, 3)
+            )
         }
     }
 

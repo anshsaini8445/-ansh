@@ -92,10 +92,12 @@ object MediaNotificationHelper {
         fun onNotificationCycleSpeed() {}
     }
 
-    private var delegateRef: WeakReference<ControlDelegate>? = null
+    @Volatile
+    private var activeDelegate: ControlDelegate? = null
     @Volatile
     private var persistentAudioDelegate: ControlDelegate? = null
     private var mediaSession: MediaSession? = null
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val artworkCache = LruCache<String, Bitmap>(32)
     private val fallbackArtworkCache = LruCache<String, Bitmap>(24)
     private val artworkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -109,42 +111,74 @@ object MediaNotificationHelper {
 
     fun setPersistentAudioDelegate(delegate: ControlDelegate?) {
         persistentAudioDelegate = delegate
-        if (delegate != null && delegateRef?.get() == null) {
-            delegateRef = WeakReference(delegate)
+        if (delegate != null && activeDelegate == null) {
+            activeDelegate = delegate
         }
     }
 
     fun setControlDelegate(delegate: ControlDelegate?) {
-        delegateRef = if (delegate != null) {
-            WeakReference(delegate)
-        } else {
-            // Fall back to the persistent background audio engine when a transient foreground video view disposes
-            persistentAudioDelegate?.let { WeakReference(it) }
-        }
+        activeDelegate = delegate ?: persistentAudioDelegate
     }
 
     fun getControlDelegate(): ControlDelegate? {
-        return delegateRef?.get() ?: persistentAudioDelegate
+        return activeDelegate ?: persistentAudioDelegate
+    }
+
+    fun ensureControlDelegate(context: Context): ControlDelegate? {
+        getControlDelegate()?.let { return it }
+        return try {
+            val app = context.applicationContext as? android.app.Application ?: return null
+            val vm = androidx.lifecycle.ViewModelProvider(
+                com.example.viewmodel.HybridProcessViewModelStore,
+                androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(app)
+            )[com.example.viewmodel.PlayerViewModel::class.java]
+            setPersistentAudioDelegate(vm)
+            setControlDelegate(vm)
+            vm
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun runOnMainThread(block: () -> Unit) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
     }
 
     fun dispatchAction(context: Context, action: String?) {
-        val delegate = getControlDelegate() ?: return
-        when (action) {
-            ACTION_MEDIA_SHUFFLE -> delegate.onNotificationToggleShuffle()
-            ACTION_MEDIA_PLAY -> delegate.onNotificationPlay()
-            ACTION_MEDIA_PAUSE -> delegate.onNotificationPause()
-            ACTION_MEDIA_PLAY_PAUSE -> delegate.onNotificationPlayPause()
-            ACTION_MEDIA_REWIND_10S -> delegate.onNotificationRewind10s()
-            ACTION_MEDIA_FFWD_10S -> delegate.onNotificationFastForward10s()
-            ACTION_MEDIA_NEXT -> delegate.onNotificationNext()
-            ACTION_MEDIA_PREV -> delegate.onNotificationPrevious()
-            ACTION_MEDIA_REPEAT -> delegate.onNotificationToggleRepeat()
-            ACTION_MEDIA_FAVORITE -> delegate.onNotificationToggleFavorite()
-            ACTION_MEDIA_SPEED -> delegate.onNotificationCycleSpeed()
-            ACTION_MEDIA_STOP -> {
-                delegate.onNotificationStop()
-                cancelNotification(context)
-                AudioService.stopServiceCompletely(context)
+        if (action.isNullOrBlank()) return
+        val appCtx = context.applicationContext
+        runOnMainThread {
+            val delegate = ensureControlDelegate(appCtx) ?: return@runOnMainThread
+            when (action) {
+                ACTION_MEDIA_PLAY,
+                ACTION_MEDIA_PLAY_PAUSE,
+                ACTION_MEDIA_NEXT,
+                ACTION_MEDIA_PREV,
+                ACTION_MEDIA_SHUFFLE -> {
+                    AudioService.startServiceSafely(appCtx)
+                }
+            }
+            when (action) {
+                ACTION_MEDIA_SHUFFLE -> delegate.onNotificationToggleShuffle()
+                ACTION_MEDIA_PLAY -> delegate.onNotificationPlay()
+                ACTION_MEDIA_PAUSE -> delegate.onNotificationPause()
+                ACTION_MEDIA_PLAY_PAUSE -> delegate.onNotificationPlayPause()
+                ACTION_MEDIA_REWIND_10S -> delegate.onNotificationRewind10s()
+                ACTION_MEDIA_FFWD_10S -> delegate.onNotificationFastForward10s()
+                ACTION_MEDIA_NEXT -> delegate.onNotificationNext()
+                ACTION_MEDIA_PREV -> delegate.onNotificationPrevious()
+                ACTION_MEDIA_REPEAT -> delegate.onNotificationToggleRepeat()
+                ACTION_MEDIA_FAVORITE -> delegate.onNotificationToggleFavorite()
+                ACTION_MEDIA_SPEED -> delegate.onNotificationCycleSpeed()
+                ACTION_MEDIA_STOP -> {
+                    delegate.onNotificationStop()
+                    cancelNotification(appCtx)
+                    AudioService.stopServiceCompletely(appCtx)
+                }
             }
         }
     }
@@ -176,45 +210,46 @@ object MediaNotificationHelper {
         val existing = mediaSession
         if (existing != null) return existing
 
-        val session = MediaSession(context.applicationContext, "HybridPlayerMediaSession").apply {
+        val appCtx = context.applicationContext
+        val session = MediaSession(appCtx, "HybridPlayerMediaSession").apply {
             isActive = true
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
-                    getControlDelegate()?.onNotificationPlay()
+                    dispatchAction(appCtx, ACTION_MEDIA_PLAY)
                 }
 
                 override fun onPause() {
-                    getControlDelegate()?.onNotificationPause()
+                    dispatchAction(appCtx, ACTION_MEDIA_PAUSE)
                 }
 
                 override fun onSkipToNext() {
-                    getControlDelegate()?.onNotificationNext()
+                    dispatchAction(appCtx, ACTION_MEDIA_NEXT)
                 }
 
                 override fun onSkipToPrevious() {
-                    getControlDelegate()?.onNotificationPrevious()
+                    dispatchAction(appCtx, ACTION_MEDIA_PREV)
                 }
 
                 override fun onFastForward() {
-                    getControlDelegate()?.onNotificationFastForward10s()
+                    dispatchAction(appCtx, ACTION_MEDIA_FFWD_10S)
                 }
 
                 override fun onRewind() {
-                    getControlDelegate()?.onNotificationRewind10s()
+                    dispatchAction(appCtx, ACTION_MEDIA_REWIND_10S)
                 }
 
                 override fun onSeekTo(pos: Long) {
-                    getControlDelegate()?.onNotificationSeekTo(pos)
+                    runOnMainThread {
+                        ensureControlDelegate(appCtx)?.onNotificationSeekTo(pos)
+                    }
                 }
 
                 override fun onStop() {
-                    getControlDelegate()?.onNotificationStop()
-                    cancelNotification(context.applicationContext)
-                    AudioService.stopServiceCompletely(context.applicationContext)
+                    dispatchAction(appCtx, ACTION_MEDIA_STOP)
                 }
 
                 override fun onCustomAction(action: String, extras: Bundle?) {
-                    dispatchAction(context.applicationContext, action)
+                    dispatchAction(appCtx, action)
                 }
 
                 override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
@@ -227,38 +262,36 @@ object MediaNotificationHelper {
                     if (keyEvent?.action == KeyEvent.ACTION_DOWN) {
                         when (keyEvent.keyCode) {
                             KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                                getControlDelegate()?.onNotificationPlay()
+                                dispatchAction(appCtx, ACTION_MEDIA_PLAY)
                                 return true
                             }
                             KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                                getControlDelegate()?.onNotificationPause()
+                                dispatchAction(appCtx, ACTION_MEDIA_PAUSE)
                                 return true
                             }
                             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                             KeyEvent.KEYCODE_HEADSETHOOK -> {
-                                getControlDelegate()?.onNotificationPlayPause()
+                                dispatchAction(appCtx, ACTION_MEDIA_PLAY_PAUSE)
                                 return true
                             }
                             KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                                getControlDelegate()?.onNotificationNext()
+                                dispatchAction(appCtx, ACTION_MEDIA_NEXT)
                                 return true
                             }
                             KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                                getControlDelegate()?.onNotificationPrevious()
+                                dispatchAction(appCtx, ACTION_MEDIA_PREV)
                                 return true
                             }
                             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                                getControlDelegate()?.onNotificationFastForward10s()
+                                dispatchAction(appCtx, ACTION_MEDIA_FFWD_10S)
                                 return true
                             }
                             KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                                getControlDelegate()?.onNotificationRewind10s()
+                                dispatchAction(appCtx, ACTION_MEDIA_REWIND_10S)
                                 return true
                             }
                             KeyEvent.KEYCODE_MEDIA_STOP -> {
-                                getControlDelegate()?.onNotificationStop()
-                                cancelNotification(context.applicationContext)
-                                AudioService.stopServiceCompletely(context.applicationContext)
+                                dispatchAction(appCtx, ACTION_MEDIA_STOP)
                                 return true
                             }
                         }
@@ -636,7 +669,11 @@ object MediaNotificationHelper {
 
         val leftSlotPending = buildActionPendingIntent(context, leftSpec.actionId, 201)
         val prevPending = buildActionPendingIntent(context, ACTION_MEDIA_PREV, 202)
-        val playPausePending = buildActionPendingIntent(context, ACTION_MEDIA_PLAY_PAUSE, 203)
+        val playPausePending = buildActionPendingIntent(
+            context,
+            if (isPlaying) ACTION_MEDIA_PAUSE else ACTION_MEDIA_PLAY,
+            if (isPlaying) 210 else 209
+        )
         val nextPending = buildActionPendingIntent(context, ACTION_MEDIA_NEXT, 204)
         val rightSlotPending = buildActionPendingIntent(context, rightSpec.actionId, 205)
         val stopPending = buildActionPendingIntent(context, ACTION_MEDIA_STOP, 206)

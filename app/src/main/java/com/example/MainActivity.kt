@@ -2300,6 +2300,7 @@ class MainActivity : ComponentActivity() {
                             onSelectAuraEffect = { viewModel.selectCompanionAuraEffect(it) },
                             onToggleAutoWalk = { viewModel.setCompanionAutoWalk(it) },
                             onChangeAnimSpeed = { viewModel.setCompanionAnimSpeed(it) },
+                            isHindi = isHindi,
                             onHideForSession = {
                                 viewModel.setCompanionEnabled(false)
                             }

@@ -406,7 +406,7 @@ class PlayerViewModel(application: Application) :
     val doubleShakeEnabled: StateFlow<Boolean> = _doubleShakeEnabled.asStateFlow()
 
     private val _shakeSensitivity = MutableStateFlow(
-        prefs.getString("double_shake_sensitivity", "Normal") ?: "Normal"
+        ShakeDetectorEngine.normalizeSensitivity(prefs.getString("double_shake_sensitivity", "Normal"))
     )
     val shakeSensitivity: StateFlow<String> = _shakeSensitivity.asStateFlow()
 
@@ -1212,10 +1212,11 @@ class PlayerViewModel(application: Application) :
                 "Next"
             }
         }
+        val shakesCount = shakeDetectorEngine.requiredShakesForSensitivity(_shakeSensitivity.value)
         val trackTitle = _nowPlaying.value?.cleanTitle ?: "Track"
         Toast.makeText(
             getApplication(),
-            "2x Shake ($actionLabel) -> $trackTitle",
+            "${shakesCount}x Shake ($actionLabel) -> $trackTitle",
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -1273,8 +1274,10 @@ class PlayerViewModel(application: Application) :
     }
 
     fun setShakeSensitivity(level: String) {
-        _shakeSensitivity.value = level
-        prefs.edit().putString("double_shake_sensitivity", level).apply()
+        val normalized = ShakeDetectorEngine.normalizeSensitivity(level)
+        _shakeSensitivity.value = normalized
+        prefs.edit().putString("double_shake_sensitivity", normalized).apply()
+        shakeDetectorEngine.reset()
         triggerDoubleShakeVibration(isSingleTick = true)
     }
 
@@ -1850,11 +1853,15 @@ class PlayerViewModel(application: Application) :
 
     private fun getActiveAudioPool(): List<MediaItem> {
         val current = _nowPlaying.value
-        return if (current?.isVideo == true) {
+        val base = if (current?.isVideo == true) {
             (_musicItems.value + _videoItems.value).distinctBy { it.id }
         } else {
             _musicItems.value.ifEmpty { _videoItems.value }
         }
+        if (base.isNotEmpty()) return base
+        val fallbackAll = _allMediaItems.value
+        if (fallbackAll.isNotEmpty()) return fallbackAll
+        return listOfNotNull(current)
     }
 
     private fun refillShuffleDeck(pool: List<MediaItem>, excludeId: String?) {
@@ -1966,13 +1973,26 @@ class PlayerViewModel(application: Application) :
     }
 
     private fun resumeMusicInternal() {
+        val currentTrack = _nowPlaying.value
+            ?: getActiveAudioPool().firstOrNull()
+            ?: _allMediaItems.value.firstOrNull()
         val exo = bgExoPlayer
         if (exo != null) {
             try {
+                if (
+                    currentTrack != null &&
+                    (exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED)
+                ) {
+                    val resumePos = if (exo.playbackState == Player.STATE_ENDED) 0L else _playbackPosition.value.coerceAtLeast(0L)
+                    playMusic(currentTrack, recordHistory = false, initialSeekMs = resumePos)
+                    return
+                }
+                requestSystemAudioFocus()
                 applyChannelVolumeMultiplier(1.0f)
                 exo.play()
                 _isPlaying.value = true
                 mascotStateMachine.dispatch(MascotPlaybackEvent.Resumed)
+                MediaNotificationHelper.setPersistentAudioDelegate(this)
                 MediaNotificationHelper.setControlDelegate(this)
                 AudioService.startServiceSafely(getApplication())
                 applySpeedAndPitch(forceApply = true)
@@ -1985,74 +2005,60 @@ class PlayerViewModel(application: Application) :
                     speed = _playbackSpeed.value
                 )
             } catch (_: Exception) {
+                if (currentTrack != null) {
+                    playMusic(currentTrack, recordHistory = false, initialSeekMs = _playbackPosition.value.coerceAtLeast(0L))
+                }
             }
             return
         }
         val mp = mediaPlayer
         if (mp != null) {
-            if (!isMediaPlayerPrepared) return
+            if (!isMediaPlayerPrepared) {
+                if (currentTrack != null) {
+                    playMusic(currentTrack, recordHistory = false, initialSeekMs = _playbackPosition.value.coerceAtLeast(0L))
+                }
+                return
+            }
             try {
                 if (!mp.isPlaying) {
                     requestSystemAudioFocus()
                     applyChannelVolumeMultiplier(1.0f)
                     mp.start()
-                    _isPlaying.value = true
-                    mascotStateMachine.dispatch(MascotPlaybackEvent.Resumed)
-                    MediaNotificationHelper.setControlDelegate(this)
-                    AudioService.startServiceSafely(getApplication())
-                    applySpeedAndPitch(forceApply = true)
-                    startProgressTracker()
-                    syncMediaNotification()
-                    HybridSyncMusicEngine.publishHostPlaybackState(
-                        track = _nowPlaying.value,
-                        isPlaying = true,
-                        positionMs = _playbackPosition.value,
-                        speed = _playbackSpeed.value
-                    )
                 }
+                _isPlaying.value = true
+                mascotStateMachine.dispatch(MascotPlaybackEvent.Resumed)
+                MediaNotificationHelper.setPersistentAudioDelegate(this)
+                MediaNotificationHelper.setControlDelegate(this)
+                AudioService.startServiceSafely(getApplication())
+                applySpeedAndPitch(forceApply = true)
+                startProgressTracker()
+                syncMediaNotification()
+                HybridSyncMusicEngine.publishHostPlaybackState(
+                    track = _nowPlaying.value,
+                    isPlaying = true,
+                    positionMs = _playbackPosition.value,
+                    speed = _playbackSpeed.value
+                )
             } catch (_: Exception) {
+                if (currentTrack != null) {
+                    playMusic(currentTrack, recordHistory = false, initialSeekMs = _playbackPosition.value.coerceAtLeast(0L))
+                }
             }
-        } else {
-            val current = _nowPlaying.value ?: _musicItems.value.firstOrNull()
-            if (current != null) {
-                playMusic(current)
-            }
+        } else if (currentTrack != null) {
+            val resumePos = _playbackPosition.value.takeIf { it > 0L } ?: -1L
+            playMusic(currentTrack, recordHistory = false, initialSeekMs = resumePos)
         }
     }
 
     fun togglePlayPause() {
-        val exo = bgExoPlayer
-        if (exo != null) {
-            try {
-                if (exo.isPlaying) {
-                    resumeOnAudioFocusGain = false
-                    pauseMusicInternal(abandonFocus = true)
-                } else {
-                    resumeOnAudioFocusGain = false
-                    resumeMusicInternal()
-                }
-            } catch (_: Exception) {
-            }
-            return
-        }
-        val mp = mediaPlayer
-        if (mp != null) {
-            if (!isMediaPlayerPrepared) return
-            try {
-                if (mp.isPlaying) {
-                    resumeOnAudioFocusGain = false
-                    pauseMusicInternal(abandonFocus = true)
-                } else {
-                    resumeOnAudioFocusGain = false
-                    resumeMusicInternal()
-                }
-            } catch (_: Exception) {
-            }
+        val exoPlaying = try { bgExoPlayer?.isPlaying == true } catch (_: Exception) { false }
+        val mpPlaying = isMediaPlayerPrepared && try { mediaPlayer?.isPlaying == true } catch (_: Exception) { false }
+        val currentlyPlaying = _isPlaying.value || exoPlaying || mpPlaying
+        resumeOnAudioFocusGain = false
+        if (currentlyPlaying) {
+            pauseMusicInternal(abandonFocus = true)
         } else {
-            val current = _nowPlaying.value ?: _musicItems.value.firstOrNull()
-            if (current != null) {
-                playMusic(current)
-            }
+            resumeMusicInternal()
         }
     }
 

@@ -116,6 +116,8 @@
                 <action android:name="com.example.action.MEDIA_PREV" />
                 <action android:name="com.example.action.MEDIA_REWIND_10S" />
                 <action android:name="com.example.action.MEDIA_PLAY_PAUSE" />
+                <action android:name="com.example.action.MEDIA_PLAY" />
+                <action android:name="com.example.action.MEDIA_PAUSE" />
                 <action android:name="com.example.action.MEDIA_FFWD_10S" />
                 <action android:name="com.example.action.MEDIA_NEXT" />
                 <action android:name="com.example.action.MEDIA_REPEAT" />

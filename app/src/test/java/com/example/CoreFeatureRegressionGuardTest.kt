@@ -73,23 +73,115 @@ class CoreFeatureRegressionGuardTest {
     }
 
     @Test
-    fun `shakeDetector rejects normal walking pocket bounce`() {
-        val engine = ShakeDetectorEngine()
+    fun `shakeDetector rejects normal walking, jogging, sprinting racing, pocket mismatch, and bike vibration`() {
+        // 1. Walking pocket bounce
+        val walkEngine = ShakeDetectorEngine()
         var t = 100L
-        engine.processSample(0f, 9.81f, 0f, t, "Normal", doubleShakeEnabled = true, vaultPanicActive = false)
+        walkEngine.processSample(0f, 9.81f, 0f, t, "Normal", doubleShakeEnabled = true, vaultPanicActive = false)
         repeat(25) { step ->
             t += 60L
             val bounceY = 9.81f + if (step % 2 == 0) 4.2f else -4.2f
-            val event = engine.processSample(1.8f, bounceY, 0.9f, t, "Normal", doubleShakeEnabled = true, vaultPanicActive = false)
+            val event = walkEngine.processSample(1.8f, bounceY, 0.9f, t, "Normal", doubleShakeEnabled = true, vaultPanicActive = false)
             assertNotEquals("Walking bounce must never skip song", ShakeDetectionEvent.DOUBLE_SHAKE_TRIGGERED, event)
         }
+
+        // 2. Jogging & Sprinting / Racing with pocket thigh-swing gravity pitch mismatch
+        for (mode in listOf("Low", "Normal", "High")) {
+            val raceEngine = ShakeDetectorEngine()
+            var rt = 1000L
+            raceEngine.processSample(0f, 9.81f, 0f, rt, mode, doubleShakeEnabled = true, vaultPanicActive = false)
+            repeat(40) { frame ->
+                rt += 45L
+                // Simulate running/racing vertical footstrikes + pocket pitch oscillation without calm zero-rest
+                val phase = frame % 5
+                val verticalFootstrike = when (phase) {
+                    0 -> 21.5f
+                    1 -> 13.8f
+                    2 -> 6.8f
+                    3 -> 12.6f
+                    else -> 16.2f
+                }
+                val pocketPitchX = if (frame % 2 == 0) 4.5f else -4.2f
+                val event = raceEngine.processSample(
+                    pocketPitchX,
+                    verticalFootstrike,
+                    3.1f,
+                    rt,
+                    mode,
+                    doubleShakeEnabled = true,
+                    vaultPanicActive = false
+                )
+                assertNotEquals(
+                    "Jogging/Racing/Pocket mismatch must never skip song in $mode mode",
+                    ShakeDetectionEvent.DOUBLE_SHAKE_TRIGGERED,
+                    event
+                )
+            }
+        }
+
+        // 3. Bike / Motorcycle high-frequency road & engine vibration chatter (< 115ms spikes)
+        for (mode in listOf("Low", "Normal", "High")) {
+            val bikeEngine = ShakeDetectorEngine()
+            var bt = 5000L
+            bikeEngine.processSample(0f, 0f, 9.81f, bt, mode, doubleShakeEnabled = true, vaultPanicActive = false)
+            repeat(30) { i ->
+                bt += 55L
+                val chatterX = if (i % 2 == 0) 11.2f else -10.8f
+                val chatterZ = 9.81f + if (i % 3 == 0) 6.5f else -5.4f
+                val event = bikeEngine.processSample(
+                    chatterX,
+                    3.4f,
+                    chatterZ,
+                    bt,
+                    mode,
+                    doubleShakeEnabled = true,
+                    vaultPanicActive = false
+                )
+                assertNotEquals(
+                    "Bike road vibration must never skip song in $mode mode",
+                    ShakeDetectionEvent.DOUBLE_SHAKE_TRIGGERED,
+                    event
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `shakeDetector Low sensitivity requires 3 intentional firm shakes and never triggers on 1 or 2 shakes`() {
+        val engine = ShakeDetectorEngine()
+        assertEquals("Low", ShakeDetectorEngine.normalizeSensitivity("Low"))
+        assertEquals("Low", ShakeDetectorEngine.normalizeSensitivity("Firm"))
+        assertEquals(3, engine.requiredShakesForSensitivity("Low"))
+        assertEquals(2, engine.requiredShakesForSensitivity("Normal"))
+        assertEquals(2, engine.requiredShakesForSensitivity("High"))
+
+        // Resting baseline
+        assertEquals(
+            ShakeDetectionEvent.NONE,
+            engine.processSample(0f, 0f, 9.81f, 1000L, "Low", doubleShakeEnabled = true, vaultPanicActive = false)
+        )
+        // Jolt #1 (+X firm jolt) -> arms #1, does NOT trigger
+        assertEquals(
+            ShakeDetectionEvent.FIRST_SHAKE_ARMED,
+            engine.processSample(21.0f, 0f, 9.81f, 1040L, "Low", doubleShakeEnabled = true, vaultPanicActive = false)
+        )
+        // Jolt #2 (-X firm opposite jolt at +180ms) -> arms #2, still does NOT trigger on Low!
+        assertEquals(
+            ShakeDetectionEvent.FIRST_SHAKE_ARMED,
+            engine.processSample(-21.0f, 0f, 9.81f, 1220L, "Low", doubleShakeEnabled = true, vaultPanicActive = false)
+        )
+        // Jolt #3 (+X firm opposite jolt at +390ms) -> 3rd jolt triggers song change!
+        assertEquals(
+            ShakeDetectionEvent.DOUBLE_SHAKE_TRIGGERED,
+            engine.processSample(21.5f, 0f, 9.81f, 1410L, "Low", doubleShakeEnabled = true, vaultPanicActive = false)
+        )
     }
 
     @Test
     fun `shakeDetector supports vault panic single-shake lock and Next Previous Shuffle action mapping`() {
         val engine = ShakeDetectorEngine()
-        engine.processSample(0f, 0f, 9.81f, 500L, "Firm", doubleShakeEnabled = false, vaultPanicActive = true)
-        val panic = engine.processSample(18.0f, 0f, 9.81f, 560L, "Firm", doubleShakeEnabled = false, vaultPanicActive = true)
+        engine.processSample(0f, 0f, 9.81f, 500L, "Low", doubleShakeEnabled = false, vaultPanicActive = true)
+        val panic = engine.processSample(19.5f, 0f, 9.81f, 560L, "Low", doubleShakeEnabled = false, vaultPanicActive = true)
         assertEquals(ShakeDetectionEvent.PANIC_SHAKE_LOCK, panic)
 
         assertEquals(ShakeSkipAction.NEXT, ShakeSkipAction.fromId("Next"))

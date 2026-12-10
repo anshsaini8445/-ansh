@@ -1889,10 +1889,10 @@ fun MusicPlayerScreen(
                         }
                     }
 
-                    // Sensitivity Selector
+                    // Sensitivity Selector (Low -> Normal -> High with 2x/3x Jolt & Anti-Pocket/Racing/Bike Guard)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = if (isHindi) "शेक सेंसिटिविटी" else "Shake Sensitivity",
+                            text = if (isHindi) "शेक सेंसिटिविटी (Low • Normal • High)" else "Shake Sensitivity (Low • Normal • High)",
                             color = HybridTextSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
@@ -1901,8 +1901,13 @@ fun MusicPlayerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf("High", "Normal", "Firm").forEach { level ->
-                                val selected = shakeSensitivity == level
+                            val normalizedCurrent = com.example.helpers.ShakeDetectorEngine.normalizeSensitivity(shakeSensitivity)
+                            listOf(
+                                Triple("Low", "Low (3x)", if (isHindi) "3 झटके • पॉकेट/बाइक सेफ़" else "3 Jolts • Bike/Run Safe"),
+                                Triple("Normal", "Normal (2x)", if (isHindi) "2 झटके • वॉकिंग सेफ़" else "2 Jolts • Walk Safe"),
+                                Triple("High", "High (2x)", if (isHindi) "2 झटके • तेज़ रिस्पॉन्स" else "2 Jolts • Fast Flick")
+                            ).forEach { (level, titleText, subText) ->
+                                val selected = normalizedCurrent.equals(level, ignoreCase = true)
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
@@ -1910,18 +1915,37 @@ fun MusicPlayerScreen(
                                         .background(if (selected) accentColor.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f))
                                         .border(1.dp, if (selected) accentColor else Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
                                         .clickable { viewModel.setShakeSensitivity(level) }
-                                        .padding(vertical = 8.dp),
+                                        .padding(vertical = 8.dp, horizontal = 4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = level,
-                                        color = if (selected) accentColor else Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp
-                                    )
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = titleText,
+                                            color = if (selected) accentColor else Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = subText,
+                                            color = if (selected) Color.White else HybridTextSecondary,
+                                            fontSize = 9.sp,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
+                        Text(
+                            text = if (isHindi) {
+                                "🛡️ एडवांस एंटी-पॉकेट, वॉकिंग, जॉगिंग, रेसिंग और बाइक वाइब्रेशन फ़िल्टर ऑन है"
+                            } else {
+                                "🛡️ Advanced Anti-Pocket, Walking, Jogging, Racing & Bike filter active"
+                            },
+                            color = accentColor.copy(alpha = 0.9f),
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                 }
             },
