@@ -77,17 +77,15 @@ jobs:
             -PautoVersionCode="$VER_CODE" \
             -Pkotlin.compiler.execution.strategy=daemon
 
-      # Create a 100% pure classic PKZIP 2.0 archive (NO ZIP64, NO streaming data descriptors)
-      # so Android's Files by Google, Oppo/Realme/OnePlus Files, Samsung My Files, and Xiaomi
-      # File Manager extract the APK cleanly on every Android device without any error.
-      - name: Verify APK & Build Android-Compatible PKZIP 2.0 Package
+      # Verify the signed APK is 100% intact and upload it directly (NO .zip wrapper!)
+      # so Android Chrome downloads a single ready-to-install .apk with zero extraction needed.
+      - name: Verify Signed APK Package
         run: |
           set -euo pipefail
           rm -rf apk-output
           mkdir -p apk-output
           APK_NAME="Hybrid-Player-v${POINT_VER}.apk"
           APK_FILE="apk-output/${APK_NAME}"
-          ZIP_FILE="apk-output/Hybrid-Player-APK-v${POINT_VER}.zip"
 
           cp app/build/outputs/apk/debug/app-debug.apk "$APK_FILE"
           test -s "$APK_FILE"
@@ -97,43 +95,13 @@ jobs:
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$APK_FILE"
           fi
 
-          python3 - "$APK_FILE" "$ZIP_FILE" "$APK_NAME" << 'EOF'
-          import sys, zipfile
-
-          apk_file, zip_file, apk_name = sys.argv[1], sys.argv[2], sys.argv[3]
-
-          with zipfile.ZipFile(
-              zip_file,
-              mode="w",
-              compression=zipfile.ZIP_DEFLATED,
-              compresslevel=1,
-              allowZip64=False,
-          ) as zf:
-              zf.write(apk_file, arcname=apk_name)
-
-          with zipfile.ZipFile(zip_file, mode="r") as zf:
-              bad = zf.testzip()
-              assert bad is None, f"Corrupt ZIP entry: {bad}"
-              infos = zf.infolist()
-              assert len(infos) == 1, f"Expected 1 file, got {len(infos)}"
-              info = infos[0]
-              assert (info.flag_bits & 0x08) == 0, f"Streaming data descriptor bit set: {info.flag_bits}"
-              assert info.extract_version <= 20, f"Unexpected ZIP version: {info.extract_version}"
-              print(
-                  f"Verified pure PKZIP 2.0 archive: {zip_file} -> {info.filename} "
-                  f"({info.file_size} bytes, flags=0x{info.flag_bits:04x}, ver={info.extract_version})"
-              )
-          EOF
-
-          unzip -tq "$ZIP_FILE"
-          rm -f "$APK_FILE"
           ls -lh apk-output/
 
-      # ONLY ONE ARTIFACT: Pure PKZIP 2.0 ZIP containing the single versioned APK inside.
-      - name: Upload Hybrid-Player-APK (Single Extractable ZIP)
+      # ONLY ONE ARTIFACT: Direct installable APK (no ZIP wrapper, no extraction errors).
+      - name: Upload Hybrid-Player APK (Direct Install, No ZIP)
         uses: actions/upload-artifact@v7
         with:
-          path: apk-output/Hybrid-Player-APK-v${{ env.POINT_VER }}.zip
+          path: apk-output/Hybrid-Player-v${{ env.POINT_VER }}.apk
           archive: false
           overwrite: true
           if-no-files-found: error
