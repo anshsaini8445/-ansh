@@ -392,7 +392,7 @@ fun MeToolkitScreen(
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = if (isHindi) "शेक सेंसिटिविटी (Low • Normal • High)" else "Shake Sensitivity (Low • Normal • High)",
+                            text = if (isHindi) "शेक सेंसिटिविटी" else "Shake Sensitivity",
                             color = Color.White.copy(alpha = 0.72f),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
@@ -402,9 +402,9 @@ fun MeToolkitScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             listOf(
-                                Triple("Low", "Low (3x)", if (isHindi) "3 झटके • पॉकेट/बाइक सेफ़" else "3 Jolts • Bike/Run Safe"),
-                                Triple("Normal", "Normal (2x)", if (isHindi) "2 झटके • वॉकिंग सेफ़" else "2 Jolts • Walk Safe"),
-                                Triple("High", "High (2x)", if (isHindi) "2 झटके • तेज़ रिस्पॉन्स" else "2 Jolts • Fast Flick")
+                                Triple("Low", "Low", if (isHindi) "3x कड़क" else "3x Firm"),
+                                Triple("Normal", "Normal", if (isHindi) "2x मीडियम" else "2x Balanced"),
+                                Triple("High", "High", if (isHindi) "2x हल्का" else "2x Light")
                             ).forEach { (level, titleText, subText) ->
                                 val selected = normalizedShakeLevel.equals(level, ignoreCase = true)
                                 Box(
@@ -422,13 +422,13 @@ fun MeToolkitScreen(
                                             text = titleText,
                                             color = if (selected) accentColor else Color.White,
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 11.5.sp,
+                                            fontSize = 12.sp,
                                             maxLines = 1
                                         )
                                         Text(
                                             text = subText,
                                             color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
-                                            fontSize = 9.sp,
+                                            fontSize = 9.5.sp,
                                             maxLines = 1
                                         )
                                     }

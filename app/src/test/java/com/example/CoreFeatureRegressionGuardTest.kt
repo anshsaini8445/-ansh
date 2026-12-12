@@ -178,6 +178,60 @@ class CoreFeatureRegressionGuardTest {
     }
 
     @Test
+    fun `shakeDetector works reliably on realistic 50Hz continuous 20ms phone samples across Low Normal High`() {
+        // Real Android SENSOR_DELAY_GAME streams ~50 samples/sec (20ms apart), so each shake stroke
+        // spans 6+ consecutive rising/falling samples. Must NEVER self-lock on same-stroke samples!
+        val stroke1 = listOf(4.0f, 8.5f, 14.0f, 18.0f, 12.5f, 5.0f, 1.2f)
+        val stroke2 = listOf(-4.5f, -10.0f, -15.5f, -18.5f, -11.0f, -4.0f, -0.5f)
+        val stroke3 = listOf(5.0f, 11.0f, 17.5f, 19.0f, 12.0f, 4.0f)
+
+        // Normal & High must trigger cleanly on stroke2
+        for (mode in listOf("Normal", "High")) {
+            val engine = ShakeDetectorEngine()
+            var t = 1000L
+            repeat(5) {
+                t += 20L
+                engine.processSample(0f, 0f, 9.81f, t, mode, doubleShakeEnabled = true, vaultPanicActive = false)
+            }
+            val events = mutableListOf<ShakeDetectionEvent>()
+            for (x in stroke1) {
+                t += 20L
+                events += engine.processSample(x, 0f, 9.81f, t, mode, doubleShakeEnabled = true, vaultPanicActive = false)
+            }
+            assertTrue("Expected FIRST_SHAKE_ARMED on $mode 50Hz stroke1", ShakeDetectionEvent.FIRST_SHAKE_ARMED in events)
+            assertTrue("Must not double-trigger on stroke1 in $mode", ShakeDetectionEvent.DOUBLE_SHAKE_TRIGGERED !in events)
+
+            val events2 = mutableListOf<ShakeDetectionEvent>()
+            for (x in stroke2) {
+                t += 20L
+                events2 += engine.processSample(x, 0f, 9.81f, t, mode, doubleShakeEnabled = true, vaultPanicActive = false)
+            }
+            assertTrue("Expected DOUBLE_SHAKE_TRIGGERED on $mode 50Hz stroke2", ShakeDetectionEvent.DOUBLE_SHAKE_TRIGGERED in events2)
+        }
+
+        // Low must require stroke3 on 50Hz waveform
+        val lowEngine = ShakeDetectorEngine()
+        var lt = 2000L
+        repeat(5) {
+            lt += 20L
+            lowEngine.processSample(0f, 0f, 9.81f, lt, "Low", doubleShakeEnabled = true, vaultPanicActive = false)
+        }
+        val low1And2 = mutableListOf<ShakeDetectionEvent>()
+        for (x in stroke1 + stroke2) {
+            lt += 20L
+            low1And2 += lowEngine.processSample(x, 0f, 9.81f, lt, "Low", doubleShakeEnabled = true, vaultPanicActive = false)
+        }
+        assertTrue("Low must NOT trigger after 2 strokes on 50Hz", ShakeDetectionEvent.DOUBLE_SHAKE_TRIGGERED !in low1And2)
+
+        val low3 = mutableListOf<ShakeDetectionEvent>()
+        for (x in stroke3) {
+            lt += 20L
+            low3 += lowEngine.processSample(x, 0f, 9.81f, lt, "Low", doubleShakeEnabled = true, vaultPanicActive = false)
+        }
+        assertTrue("Low MUST trigger on 3rd crisp stroke on 50Hz", ShakeDetectionEvent.DOUBLE_SHAKE_TRIGGERED in low3)
+    }
+
+    @Test
     fun `shakeDetector supports vault panic single-shake lock and Next Previous Shuffle action mapping`() {
         val engine = ShakeDetectorEngine()
         engine.processSample(0f, 0f, 9.81f, 500L, "Low", doubleShakeEnabled = false, vaultPanicActive = true)

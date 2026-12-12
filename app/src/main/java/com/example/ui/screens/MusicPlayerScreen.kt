@@ -1889,10 +1889,10 @@ fun MusicPlayerScreen(
                         }
                     }
 
-                    // Sensitivity Selector (Low -> Normal -> High with 2x/3x Jolt & Anti-Pocket/Racing/Bike Guard)
+                    // Sensitivity Selector (Low • Normal • High)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = if (isHindi) "शेक सेंसिटिविटी (Low • Normal • High)" else "Shake Sensitivity (Low • Normal • High)",
+                            text = if (isHindi) "शेक सेंसिटिविटी" else "Shake Sensitivity",
                             color = HybridTextSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
@@ -1903,9 +1903,9 @@ fun MusicPlayerScreen(
                         ) {
                             val normalizedCurrent = com.example.helpers.ShakeDetectorEngine.normalizeSensitivity(shakeSensitivity)
                             listOf(
-                                Triple("Low", "Low (3x)", if (isHindi) "3 झटके • पॉकेट/बाइक सेफ़" else "3 Jolts • Bike/Run Safe"),
-                                Triple("Normal", "Normal (2x)", if (isHindi) "2 झटके • वॉकिंग सेफ़" else "2 Jolts • Walk Safe"),
-                                Triple("High", "High (2x)", if (isHindi) "2 झटके • तेज़ रिस्पॉन्स" else "2 Jolts • Fast Flick")
+                                Triple("Low", "Low", if (isHindi) "3x कड़क" else "3x Firm"),
+                                Triple("Normal", "Normal", if (isHindi) "2x मीडियम" else "2x Balanced"),
+                                Triple("High", "High", if (isHindi) "2x हल्का" else "2x Light")
                             ).forEach { (level, titleText, subText) ->
                                 val selected = normalizedCurrent.equals(level, ignoreCase = true)
                                 Box(
@@ -1923,29 +1923,19 @@ fun MusicPlayerScreen(
                                             text = titleText,
                                             color = if (selected) accentColor else Color.White,
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 11.5.sp,
+                                            fontSize = 12.sp,
                                             maxLines = 1
                                         )
                                         Text(
                                             text = subText,
                                             color = if (selected) Color.White else HybridTextSecondary,
-                                            fontSize = 9.sp,
+                                            fontSize = 9.5.sp,
                                             maxLines = 1
                                         )
                                     }
                                 }
                             }
                         }
-                        Text(
-                            text = if (isHindi) {
-                                "🛡️ एडवांस एंटी-पॉकेट, वॉकिंग, जॉगिंग, रेसिंग और बाइक वाइब्रेशन फ़िल्टर ऑन है"
-                            } else {
-                                "🛡️ Advanced Anti-Pocket, Walking, Jogging, Racing & Bike filter active"
-                            },
-                            color = accentColor.copy(alpha = 0.9f),
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium
-                        )
                     }
                 }
             },
