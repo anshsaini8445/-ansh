@@ -321,6 +321,7 @@ fun Modifier.detectVideoPlayerGestures(
     context: Context,
     hostView: View?,
     isLocked: Boolean,
+    isTouchInBlockedHud: (Float, Float) -> Boolean = { _, _ -> false },
     getBrightness: () -> Int,
     getVolume: () -> Int,
     getCurrentPositionMs: () -> Long,
@@ -354,6 +355,9 @@ fun Modifier.detectVideoPlayerGestures(
 
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
+            if (down.isConsumed || isTouchInBlockedHud(down.position.x, down.position.y)) {
+                return@awaitEachGesture
+            }
             val downTimeMs = System.currentTimeMillis()
             val startTouchX = down.position.x
             val startTouchY = down.position.y
@@ -389,6 +393,7 @@ fun Modifier.detectVideoPlayerGestures(
             var speedSlideAnchorX = startTouchX
             var speedSlideBase = 2.0f
             var hadMultiTouch = false
+            var consumedByChildControl = false
             var isPointerStillDown = true
 
             // Cancel any queued single-tap immediately if second finger tap begins inside double-tap window
@@ -408,6 +413,13 @@ fun Modifier.detectVideoPlayerGestures(
                     }
 
                     if (event != null) {
+                        if (activeMode == LockedGestureMode.NONE && event.changes.any { it.isConsumed }) {
+                            consumedByChildControl = true
+                            pendingSingleTapJob?.cancel()
+                            pendingSingleTapJob = null
+                            isPointerStillDown = false
+                            break
+                        }
                         val pressedChanges = event.changes.filter { it.pressed }
                         if (pressedChanges.isEmpty()) {
                             isPointerStillDown = false
@@ -637,7 +649,7 @@ fun Modifier.detectVideoPlayerGestures(
                     onDynamicSpeedChanged(savedBaseSpeed, false, null)
                 } else if (activeMode == LockedGestureMode.HORIZONTAL_SEEK) {
                     onHorizontalSeekCommitted(latestSeekTargetMs)
-                } else if (activeMode == LockedGestureMode.NONE && !hadMultiTouch && totalMove <= dragTouchSlopPx && (upTimeMs - downTimeMs) < longPressTimeoutMs) {
+                } else if (activeMode == LockedGestureMode.NONE && !consumedByChildControl && !hadMultiTouch && totalMove <= dragTouchSlopPx && (upTimeMs - downTimeMs) < longPressTimeoutMs) {
                     // Clean tap recognition with zero conflict against long-press or pinch!
                     if (isPotentialDoubleTap) {
                         lastTapUpTimeMs = 0L

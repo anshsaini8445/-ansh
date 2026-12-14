@@ -50,6 +50,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -362,6 +365,9 @@ fun VideoPlayerView(
     var showControls by remember { mutableStateOf(true) }
     var isScreenLocked by remember { mutableStateOf(false) }
     var lastInteractionTime by remember { mutableStateOf(System.currentTimeMillis()) }
+    var playerRootTopPx by remember { mutableStateOf(0f) }
+    var topHudBottomPx by remember { mutableStateOf(0f) }
+    var bottomHudTopPx by remember { mutableStateOf(Float.MAX_VALUE) }
 
     // Gestures & Pro Engine State
     var brightnessPercent by remember {
@@ -1605,6 +1611,9 @@ fun VideoPlayerView(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onGloballyPositioned { coords ->
+                playerRootTopPx = coords.positionInRoot().y
+            }
             // 2-Finger Pinch-to-Zoom (50% to 600%) — strictly consumes ONLY when 2+ fingers are pinching
             // so 1-finger press-and-hold speed slide and horizontal seek are never blocked!
             .pointerInput(isScreenLocked) {
@@ -1636,6 +1645,12 @@ fun VideoPlayerView(
                 context = context,
                 hostView = hostView,
                 isLocked = isScreenLocked,
+                isTouchInBlockedHud = { _, touchY ->
+                    showControls && !isScreenLocked && (
+                        (topHudBottomPx > 0f && touchY <= topHudBottomPx + 8f) ||
+                            (bottomHudTopPx < Float.MAX_VALUE && touchY >= bottomHudTopPx - 8f)
+                        )
+                },
                 getBrightness = { brightnessPercent },
                 getVolume = { volumePercent },
                 getCurrentPositionMs = { getEffectiveCurrentPositionMs() },
@@ -2826,41 +2841,74 @@ fun VideoPlayerView(
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize()
             ) {
+                DisposableEffect(Unit) {
+                    onDispose {
+                        topHudBottomPx = 0f
+                        bottomHudTopPx = Float.MAX_VALUE
+                    }
+                }
                 Box(modifier = Modifier.fillMaxSize()) {
-                    // Subtle top & bottom gradient scrims so icons/timestamps stay crisp on bright video scenes
+                    // Subtle top & bottom gradient scrims so compact controls/timestamps stay crisp on bright scenes
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(120.dp)
+                            .height(104.dp)
                             .align(Alignment.TopCenter)
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color(0xC8000000), Color.Transparent)
+                                    listOf(Color(0xB8000000), Color.Transparent)
                                 )
                             )
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(175.dp)
+                            .height(142.dp)
                             .align(Alignment.BottomCenter)
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color(0xDC000000))
+                                    listOf(Color.Transparent, Color(0xD4000000))
                                 )
                             )
                     )
 
-                    val topBtnSize = if (isCompactSplitWindow) 34.dp else 40.dp
-                    // TOP BAR
+                    val topBtnSize = if (isCompactSplitWindow) 30.dp else 35.dp
+                    val topIconSize = if (isCompactSplitWindow) 17.dp else 19.dp
+                    // TOP BAR (Pointer-shielded so dragging top bar never seeks/adjusts brightness or volume)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.TopCenter)
+                            .onGloballyPositioned { coords ->
+                                topHudBottomPx = (coords.boundsInRoot().bottom - playerRootTopPx).coerceAtLeast(0f)
+                            }
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    lastInteractionTime = System.currentTimeMillis()
+                                    val slop = viewConfiguration.touchSlop
+                                    var draggedPastSlop = false
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        event.changes.forEach { change ->
+                                            if (!draggedPastSlop) {
+                                                val dx = change.position.x - down.position.x
+                                                val dy = change.position.y - down.position.y
+                                                if (kotlin.math.hypot(dx.toDouble(), dy.toDouble()) > slop) {
+                                                    draggedPastSlop = true
+                                                }
+                                            }
+                                            if (draggedPastSlop && change.pressed && !change.isConsumed) {
+                                                change.consume()
+                                            }
+                                        }
+                                    } while (event.changes.any { it.pressed })
+                                }
+                            }
                             .statusBarsPadding()
                             .padding(
-                                horizontal = if (isCompactSplitWindow) 10.dp else 16.dp,
-                                vertical = if (isCompactSplitWindow) 4.dp else 10.dp
+                                horizontal = if (isCompactSplitWindow) 10.dp else 14.dp,
+                                vertical = if (isCompactSplitWindow) 4.dp else 8.dp
                             ),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -2873,23 +2921,28 @@ fun VideoPlayerView(
                             modifier = Modifier
                                 .size(topBtnSize)
                                 .clip(CircleShape)
-                                .background(Color(0xA60B101B))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                .background(Color(0xAD090E17))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = Color.White,
+                                modifier = Modifier.size(topIconSize)
+                            )
                         }
 
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
 
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(end = 8.dp)
+                                .padding(end = 6.dp)
                         ) {
                             Text(
                                 text = displayTitle,
                                 color = Color.White,
-                                fontSize = if (isCompactSplitWindow) 13.sp else 16.sp,
+                                fontSize = if (isCompactSplitWindow) 13.sp else 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -2960,17 +3013,18 @@ fun VideoPlayerView(
                             modifier = Modifier
                                 .size(topBtnSize)
                                 .clip(CircleShape)
-                                .background(Color(0xA60B101B))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                .background(Color(0xAD090E17))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.PictureInPictureAlt,
                                 contentDescription = "Mini Floating Player",
-                                tint = Color.White
+                                tint = Color.White,
+                                modifier = Modifier.size(topIconSize)
                             )
                         }
 
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
 
                         // Background Audio Quick Icon
                         IconButton(
@@ -2991,14 +3045,19 @@ fun VideoPlayerView(
                             modifier = Modifier
                                 .size(topBtnSize)
                                 .clip(CircleShape)
-                                .background(Color(0xA60B101B))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                .background(Color(0xAD090E17))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                         ) {
-                            Icon(Icons.Default.Headphones, contentDescription = "Background Audio", tint = Color.White)
+                            Icon(
+                                Icons.Default.Headphones,
+                                contentDescription = "Background Audio",
+                                tint = Color.White,
+                                modifier = Modifier.size(topIconSize)
+                            )
                         }
 
                         if (!isCompactSplitWindow) {
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
 
                             // Subtitles (.srt/.vtt/.ass) Quick Icon
                             IconButton(
@@ -3006,22 +3065,23 @@ fun VideoPlayerView(
                                 modifier = Modifier
                                     .size(topBtnSize)
                                     .clip(CircleShape)
-                                    .background(if (subtitlesEnabled) accentColor.copy(alpha = 0.24f) else Color(0xA60B101B))
+                                    .background(if (subtitlesEnabled) accentColor.copy(alpha = 0.24f) else Color(0xAD090E17))
                                     .border(
                                         0.8.dp,
-                                        if (subtitlesEnabled) accentColor else Color.White.copy(alpha = 0.16f),
+                                        if (subtitlesEnabled) accentColor else Color.White.copy(alpha = 0.22f),
                                         CircleShape
                                     )
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Subtitles,
                                     contentDescription = "Subtitles",
-                                    tint = if (subtitlesEnabled) accentColor else Color.White.copy(alpha = 0.85f)
+                                    tint = if (subtitlesEnabled) accentColor else Color.White.copy(alpha = 0.9f),
+                                    modifier = Modifier.size(topIconSize)
                                 )
                             }
                         }
 
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
 
                         // 3-Dot Player Menu
                         IconButton(
@@ -3029,20 +3089,25 @@ fun VideoPlayerView(
                             modifier = Modifier
                                 .size(topBtnSize)
                                 .clip(CircleShape)
-                                .background(Color(0xA60B101B))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                .background(Color(0xAD090E17))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                         ) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "More Options", tint = Color.White)
+                            Icon(
+                                Icons.Default.MoreVert,
+                                contentDescription = "More Options",
+                                tint = Color.White,
+                                modifier = Modifier.size(topIconSize)
+                            )
                         }
                     }
 
-                    // CENTER PLAY / PAUSE, -10s / +10s SEEK, PREV / NEXT (Clean Spacious 5-Button Layout)
-                    val sideBtnSize = if (isCompactSplitWindow) 38.dp else 46.dp
-                    val seekBtnSize = if (isCompactSplitWindow) 44.dp else 54.dp
-                    val playBtnSize = if (isCompactSplitWindow) 56.dp else 68.dp
+                    // CENTER PLAY / PAUSE, -10s / +10s SEEK, PREV / NEXT (Sleek 5-Button Layout)
+                    val sideBtnSize = if (isCompactSplitWindow) 34.dp else 42.dp
+                    val seekBtnSize = if (isCompactSplitWindow) 40.dp else 50.dp
+                    val playBtnSize = if (isCompactSplitWindow) 50.dp else 62.dp
                     Row(
                         modifier = Modifier.align(Alignment.Center),
-                        horizontalArrangement = Arrangement.spacedBy(if (isCompactSplitWindow) 12.dp else 18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (isCompactSplitWindow) 12.dp else 16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // 1. Previous Video
@@ -3167,15 +3232,41 @@ fun VideoPlayerView(
                         }
                     }
 
-                    // BOTTOM CONTROLS & CLEAN ICON STRIP
+                    // BOTTOM CONTROLS & COMPACT SCROLL-ISOLATED ICON STRIP
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter)
+                            .onGloballyPositioned { coords ->
+                                bottomHudTopPx = (coords.boundsInRoot().top - playerRootTopPx).coerceAtLeast(0f)
+                            }
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    lastInteractionTime = System.currentTimeMillis()
+                                    val slop = viewConfiguration.touchSlop
+                                    var draggedPastSlop = false
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        event.changes.forEach { change ->
+                                            if (!draggedPastSlop) {
+                                                val dx = change.position.x - down.position.x
+                                                val dy = change.position.y - down.position.y
+                                                if (kotlin.math.hypot(dx.toDouble(), dy.toDouble()) > slop) {
+                                                    draggedPastSlop = true
+                                                }
+                                            }
+                                            if (draggedPastSlop && change.pressed && !change.isConsumed) {
+                                                change.consume()
+                                            }
+                                        }
+                                    } while (event.changes.any { it.pressed })
+                                }
+                            }
                             .navigationBarsPadding()
                             .padding(
-                                horizontal = if (isCompactSplitWindow) 10.dp else 14.dp,
-                                vertical = if (isCompactSplitWindow) 4.dp else 12.dp
+                                horizontal = if (isCompactSplitWindow) 8.dp else 12.dp,
+                                vertical = if (isCompactSplitWindow) 2.dp else 8.dp
                             )
                     ) {
                     val aspectPresets = remember {
@@ -3327,7 +3418,7 @@ fun VideoPlayerView(
                         accentColor = accentColor
                     )
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
 
                     // SeekBar with smooth scrub commit (prevents seek snap-back) + Buffered Track + Accent Theme
                     var isSliderDragging by remember { mutableStateOf(false) }
@@ -3343,22 +3434,22 @@ fun VideoPlayerView(
                         Text(
                             text = formatVideoTime(displayedSliderMs),
                             color = Color.White,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(horizontal = 10.dp),
+                                .padding(horizontal = 8.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
                             if (bufferedFraction > 0.02f) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth(bufferedFraction)
-                                        .height(3.dp)
+                                        .height(2.5.dp)
                                         .clip(RoundedCornerShape(50))
-                                        .background(Color.White.copy(alpha = 0.30f))
+                                        .background(Color.White.copy(alpha = 0.34f))
                                 )
                             }
                             Slider(
@@ -3380,15 +3471,15 @@ fun VideoPlayerView(
                                 colors = SliderDefaults.colors(
                                     thumbColor = Color.White,
                                     activeTrackColor = accentColor,
-                                    inactiveTrackColor = Color(0x38FFFFFF)
+                                    inactiveTrackColor = Color(0x42FFFFFF)
                                 ),
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
                         Text(
                             text = formatVideoTime(totalDurationMs),
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 12.sp,
+                            color = Color.White.copy(alpha = 0.88f),
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }

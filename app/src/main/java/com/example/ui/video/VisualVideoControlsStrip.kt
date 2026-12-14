@@ -90,8 +90,8 @@ fun VisualVideoControlsStrip(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // 1. Touch Lock Orb
@@ -283,11 +283,11 @@ fun PureLiquidControlOrb(
     onClick: () -> Unit
 ) {
     val bgCol by animateColorAsState(
-        targetValue = if (active) accentColor.copy(alpha = 0.24f) else Color(0xA60B101B),
+        targetValue = if (active) accentColor.copy(alpha = 0.28f) else Color(0xBA090E17),
         label = "orbBg"
     )
     val borderCol by animateColorAsState(
-        targetValue = if (active) accentColor.copy(alpha = 0.90f) else Color(0x2EFFFFFF),
+        targetValue = if (active) accentColor.copy(alpha = 0.92f) else Color(0x36FFFFFF),
         label = "orbBorder"
     )
     val contentCol by animateColorAsState(
@@ -297,26 +297,26 @@ fun PureLiquidControlOrb(
 
     Row(
         modifier = Modifier
-            .height(40.dp)
+            .height(30.dp)
             .clip(CircleShape)
             .background(bgCol)
-            .border(1.1.dp, borderCol, CircleShape)
+            .border(1.dp, borderCol, CircleShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp),
+            .padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = badgeText,
             tint = contentCol,
-            modifier = Modifier.size(17.dp)
+            modifier = Modifier.size(14.dp)
         )
         if (badgeText != null) {
             Text(
                 text = badgeText,
-                color = if (active) Color.White else Color.White.copy(alpha = 0.94f),
-                fontSize = 11.sp,
+                color = if (active) Color.White else Color.White.copy(alpha = 0.96f),
+                fontSize = 9.5.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1

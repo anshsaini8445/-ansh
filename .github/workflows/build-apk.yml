@@ -70,6 +70,14 @@ jobs:
           echo "VER_CODE=$VER_CODE" >> "$GITHUB_ENV"
           echo "Generated APK Version: v$POINT_VER (versionCode=$VER_CODE)"
 
+      - name: Run Automatic Feature-Lock Guard (Zero-Regression Check)
+        run: |
+          gradle :app:testDebugUnitTest \
+            --tests "com.example.CoreFeatureRegressionGuardTest" \
+            --tests "*Video*" \
+            --tests "*Playback*" \
+            -Pkotlin.compiler.execution.strategy=daemon
+
       - name: Build Debug APK with Auto Point Version
         run: |
           gradle :app:assembleDebug \
