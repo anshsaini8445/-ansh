@@ -292,4 +292,20 @@ class CoreFeatureRegressionGuardTest {
         engine.toggleDiscoSpotlight()
         assertTrue(state.isDiscoSpotlightMode)
     }
+
+    @Test
+    fun `hybridPipSizingDefaultsToCompactSmallAndCyclesPresets`() {
+        assertEquals("Small", com.example.helpers.HybridPipHelper.normalizeSizeMode(null))
+        assertEquals("Small", com.example.helpers.HybridPipHelper.normalizeSizeMode("Unknown"))
+        assertEquals("Medium", com.example.helpers.HybridPipHelper.nextSizeMode("Small"))
+        assertEquals("Large", com.example.helpers.HybridPipHelper.nextSizeMode("Medium"))
+        assertEquals("Small", com.example.helpers.HybridPipHelper.nextSizeMode("Large"))
+
+        val (sw, sh) = com.example.helpers.HybridPipHelper.resolveFloatingWindowDp("Small")
+        val (mw, mh) = com.example.helpers.HybridPipHelper.resolveFloatingWindowDp("Medium")
+        val (lw, lh) = com.example.helpers.HybridPipHelper.resolveFloatingWindowDp("Large")
+        assertTrue(sw < mw && mw < lw)
+        assertTrue(sh < mh && mh < lh)
+        assertTrue("Compact Small PiP width should stay <= 170dp", sw <= 170)
+    }
 }

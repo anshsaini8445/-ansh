@@ -296,7 +296,7 @@ class MainActivity : ComponentActivity() {
                     }
                     viewModel.setForegroundVideoActive(videoActive)
                     shouldAutoEnterPipOnLeave = videoActive && activelyPlayingVideo
-                    updateSystemPipParams(videoActive)
+                    updateSystemPipParams(videoActive, activelyPlayingVideo)
                     if (videoActive) {
                         // Automatically pause background audio when any foreground/mini video starts playing
                         viewModel.pauseMusicForVideoPlayback()
@@ -2329,31 +2329,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun updateSystemPipParams(isVideoActive: Boolean) {
+    private fun updateSystemPipParams(isVideoActive: Boolean, isPlayingNow: Boolean = true) {
         if (!supportsPictureInPicture()) return
         // On Android 8-11 (API 26-30), setAutoEnterEnabled does not exist, so skip unnecessary launch calls when idle
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S && !isVideoActive) return
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
             try {
-                val builder = android.app.PictureInPictureParams.Builder()
-                    .setAspectRatio(android.util.Rational(16, 9))
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                    builder.setAutoEnterEnabled(isVideoActive)
-                    builder.setSeamlessResizeEnabled(true)
-                }
-                setPictureInPictureParams(builder.build())
+                val params = HybridPipHelper.buildPipParams(
+                    context = this,
+                    isPlaying = isPlayingNow,
+                    autoEnterEnabled = isVideoActive && isPlayingNow
+                )
+                setPictureInPictureParams(params)
             } catch (_: Throwable) {
             }
         }
     }
 
-    private fun enterSystemPipSafely() {
+    private fun enterSystemPipSafely(isPlayingNow: Boolean = true) {
         if (!supportsPictureInPicture()) return
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
             try {
-                val params = android.app.PictureInPictureParams.Builder()
-                    .setAspectRatio(android.util.Rational(16, 9))
-                    .build()
+                val params = HybridPipHelper.buildPipParams(
+                    context = this,
+                    isPlaying = isPlayingNow,
+                    autoEnterEnabled = isPlayingNow
+                )
                 enterPictureInPictureMode(params)
             } catch (_: Throwable) {
             }
@@ -2449,9 +2450,10 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
     onCloseMiniPlayer: (Long) -> Unit,
     onPlayingStateChanged: (Boolean) -> Unit = {}
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var offsetX by remember { mutableStateOf(0f) }
     var offsetY by remember { mutableStateOf(0f) }
-    var isLargeMiniSize by remember { mutableStateOf(false) }
+    var miniSizeMode by remember { mutableStateOf(HybridPipHelper.getSavedSizeMode(context)) }
     var isMiniPlaying by remember { mutableStateOf(true) }
     LaunchedEffect(isMiniPlaying) {
         onPlayingStateChanged(isMiniPlaying)
@@ -2491,8 +2493,10 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
         }
     }
 
-    val boxWidth = if (isLargeMiniSize) 288.dp else 228.dp
-    val boxHeight = if (isLargeMiniSize) 172.dp else 138.dp
+    val (wDp, hDp) = HybridPipHelper.resolveFloatingWindowDp(miniSizeMode)
+    val boxWidth = wDp.dp
+    val boxHeight = hDp.dp
+    val isCompactMini = miniSizeMode == HybridPipHelper.SIZE_SMALL
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     LaunchedEffect(configuration.orientation, configuration.screenWidthDp, configuration.screenHeightDp) {
         offsetX = 0f
@@ -2591,80 +2595,104 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Top Compact Bar: Title + Resize + System PiP + Expand + Close
+                // Top Compact Bar: Title + Size (S/M/L) + System PiP + Expand + Close
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(androidx.compose.ui.Alignment.TopCenter)
                         .background(Color(0xC8090D16))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
                 ) {
                     Text(
                         text = video.cleanTitle,
                         color = Color.White,
-                        fontSize = 10.sp,
+                        fontSize = if (isCompactMini) 9.sp else 10.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
 
-                    IconButton(
-                        onClick = { isLargeMiniSize = !isLargeMiniSize },
-                        modifier = Modifier.size(30.dp)
+                    val sizeTag = when (miniSizeMode) {
+                        HybridPipHelper.SIZE_SMALL -> "S"
+                        HybridPipHelper.SIZE_MEDIUM -> "M"
+                        else -> "L"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                            .background(Color(0x28FFFFFF))
+                            .border(0.8.dp, Color.White.copy(alpha = 0.28f), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                            .clickable {
+                                miniSizeMode = HybridPipHelper.saveSizeMode(
+                                    context,
+                                    HybridPipHelper.nextSizeMode(miniSizeMode)
+                                )
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "PiP Size: $miniSizeMode",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        contentAlignment = androidx.compose.ui.Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.AspectRatio,
-                            contentDescription = "Resize Mini Window",
-                            tint = Color.White,
-                            modifier = Modifier.size(15.dp)
+                        Text(
+                            text = sizeTag,
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold
                         )
                     }
 
+                    Spacer(modifier = Modifier.width(2.dp))
+
                     IconButton(
                         onClick = { onEnterSystemPip(currentPosMs) },
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(26.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.PictureInPictureAlt,
                             contentDescription = "System PiP",
                             tint = Color.White,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
 
                     IconButton(
                         onClick = { onExpandToFullScreen(currentPosMs) },
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(26.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.OpenInFull,
                             contentDescription = "Full Screen",
-                            tint = accentColor,
-                            modifier = Modifier.size(15.dp)
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
                         )
                     }
 
                     IconButton(
                         onClick = { onCloseMiniPlayer(currentPosMs) },
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(26.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close Mini Player",
-                            tint = Color(0xFFFF6B6B),
-                            modifier = Modifier.size(16.dp)
+                            tint = Color.White.copy(alpha = 0.9f),
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                 }
 
-                // Center Play/Pause & -10s/+10s Mini Controls
+                // Center Play/Pause & -10s/+10s Mini Controls (Sleek Smoked Glass)
                 Row(
                     modifier = Modifier.align(androidx.compose.ui.Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isCompactMini) 8.dp else 12.dp),
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
                 ) {
+                    val seekCircle = if (isCompactMini) 28.dp else 34.dp
+                    val playCircle = if (isCompactMini) 34.dp else 40.dp
                     IconButton(
                         onClick = {
                             miniVideoViewRef?.let { vv ->
@@ -2674,14 +2702,15 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                             }
                         },
                         modifier = Modifier
-                            .size(34.dp)
-                            .background(Color(0xA60B101B), androidx.compose.foundation.shape.CircleShape)
+                            .size(seekCircle)
+                            .background(Color(0x9E070B14), androidx.compose.foundation.shape.CircleShape)
+                            .border(0.8.dp, Color.White.copy(alpha = 0.25f), androidx.compose.foundation.shape.CircleShape)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Replay10,
                             contentDescription = "-10s",
                             tint = Color.White,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(if (isCompactMini) 15.dp else 18.dp)
                         )
                     }
 
@@ -2698,14 +2727,15 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                             }
                         },
                         modifier = Modifier
-                            .size(40.dp)
-                            .background(accentColor.copy(alpha = 0.92f), androidx.compose.foundation.shape.CircleShape)
+                            .size(playCircle)
+                            .background(Color(0xBA090E18), androidx.compose.foundation.shape.CircleShape)
+                            .border(1.2.dp, Color.White.copy(alpha = 0.55f), androidx.compose.foundation.shape.CircleShape)
                     ) {
                         Icon(
                             imageVector = if (isMiniPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                             contentDescription = "Play/Pause",
-                            tint = Color.Black,
-                            modifier = Modifier.size(22.dp)
+                            tint = Color.White,
+                            modifier = Modifier.size(if (isCompactMini) 19.dp else 22.dp)
                         )
                     }
 
@@ -2719,14 +2749,15 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                             }
                         },
                         modifier = Modifier
-                            .size(34.dp)
-                            .background(Color(0xA60B101B), androidx.compose.foundation.shape.CircleShape)
+                            .size(seekCircle)
+                            .background(Color(0x9E070B14), androidx.compose.foundation.shape.CircleShape)
+                            .border(0.8.dp, Color.White.copy(alpha = 0.25f), androidx.compose.foundation.shape.CircleShape)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Forward10,
                             contentDescription = "+10s",
                             tint = Color.White,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(if (isCompactMini) 15.dp else 18.dp)
                         )
                     }
                 }

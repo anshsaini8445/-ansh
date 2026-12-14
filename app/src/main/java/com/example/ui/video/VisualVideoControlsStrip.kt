@@ -108,7 +108,7 @@ fun VisualVideoControlsStrip(
             icon = if (volumeBoostPercent > 100) Icons.Default.GraphicEq else Icons.AutoMirrored.Filled.VolumeUp,
             badgeText = "${volumeBoostPercent}%",
             active = volumeBoostPercent > 100,
-            accentColor = if (volumeBoostPercent > 100) Color(0xFFFFB300) else accentColor,
+            accentColor = accentColor,
             onClick = onCycleVolumeBoost
         )
 
@@ -220,7 +220,7 @@ fun VisualVideoControlsStrip(
             icon = Icons.Default.DarkMode,
             badgeText = if (isNightEyeActive) "NIGHT" else "EYE",
             active = isNightEyeActive,
-            accentColor = Color(0xFFFFB300),
+            accentColor = accentColor,
             onClick = onToggleNightEye
         )
 
@@ -283,11 +283,11 @@ fun PureLiquidControlOrb(
     onClick: () -> Unit
 ) {
     val bgCol by animateColorAsState(
-        targetValue = if (active) accentColor.copy(alpha = 0.28f) else Color(0xBA090E17),
+        targetValue = if (active) accentColor.copy(alpha = 0.22f) else Color(0xC2090E17),
         label = "orbBg"
     )
     val borderCol by animateColorAsState(
-        targetValue = if (active) accentColor.copy(alpha = 0.92f) else Color(0x36FFFFFF),
+        targetValue = if (active) accentColor.copy(alpha = 0.85f) else Color(0x2EFFFFFF),
         label = "orbBorder"
     )
     val contentCol by animateColorAsState(
@@ -300,7 +300,7 @@ fun PureLiquidControlOrb(
             .height(30.dp)
             .clip(CircleShape)
             .background(bgCol)
-            .border(1.dp, borderCol, CircleShape)
+            .border(0.9.dp, borderCol, CircleShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
