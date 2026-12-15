@@ -140,9 +140,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun syncOrientationWithSystemSetting(isVideoPlayerActive: Boolean) {
+    private fun syncOrientationWithSystemSetting(@Suppress("UNUSED_PARAMETER") isVideoPlayerActive: Boolean) {
         try {
-            val targetOrientation = if (isVideoPlayerActive || isSystemAutoRotateEnabled()) {
+            val targetOrientation = if (isSystemAutoRotateEnabled()) {
                 android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
             } else {
                 android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -422,12 +422,28 @@ class MainActivity : ComponentActivity() {
                                 .background(Color.Black)
                         )
                     } else if (simpleModeEnabled) {
-                        // Simple Mode Clean Flat MX/PLAYit Backdrop
+                        // Simple Mode Clean Flat Backdrop + Optional Custom User Background Photo
+                        val simpleBaseBg = com.example.ui.components.SimpleModeUiState.bgColor()
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(com.example.ui.components.SimpleModeUiState.bgColor())
-                        )
+                                .background(simpleBaseBg)
+                        ) {
+                            if (customWallpaperUri != null) {
+                                AsyncImage(
+                                    model = customWallpaperUri,
+                                    contentDescription = "Simple Mode Background Photo",
+                                    contentScale = ContentScale.Crop,
+                                    alpha = 0.44f,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(simpleBaseBg.copy(alpha = 0.50f))
+                                )
+                            }
+                        }
                     } else {
                         // 1. Default Scenic Picture Theme Backdrop (eliminates plain black background behind songs & videos)
                         GlobalScenicThemeBackdrop(

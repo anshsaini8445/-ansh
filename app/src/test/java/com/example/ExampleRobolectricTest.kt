@@ -1,9 +1,11 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.helpers.CompanionBreed
 import org.junit.Assert.assertEquals
@@ -40,6 +42,8 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("nav_tab_me").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("me_toolkit_lazy_list")
+            .performScrollToNode(hasTestTag("me_saved_mascots_section"))
         composeTestRule.onNodeWithTag("me_saved_mascots_section").assertExists()
     }
 

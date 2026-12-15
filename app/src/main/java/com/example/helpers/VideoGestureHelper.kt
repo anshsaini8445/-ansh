@@ -453,8 +453,9 @@ fun Modifier.detectVideoPlayerGestures(
                     val elapsedMs = System.currentTimeMillis() - downTimeMs
 
                     if (activeMode == LockedGestureMode.NONE) {
-                        // 1. Press-and-Hold triggers 2.0x Dynamic Speed Slide Mode
-                        if (elapsedMs >= longPressTimeoutMs && absDx <= holdMaxJitterPx && absDy <= holdMaxJitterPx) {
+                        // 1. Double-Tap-and-Hold (fast 180ms) OR Single Press-and-Hold triggers 2.0x -> 8.0x Dynamic Speed Speedometer
+                        val effectiveHoldMs = if (isPotentialDoubleTap) minOf(180L, longPressTimeoutMs) else longPressTimeoutMs
+                        if (elapsedMs >= effectiveHoldMs && absDx <= holdMaxJitterPx && absDy <= holdMaxJitterPx) {
                             pendingSingleTapJob?.cancel()
                             pendingSingleTapJob = null
                             activeMode = LockedGestureMode.DYNAMIC_SPEED_SLIDE
@@ -472,7 +473,7 @@ fun Modifier.detectVideoPlayerGestures(
                                 GestureHudState(
                                     mode = LockedGestureMode.DYNAMIC_SPEED_SLIDE,
                                     titleText = String.format(Locale.US, "%.2fx", speedSlideBase),
-                                    subText = "FAST FORWARD • Slide Left / Right",
+                                    subText = "8x SPEED METER • Slide Left / Right",
                                     progressFraction = speedFraction,
                                     thresholdReached = true
                                 )
@@ -711,11 +712,125 @@ fun VideoGestureHudOverlay(
 }
 
 /**
+ * Compact, reusable live 0.25x - 8.0x Speedometer Dial for both gesture HUD and Video Speed Dialog.
+ */
+@Composable
+fun SpeedometerDialDisplay(
+    speed: Float,
+    themeAccent: Color,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    val clamped = speed.coerceIn(0.25f, 8.0f)
+    val fraction = ((clamped - 0.25f) / (8.0f - 0.25f)).coerceIn(0f, 1f)
+    val activeAccent = when {
+        fraction >= 0.70f -> Color(0xFFFF4D6D)
+        fraction >= 0.42f -> Color(0xFFFFB300)
+        fraction >= 0.22f -> themeAccent
+        else -> Color(0xFF38BDF8)
+    }
+    val animatedFraction by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = fraction,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = 0.78f,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+        ),
+        label = "dialogSpeedNeedleFraction"
+    )
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier.size(if (compact) 210.dp else 248.dp, if (compact) 124.dp else 150.dp),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cx = size.width / 2f
+                val cy = size.height * 0.90f
+                val radius = size.width * 0.43f
+                val arcStartAngle = 180f
+                val arcSweep = 180f
+                drawArc(
+                    color = Color(0x2BFFFFFF),
+                    startAngle = arcStartAngle,
+                    sweepAngle = arcSweep,
+                    useCenter = false,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = 10.dp.toPx(),
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round
+                    ),
+                    topLeft = Offset(cx - radius, cy - radius),
+                    size = Size(radius * 2f, radius * 2f)
+                )
+                val activeSweep = (arcSweep * animatedFraction).coerceIn(3f, arcSweep)
+                drawArc(
+                    color = activeAccent,
+                    startAngle = arcStartAngle,
+                    sweepAngle = activeSweep,
+                    useCenter = false,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = 10.dp.toPx(),
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round
+                    ),
+                    topLeft = Offset(cx - radius, cy - radius),
+                    size = Size(radius * 2f, radius * 2f)
+                )
+                for (i in 0..16) {
+                    val frac = i / 16f
+                    val angleDeg = arcStartAngle + (arcSweep * frac)
+                    val rad = Math.toRadians(angleDeg.toDouble())
+                    val isMajor = i % 4 == 0
+                    val innerR = radius - (if (isMajor) 11.dp.toPx() else 7.dp.toPx())
+                    val outerR = radius + (if (isMajor) 9.dp.toPx() else 5.dp.toPx())
+                    val isReached = frac <= animatedFraction + 0.01f
+                    drawLine(
+                        color = if (isReached && isMajor) Color.White else if (isReached) activeAccent else Color.White.copy(alpha = 0.24f),
+                        start = Offset(cx + innerR * Math.cos(rad).toFloat(), cy + innerR * Math.sin(rad).toFloat()),
+                        end = Offset(cx + outerR * Math.cos(rad).toFloat(), cy + outerR * Math.sin(rad).toFloat()),
+                        strokeWidth = if (isMajor) 2.2.dp.toPx() else 1.2.dp.toPx(),
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round
+                    )
+                }
+                val needleRad = Math.toRadians((arcStartAngle + arcSweep * animatedFraction).toDouble())
+                val needleLen = radius * 0.86f
+                drawLine(
+                    color = Color.White,
+                    start = Offset(cx - (radius * 0.08f) * Math.cos(needleRad).toFloat(), cy - (radius * 0.08f) * Math.sin(needleRad).toFloat()),
+                    end = Offset(cx + needleLen * Math.cos(needleRad).toFloat(), cy + needleLen * Math.sin(needleRad).toFloat()),
+                    strokeWidth = 3.dp.toPx(),
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                )
+                drawCircle(color = activeAccent, radius = 7.dp.toPx(), center = Offset(cx, cy))
+                drawCircle(color = Color.White, radius = 3.5.dp.toPx(), center = Offset(cx, cy))
+            }
+            Text(
+                text = String.format(Locale.US, "%.2fx", clamped),
+                color = Color.White,
+                fontSize = if (compact) 26.sp else 34.sp,
+                fontWeight = FontWeight.Black,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("0.25x", color = Color.White.copy(alpha = 0.6f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("1.0x", color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("2.0x", color = themeAccent, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
+            Text("4.0x", color = Color(0xFFFFB300), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("8.0x", color = Color(0xFFFF4D6D), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+/**
  * High-Precision Studio Tachometer Speedometer Dial with animated spring needle,
  * segmented radial arc, crisp tick marks, and cohesive [themeAccent] obsidian glass styling.
  */
 @Composable
-private fun SpeedometerGaugeHud(
+fun SpeedometerGaugeHud(
     state: GestureHudState,
     themeAccent: Color
 ) {

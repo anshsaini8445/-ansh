@@ -146,9 +146,10 @@ fun ShareKaroTransferScreen(
     val localDeviceName = remember {
         "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
     }
-    var localIpAddress by remember { mutableStateOf("192.168.43.1") }
-    val localPairingCode = remember(localIpAddress) {
-        localIpAddress.substringAfterLast('.', "1")
+    var localIpAddress by remember { mutableStateOf("") }
+    val displayQrIp = localIpAddress.ifBlank { "192.168.43.1" }
+    val localPairingCode = remember(displayQrIp) {
+        displayQrIp.substringAfterLast('.', "1")
     }
     val transferPort = WifiDirectTransferEngine.DEFAULT_PORT
     val httpSharePort = WifiDirectTransferEngine.HTTP_SHARE_PORT
@@ -571,19 +572,28 @@ fun ShareKaroTransferScreen(
             delay(600L)
         }
     }
-    val liveQrPayload = remember(localBluetoothName, localIpAddress, senderBlePsm) {
-        "HYBRIDSHARE|$localBluetoothName|$localIpAddress|$transferPort|$senderBlePsm"
+    val liveQrPayload = remember(localBluetoothName, displayQrIp, senderBlePsm) {
+        "HYBRIDSHARE|$localBluetoothName|$displayQrIp|$transferPort|$senderBlePsm"
     }
     val qrMatrix = remember(liveQrPayload) {
         WifiDirectTransferEngine.generateLiveQrMatrix(liveQrPayload, 0)
     }
 
     fun registerDiscoveredPeer(peer: DiscoveredPeerDevice) {
-        if (peer.ipAddress.isBlank() || peer.ipAddress == localIpAddress || peer.ipAddress == "127.0.0.1") return
+        if (peer.ipAddress.isBlank() || peer.ipAddress == "127.0.0.1") return
+        val isBtPeer = peer.ipAddress.startsWith("bt://")
+        if (!isBtPeer) {
+            val ownIps = WifiDirectTransferEngine.getAllOwnIpv4Addresses(context) + localIpAddress
+            if (peer.ipAddress in ownIps) return
+        }
         val existingIdx = discoveredPeers.indexOfFirst {
-            it.ipAddress == peer.ipAddress || (it.deviceName.equals(peer.deviceName, ignoreCase = true) && peer.deviceName.isNotBlank())
+            it.ipAddress == peer.ipAddress ||
+                (it.deviceName.equals(peer.deviceName, ignoreCase = true) && peer.deviceName.isNotBlank())
         }
         if (existingIdx >= 0) {
+            val existing = discoveredPeers[existingIdx]
+            val existingIsTcp = !existing.ipAddress.startsWith("bt://") && existing.bluetoothDevice == null
+            if (existingIsTcp && isBtPeer) return // Preserve faster Wi-Fi/TCP peer over Bluetooth blip
             discoveredPeers[existingIdx] = peer
         } else {
             discoveredPeers.add(peer)
@@ -636,42 +646,78 @@ fun ShareKaroTransferScreen(
                 )
             }
 
-            val success = WifiDirectTransferEngine.sendFilesOverTcpSocket(
-                context = context,
-                senderDeviceName = localBluetoothName,
-                targetIp = peer.ipAddress,
-                port = peer.port,
-                items = chosenMedia,
-                onHandshakeConnected = { receiverAckName ->
-                    isConnectingHandshake = false
-                    transferItems.clear()
-                    transferItems.addAll(preparedQueue)
-                    registerConnectedPeerAndCelebrate("$receiverAckName (${peer.ipAddress})")
-                    Toast.makeText(
-                        context,
-                        if (isHindi) "✅ सफलतापूर्वक कनेक्ट हो गया! ट्रांसफर शुरू..." else "✅ Successfully Connected! Transfer started...",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                },
-                onProgress = { idx, transferred, total, speedMbps ->
-                    val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
-                    currentSpeedMbps = speedMbps
-                    if (idx in transferItems.indices) {
-                        val old = transferItems[idx]
-                        transferItems[idx] = old.copy(
-                            progress = progress,
-                            statusText = if (progress >= 1f) "Sent • 100%" else "Sending • ${(progress * 100).toInt()}%"
-                        )
+            val isBtPeer = peer.bluetoothDevice != null || peer.ipAddress.startsWith("bt://")
+            var success = false
+
+            if (!isBtPeer) {
+                success = WifiDirectTransferEngine.sendFilesOverTcpSocket(
+                    context = context,
+                    senderDeviceName = localBluetoothName,
+                    targetIp = peer.ipAddress,
+                    port = peer.port,
+                    items = chosenMedia,
+                    onHandshakeConnected = { receiverAckName ->
+                        isConnectingHandshake = false
+                        transferItems.clear()
+                        transferItems.addAll(preparedQueue)
+                        registerConnectedPeerAndCelebrate("$receiverAckName (${peer.ipAddress})")
+                        Toast.makeText(
+                            context,
+                            if (isHindi) "✅ सफलतापूर्वक कनेक्ट हो गया! ट्रांसफर शुरू..." else "✅ Successfully Connected! Transfer started...",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onProgress = { idx, transferred, total, speedMbps ->
+                        val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
+                        currentSpeedMbps = speedMbps
+                        if (idx in transferItems.indices) {
+                            val old = transferItems[idx]
+                            transferItems[idx] = old.copy(
+                                progress = progress,
+                                statusText = if (progress >= 1f) "Sent • 100%" else "Sending • ${(progress * 100).toInt()}%"
+                            )
+                        }
                     }
-                }
-            )
+                )
+            }
+
+            if (!success && (isBtPeer || (hasBtPerm && isBtRadioOn))) {
+                success = WifiDirectTransferEngine.sendFilesOverBluetoothSmart(
+                    context = context,
+                    targetPeer = peer,
+                    senderDeviceName = localBluetoothName,
+                    items = chosenMedia,
+                    onHandshakeConnected = { receiverAckName ->
+                        isConnectingHandshake = false
+                        transferItems.clear()
+                        transferItems.addAll(preparedQueue)
+                        registerConnectedPeerAndCelebrate(receiverAckName)
+                        Toast.makeText(
+                            context,
+                            if (isHindi) "✅ ब्लूटूथ से कनेक्ट हो गया! ट्रांसफर शुरू..." else "✅ Connected via Bluetooth! Transfer started...",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onProgress = { idx, transferred, total, speedMbps ->
+                        val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
+                        currentSpeedMbps = speedMbps
+                        if (idx in transferItems.indices) {
+                            val old = transferItems[idx]
+                            transferItems[idx] = old.copy(
+                                progress = progress,
+                                statusText = if (progress >= 1f) "Sent • 100%" else "Sending (BT) • ${(progress * 100).toInt()}%"
+                            )
+                        }
+                    }
+                )
+            }
 
             isConnectingHandshake = false
             if (!success && stage != HybridShareStage.CONNECTED_TRANSFER) {
                 connectionErrorText = if (isHindi) {
-                    "दूसरे फ़ोन (${peer.ipAddress}) से कनेक्ट नहीं हो सका। सुनिश्चित करें कि दूसरे फ़ोन पर 'Receive' खुला है।"
+                    "दूसरे फ़ोन (${peer.deviceName}) से कनेक्ट नहीं हो सका। सुनिश्चित करें कि दूसरे फ़ोन पर 'Receive' खुला है और Bluetooth/Hotspot चालू है।"
                 } else {
-                    "Could not connect to peer (${peer.ipAddress}). Ensure the other phone has 'Receive' open."
+                    "Could not connect to ${peer.deviceName}. Ensure 'Receive' is open on the other phone with Bluetooth or Hotspot ON."
                 }
             } else if (success) {
                 currentSpeedMbps = 0f
@@ -745,9 +791,52 @@ fun ShareKaroTransferScreen(
         }
     }
 
-    // 1. Receiver TCP Server: tied to isReceivingSession (NOT stage!) so switching to CONNECTED_TRANSFER never kills the active socket!
+    // 1. Receiver TCP + Bluetooth Servers: tied to isReceivingSession so switching to CONNECTED_TRANSFER never kills active transfers!
     LaunchedEffect(isReceivingSession) {
         if (isReceivingSession) {
+            fun handleIncomingFileProgress(fileName: String, transferred: Long, total: Long, speedMbps: Float) {
+                val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
+                currentSpeedMbps = speedMbps
+                val idx = transferItems.indexOfFirst { it.id == fileName }
+                val entry = TransferQueueEntry(
+                    id = fileName,
+                    title = fileName,
+                    sizeText = String.format(Locale.US, "%.1f MB", total / (1024.0 * 1024.0)),
+                    isVideo = fileName.endsWith(".mp4", true) || fileName.endsWith(".mkv", true) || fileName.endsWith(".webm", true),
+                    progress = progress,
+                    statusText = if (progress >= 1f) "Saved • 100%" else "Receiving • ${(progress * 100).toInt()}%"
+                )
+                if (idx >= 0) {
+                    transferItems[idx] = entry
+                } else {
+                    transferItems.add(entry)
+                }
+            }
+
+            launch {
+                WifiDirectTransferEngine.startReceiverBluetoothServer(
+                    context = context,
+                    receiverDeviceName = localBluetoothName,
+                    onClientConnected = { clientNameAndTransport ->
+                        currentSpeedMbps = 0f
+                        registerConnectedPeerAndCelebrate(clientNameAndTransport)
+                        Toast.makeText(
+                            context,
+                            if (isHindi) "✅ ब्लूटूथ से कनेक्ट हो गया: $clientNameAndTransport" else "✅ Connected via Bluetooth: $clientNameAndTransport",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onFileProgress = ::handleIncomingFileProgress,
+                    onFileSaved = { savedFile ->
+                        Toast.makeText(
+                            context,
+                            if (isHindi) "गैलरी में सेव हो गया: ${savedFile.name}" else "Saved to Downloads/HybridShare: ${savedFile.name}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                )
+            }
+
             WifiDirectTransferEngine.startReceiverSocketServer(
                 context = context,
                 receiverDeviceName = localBluetoothName,
@@ -761,24 +850,7 @@ fun ShareKaroTransferScreen(
                         Toast.LENGTH_SHORT
                     ).show()
                 },
-                onFileProgress = { fileName, transferred, total, speedMbps ->
-                    val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
-                    currentSpeedMbps = speedMbps
-                    val idx = transferItems.indexOfFirst { it.id == fileName }
-                    val entry = TransferQueueEntry(
-                        id = fileName,
-                        title = fileName,
-                        sizeText = String.format(Locale.US, "%.1f MB", total / (1024.0 * 1024.0)),
-                        isVideo = fileName.endsWith(".mp4", true) || fileName.endsWith(".mkv", true) || fileName.endsWith(".webm", true),
-                        progress = progress,
-                        statusText = if (progress >= 1f) "Saved • 100%" else "Receiving • ${(progress * 100).toInt()}%"
-                    )
-                    if (idx >= 0) {
-                        transferItems[idx] = entry
-                    } else {
-                        transferItems.add(entry)
-                    }
-                },
+                onFileProgress = ::handleIncomingFileProgress,
                 onFileSaved = { savedFile ->
                     Toast.makeText(
                         context,
@@ -791,14 +863,19 @@ fun ShareKaroTransferScreen(
     }
 
     // 2. UDP Presence Broadcast + Background Discovery on BOTH Send & Receive screens!
-    LaunchedEffect(stage == HybridShareStage.RECEIVE_LIVE_QR || stage == HybridShareStage.SEND_CONNECT_RADAR, localIpAddress) {
+    LaunchedEffect(
+        stage == HybridShareStage.RECEIVE_LIVE_QR || stage == HybridShareStage.SEND_CONNECT_RADAR,
+        localIpAddress,
+        hasBtPerm,
+        isBtRadioOn
+    ) {
         if (stage == HybridShareStage.RECEIVE_LIVE_QR || stage == HybridShareStage.SEND_CONNECT_RADAR) {
             connectionErrorText = null
             // A. Broadcast our presence over UDP + direct gateway unicasts
             launch {
                 WifiDirectTransferEngine.broadcastReceiverPresence(
                     deviceName = localBluetoothName,
-                    localIp = localIpAddress,
+                    localIp = displayQrIp,
                     tcpPort = transferPort,
                     context = context
                 )
@@ -815,10 +892,13 @@ fun ShareKaroTransferScreen(
             }
             // C. Continuously sweep priority DHCP gateway + active LAN /24 + Bluetooth devices for BOTH Sender & Receiver Radar!
             launch {
-                WifiDirectTransferEngine.scanBluetoothDevicesForRadar(
-                    context = context,
-                    onPeerDiscovered = { btPeer -> registerDiscoveredPeer(btPeer) }
-                )
+                while (stage == HybridShareStage.RECEIVE_LIVE_QR || stage == HybridShareStage.SEND_CONNECT_RADAR) {
+                    WifiDirectTransferEngine.scanBluetoothDevicesForRadar(
+                        context = context,
+                        onPeerDiscovered = { btPeer -> registerDiscoveredPeer(btPeer) }
+                    )
+                    delay(4500L)
+                }
             }
             launch {
                 while (stage == HybridShareStage.RECEIVE_LIVE_QR || stage == HybridShareStage.SEND_CONNECT_RADAR) {
@@ -1423,7 +1503,33 @@ fun ShareKaroTransferScreen(
                                     )
                                 }
 
-                                Spacer(modifier = Modifier.height(6.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                OutlinedButton(
+                                    onClick = { WifiDirectTransferEngine.openAppPermissionSettings(context) },
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, gateAccent.copy(alpha = 0.45f)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .testTag("share_open_app_settings_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Settings,
+                                        contentDescription = null,
+                                        tint = gateAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isHindi) "फ़ोन सेटिंग्स से अनुमति दें" else "Open App Settings",
+                                        color = gateAccent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(4.dp))
 
                                 TextButton(
                                     onClick = { finishPermissionGateAndOpenTarget() }
@@ -1781,6 +1887,48 @@ fun ShareKaroTransferScreen(
                         }
                     }
 
+                    // 1.5 QUICK RADIO & PERMISSION RECOVERY BAR (Auto-hides when all permissions & radios are active!)
+                    if (!hasBtPerm || !hasWifiPerm || !hasLocationPerm || !isBtRadioOn || !isLocationServiceOn || !isWifiRadioOn) {
+                        item(key = "sender_radio_perm_strip") {
+                            ShareRadioPermQuickFixStrip(
+                                isHindi = isHindi,
+                                accentColor = accent,
+                                hasMissingPerms = !hasBtPerm || !hasWifiPerm || !hasLocationPerm,
+                                isBtOn = isBtRadioOn,
+                                isLocationOn = isLocationServiceOn,
+                                isWifiOn = isWifiRadioOn,
+                                onGrantPerms = {
+                                    val missing = WifiDirectTransferEngine.getMissingHybridSharePermissions(context)
+                                    if (missing.isNotEmpty()) {
+                                        multiPermissionLauncher.launch(missing)
+                                    } else {
+                                        WifiDirectTransferEngine.openAppPermissionSettings(context)
+                                    }
+                                },
+                                onOpenAppSettings = { WifiDirectTransferEngine.openAppPermissionSettings(context) },
+                                onTurnOnBt = { promptTurnOnBluetoothRadio() },
+                                onTurnOnLocation = { WifiDirectTransferEngine.openLocationSettings(context) },
+                                onOpenWifiHotspot = { WifiDirectTransferEngine.openHotspotOrWifiSettings(context) }
+                            )
+                        }
+                    }
+
+                    if (!connectionErrorText.isNullOrBlank()) {
+                        item(key = "sender_error_banner") {
+                            Text(
+                                text = connectionErrorText.orEmpty(),
+                                color = Color(0xFFFF8A80),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFFFF5252).copy(alpha = 0.14f))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+
                     // 2. INTERACTIVE SONAR RADAR SYSTEM (Sender can also see nearby phones & tap to send!)
                     item(key = "sender_radar_system") {
                         DeviceNameRadarView(
@@ -1894,6 +2042,48 @@ fun ShareKaroTransferScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    // 1.5 QUICK RADIO & PERMISSION RECOVERY BAR (Auto-hides when all permissions & radios are active!)
+                    if (!hasBtPerm || !hasWifiPerm || !hasLocationPerm || !hasCameraPermission || !isBtRadioOn || !isLocationServiceOn || !isWifiRadioOn) {
+                        item(key = "recv_radio_perm_strip") {
+                            ShareRadioPermQuickFixStrip(
+                                isHindi = isHindi,
+                                accentColor = secondary,
+                                hasMissingPerms = !hasBtPerm || !hasWifiPerm || !hasLocationPerm || !hasCameraPermission,
+                                isBtOn = isBtRadioOn,
+                                isLocationOn = isLocationServiceOn,
+                                isWifiOn = isWifiRadioOn,
+                                onGrantPerms = {
+                                    val missing = WifiDirectTransferEngine.getMissingHybridSharePermissions(context)
+                                    if (missing.isNotEmpty()) {
+                                        multiPermissionLauncher.launch(missing)
+                                    } else {
+                                        WifiDirectTransferEngine.openAppPermissionSettings(context)
+                                    }
+                                },
+                                onOpenAppSettings = { WifiDirectTransferEngine.openAppPermissionSettings(context) },
+                                onTurnOnBt = { promptTurnOnBluetoothRadio() },
+                                onTurnOnLocation = { WifiDirectTransferEngine.openLocationSettings(context) },
+                                onOpenWifiHotspot = { WifiDirectTransferEngine.openWifiPanelOrSettings(context) }
+                            )
+                        }
+                    }
+
+                    if (!connectionErrorText.isNullOrBlank()) {
+                        item(key = "recv_error_banner") {
+                            Text(
+                                text = connectionErrorText.orEmpty(),
+                                color = Color(0xFFFF8A80),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFFFF5252).copy(alpha = 0.14f))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
                         }
                     }
 
@@ -2411,12 +2601,12 @@ private fun DeviceNameRadarView(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(Color(0xFF0A1626))
-            .border(1.2.dp, accentColor.copy(alpha = 0.50f), RoundedCornerShape(22.dp))
-            .padding(12.dp),
+            .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+            .padding(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2429,17 +2619,17 @@ private fun DeviceNameRadarView(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(9.dp)
+                        .size(8.dp)
                         .clip(CircleShape)
                         .background(accentColor)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (discoveredPeers.isNotEmpty()) {
                         if (isHindi) "रडार • ${discoveredPeers.size} फ़ोन मिला"
                         else "Radar • ${discoveredPeers.size} Phone Found"
                     } else if (isScanning) {
-                        if (isHindi) "रडार • पास के फ़ोन खोज रहे हैं..."
+                        if (isHindi) "रडार • खोज जारी..."
                         else "Radar • Scanning nearby..."
                     } else {
                         if (isHindi) "रडार तैयार"
@@ -2447,7 +2637,7 @@ private fun DeviceNameRadarView(
                     },
                     color = Color.White,
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = 12.5.sp,
+                    fontSize = 11.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -2458,23 +2648,23 @@ private fun DeviceNameRadarView(
 
             Surface(
                 onClick = onRescan,
-                color = accentColor.copy(alpha = 0.18f),
+                color = accentColor.copy(alpha = 0.16f),
                 shape = RoundedCornerShape(50)
             ) {
                 Text(
                     text = if (isHindi) "री-स्कैन" else "Rescan",
                     color = accentColor,
                     fontWeight = FontWeight.Black,
-                    fontSize = 10.5.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.5.dp)
                 )
             }
         }
 
-        // Compact Interactive Circular Sonar Radar Dish (152.dp)
+        // Sleek Compact Interactive Circular Sonar Radar Dish (112.dp)
         Box(
             modifier = Modifier
-                .size(152.dp)
+                .size(112.dp)
                 .padding(2.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -2485,8 +2675,8 @@ private fun DeviceNameRadarView(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            accentColor.copy(alpha = 0.18f),
-                            Color(0xFF07111E).copy(alpha = 0.92f)
+                            accentColor.copy(alpha = 0.22f),
+                            Color(0xFF07111E).copy(alpha = 0.94f)
                         ),
                         center = center,
                         radius = maxR
@@ -2495,45 +2685,45 @@ private fun DeviceNameRadarView(
                     center = center
                 )
 
-                for (frac in floatArrayOf(0.33f, 0.65f, 0.96f)) {
+                for (frac in floatArrayOf(0.34f, 0.66f, 0.97f)) {
                     drawCircle(
                         color = accentColor.copy(alpha = 0.28f),
                         radius = maxR * frac,
                         center = center,
-                        style = Stroke(width = 1.2.dp.toPx())
+                        style = Stroke(width = 0.9.dp.toPx())
                     )
                 }
 
                 drawCircle(
-                    color = accentColor.copy(alpha = (1f - pulseFrac).coerceIn(0f, 0.55f)),
+                    color = accentColor.copy(alpha = (1f - pulseFrac).coerceIn(0f, 0.52f)),
                     radius = maxR * pulseFrac,
                     center = center,
-                    style = Stroke(width = 2.dp.toPx())
+                    style = Stroke(width = 1.6.dp.toPx())
                 )
 
                 drawLine(
-                    color = accentColor.copy(alpha = 0.18f),
+                    color = accentColor.copy(alpha = 0.16f),
                     start = Offset(center.x - maxR, center.y),
                     end = Offset(center.x + maxR, center.y),
-                    strokeWidth = 1.dp.toPx()
+                    strokeWidth = 0.8.dp.toPx()
                 )
                 drawLine(
-                    color = accentColor.copy(alpha = 0.18f),
+                    color = accentColor.copy(alpha = 0.16f),
                     start = Offset(center.x, center.y - maxR),
                     end = Offset(center.x, center.y + maxR),
-                    strokeWidth = 1.dp.toPx()
+                    strokeWidth = 0.8.dp.toPx()
                 )
 
                 drawArc(
                     brush = Brush.sweepGradient(
                         0f to Color.Transparent,
                         0.82f to Color.Transparent,
-                        0.95f to accentColor.copy(alpha = 0.24f),
-                        1f to accentColor.copy(alpha = 0.48f),
+                        0.95f to accentColor.copy(alpha = 0.26f),
+                        1f to accentColor.copy(alpha = 0.52f),
                         center = center
                     ),
-                    startAngle = radarSweepAngle - 48f,
-                    sweepAngle = 48f,
+                    startAngle = radarSweepAngle - 46f,
+                    sweepAngle = 46f,
                     useCenter = true,
                     topLeft = Offset(center.x - maxR, center.y - maxR),
                     size = Size(maxR * 2f, maxR * 2f)
@@ -2546,71 +2736,71 @@ private fun DeviceNameRadarView(
                     color = accentColor,
                     start = center,
                     end = Offset(endX, endY),
-                    strokeWidth = 2.3.dp.toPx()
+                    strokeWidth = 1.8.dp.toPx()
                 )
             }
 
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(22.dp)
                     .clip(CircleShape)
                     .background(accentColor)
-                    .border(1.5.dp, Color.White, CircleShape),
+                    .border(1.2.dp, Color.White, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.Smartphone,
                     contentDescription = "Receiver",
                     tint = Color.Black,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(12.dp)
                 )
             }
 
-            // Live clickable phone blips on the radar dish
+            // Live clickable phone blips on the compact radar dish
             discoveredPeers.take(5).forEachIndexed { idx, peer ->
                 val angleDeg = nodeAnglesDeg[idx % nodeAnglesDeg.size]
                 val rFrac = nodeRadiusFracs[idx % nodeRadiusFracs.size]
                 val rad = Math.toRadians(angleDeg.toDouble())
-                val offsetX = (60f * rFrac * cos(rad)).dp
-                val offsetY = (60f * rFrac * sin(rad)).dp
+                val offsetX = (42f * rFrac * cos(rad)).dp
+                val offsetY = (42f * rFrac * sin(rad)).dp
                 val isBt = peer.bluetoothDevice != null || peer.discoveryMethod.contains("Bluetooth", true)
                 val blipColor = if (isBt) Color(0xFF448AFF) else accentColor
 
                 Column(
                     modifier = Modifier
                         .offset(x = offsetX, y = offsetY)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable { onPeerTap(peer) }
-                        .padding(2.dp),
+                        .padding(1.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(26.dp)
+                            .size(20.dp)
                             .clip(CircleShape)
                             .background(blipColor)
-                            .border(1.5.dp, Color.White, CircleShape),
+                            .border(1.2.dp, Color.White, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = if (isBt) Icons.Default.BluetoothConnected else Icons.Default.PhoneAndroid,
                             contentDescription = peer.deviceName,
                             tint = if (isBt) Color.White else Color.Black,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(11.dp)
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color.Black.copy(alpha = 0.78f))
-                            .border(0.7.dp, blipColor.copy(alpha = 0.8f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color.Black.copy(alpha = 0.80f))
+                            .border(0.6.dp, blipColor.copy(alpha = 0.8f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 4.dp, vertical = 0.5.dp)
                     ) {
                         Text(
-                            text = peer.deviceName.take(10),
+                            text = peer.deviceName.take(8),
                             color = Color.White,
                             fontWeight = FontWeight.Black,
-                            fontSize = 8.sp,
+                            fontSize = 7.5.sp,
                             maxLines = 1
                         )
                     }
@@ -2671,6 +2861,122 @@ private fun DeviceNameRadarView(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ShareRadioPermQuickFixStrip(
+    isHindi: Boolean,
+    accentColor: Color,
+    hasMissingPerms: Boolean,
+    isBtOn: Boolean,
+    isLocationOn: Boolean,
+    isWifiOn: Boolean,
+    onGrantPerms: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onTurnOnBt: () -> Unit,
+    onTurnOnLocation: () -> Unit,
+    onOpenWifiHotspot: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF121C2E))
+            .border(1.dp, accentColor.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Text(
+            text = if (isHindi) "तेज़ कनेक्शन के लिए चालू करें:" else "Quick Enable for Instant Connect:",
+            color = accentColor,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 11.sp
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (hasMissingPerms) {
+                Surface(
+                    onClick = onGrantPerms,
+                    color = accentColor,
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.testTag("share_quick_grant_perms_chip")
+                ) {
+                    Text(
+                        text = if (isHindi) "अनुमति दें" else "Grant Permissions",
+                        color = Color.Black,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+                Surface(
+                    onClick = onOpenAppSettings,
+                    color = Color.White.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.testTag("share_quick_settings_chip")
+                ) {
+                    Text(
+                        text = if (isHindi) "ऐप सेटिंग्स" else "App Settings",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            if (!isBtOn) {
+                Surface(
+                    onClick = onTurnOnBt,
+                    color = Color(0xFF448AFF).copy(alpha = 0.24f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.border(1.dp, Color(0xFF448AFF), RoundedCornerShape(50))
+                ) {
+                    Text(
+                        text = if (isHindi) "ब्लूटूथ चालू करें" else "Turn On Bluetooth",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            if (!isLocationOn) {
+                Surface(
+                    onClick = onTurnOnLocation,
+                    color = Color(0xFFFFD54F).copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.border(1.dp, Color(0xFFFFD54F), RoundedCornerShape(50))
+                ) {
+                    Text(
+                        text = if (isHindi) "लोकेशन (GPS) चालू करें" else "Turn On Location",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            if (!isWifiOn) {
+                Surface(
+                    onClick = onOpenWifiHotspot,
+                    color = accentColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.border(1.dp, accentColor.copy(alpha = 0.6f), RoundedCornerShape(50))
+                ) {
+                    Text(
+                        text = if (isHindi) "Wi-Fi / हॉटस्पॉट" else "Wi-Fi / Hotspot",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
                 }
             }
         }

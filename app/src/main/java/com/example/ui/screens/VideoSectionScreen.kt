@@ -2294,17 +2294,6 @@ private fun StatusReelsVerticalPagerView(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black)
-                        .border(
-                            width = 2.dp,
-                            brush = Brush.verticalGradient(
-                                listOf(
-                                    Color(0xFFFF2A6D).copy(alpha = 0.72f),
-                                    HybridCyan.copy(alpha = 0.55f),
-                                    HybridEmerald.copy(alpha = 0.78f)
-                                )
-                            ),
-                            shape = RoundedCornerShape(0.dp)
-                        )
                         .pointerInput(video.id, isLiked) {
                             detectTapGestures(
                                 onTap = {
@@ -2562,13 +2551,13 @@ private fun StatusReelsVerticalPagerView(
                         }
                     }
 
-                    // --- RIGHT SIDE REELS CONTROLS (Like ❤️, Mute 🔊, Speed ⚡, Share 📤, Full Player 🎬, 3-Dot ⋮) ---
+                    // --- RIGHT SIDE SLEEK REELS CONTROLS (Compact 38dp Glass Orbs) ---
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(end = 14.dp, bottom = 42.dp),
+                            .padding(end = 10.dp, bottom = 26.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         // 1. LIKE / HEART
                         Column(
@@ -2577,15 +2566,15 @@ private fun StatusReelsVerticalPagerView(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(48.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
                                     .background(
                                         if (isLiked) Color(0xFFFF1744).copy(alpha = 0.28f)
-                                        else Color(0x88000000)
+                                        else Color(0x66000000)
                                     )
                                     .border(
-                                        1.2.dp,
-                                        if (isLiked) Color(0xFFFF1744) else Color.White.copy(alpha = 0.35f),
+                                        0.8.dp,
+                                        if (isLiked) Color(0xFFFF1744) else Color.White.copy(alpha = 0.28f),
                                         CircleShape
                                     ),
                                 contentAlignment = Alignment.Center
@@ -2594,15 +2583,15 @@ private fun StatusReelsVerticalPagerView(
                                     imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                     contentDescription = if (isHindi) "पसंदीदा" else "Like",
                                     tint = if (isLiked) Color(0xFFFF1744) else Color.White,
-                                    modifier = Modifier.size(26.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.height(3.dp))
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = if (isLiked) (if (isHindi) "सेव्ड" else "Saved") else (if (isHindi) "लाइक" else "Like"),
                                 color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
 
@@ -2613,25 +2602,25 @@ private fun StatusReelsVerticalPagerView(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(46.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0x88000000))
-                                    .border(1.dp, if (isMuted) HybridCoralRed else Color.White.copy(alpha = 0.35f), CircleShape),
+                                    .background(Color(0x66000000))
+                                    .border(0.8.dp, if (isMuted) HybridCoralRed else Color.White.copy(alpha = 0.28f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                                     contentDescription = "Mute",
                                     tint = if (isMuted) HybridCoralRed else Color.White,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.height(3.dp))
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = if (isMuted) (if (isHindi) "म्यूट" else "Muted") else (if (isHindi) "आवाज़" else "Sound"),
                                 color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
 
@@ -2648,25 +2637,25 @@ private fun StatusReelsVerticalPagerView(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(46.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0x88000000))
-                                    .border(1.dp, HybridEmerald.copy(alpha = 0.6f), CircleShape),
+                                    .background(Color(0x66000000))
+                                    .border(0.8.dp, HybridEmerald.copy(alpha = 0.55f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "${statusPlaybackSpeed}x",
                                     color = HybridEmerald,
-                                    fontSize = 12.sp,
+                                    fontSize = 10.5.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             }
-                            Spacer(modifier = Modifier.height(3.dp))
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = if (isHindi) "स्पीड" else "Speed",
                                 color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
 
@@ -2748,25 +2737,25 @@ private fun StatusReelsVerticalPagerView(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(46.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0x88000000))
-                                    .border(1.dp, HybridEmerald.copy(alpha = 0.8f), CircleShape),
+                                    .background(Color(0x66000000))
+                                    .border(0.8.dp, HybridEmerald.copy(alpha = 0.65f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Download,
                                     contentDescription = if (isHindi) "सेव करें" else "Save Status",
                                     tint = HybridEmerald,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.height(3.dp))
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = if (isHindi) "सेव" else "Save",
                                 color = HybridEmerald,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
 
@@ -2777,25 +2766,25 @@ private fun StatusReelsVerticalPagerView(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(46.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0x88000000))
-                                    .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                                    .background(Color(0x66000000))
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.28f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Share,
                                     contentDescription = if (isHindi) "शेयर करें" else "Share",
                                     tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.height(3.dp))
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = if (isHindi) "शेयर" else "Share",
                                 color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
 
@@ -2813,25 +2802,25 @@ private fun StatusReelsVerticalPagerView(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0x88000000))
-                                    .border(1.dp, Color(0xFFFFD54F).copy(alpha = 0.75f), CircleShape),
+                                    .background(Color(0x66000000))
+                                    .border(0.8.dp, Color(0xFFFFD54F).copy(alpha = 0.65f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Repeat,
                                     contentDescription = if (isHindi) "रीपोस्ट" else "Repost",
                                     tint = Color(0xFFFFD54F),
-                                    modifier = Modifier.size(21.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = if (isHindi) "रीपोस्ट" else "Repost",
                                 color = Color(0xFFFFD54F),
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
 
@@ -2842,25 +2831,25 @@ private fun StatusReelsVerticalPagerView(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(46.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0x88000000))
-                                    .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                                    .background(Color(0x66000000))
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.28f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.MoreVert,
                                     contentDescription = if (isHindi) "विकल्प" else "More Options",
                                     tint = Color.White,
-                                    modifier = Modifier.size(23.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.height(3.dp))
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = if (isHindi) "विकल्प" else "More",
                                 color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                         // 6. FULL PLAYER EXPAND BUTTON
@@ -2870,32 +2859,32 @@ private fun StatusReelsVerticalPagerView(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0x88000000))
-                                    .border(1.2.dp, HybridCyan.copy(alpha = 0.8f), CircleShape),
+                                    .background(Color(0x66000000))
+                                    .border(0.8.dp, HybridCyan.copy(alpha = 0.65f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Fullscreen,
                                     contentDescription = if (isHindi) "बड़ा प्लेयर" else "Full Player",
                                     tint = HybridCyan,
-                                    modifier = Modifier.size(24.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = if (isHindi) "फुल स्क्रीन" else "Full HD",
                                 color = HybridCyan,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
 
                         // 7. SPINNING REELS VINYL AUDIO DISC (Live smooth rotation while playing)
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(38.dp)
                                 .graphicsLayer { rotationZ = vinylRotationDeg }
                                 .clip(CircleShape)
                                 .background(
@@ -2903,13 +2892,13 @@ private fun StatusReelsVerticalPagerView(
                                         listOf(Color(0xFFFF2A6D), HybridEmerald, HybridCyan, Color(0xFFFF2A6D))
                                     )
                                 )
-                                .border(2.dp, Color.White, CircleShape)
+                                .border(1.5.dp, Color.White.copy(alpha = 0.9f), CircleShape)
                                 .clickable { showReelThreeDotSheetFor = video },
                             contentAlignment = Alignment.Center
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(18.dp)
+                                    .size(15.dp)
                                     .clip(CircleShape)
                                     .background(Color.Black),
                                 contentAlignment = Alignment.Center
@@ -2918,7 +2907,7 @@ private fun StatusReelsVerticalPagerView(
                                     imageVector = Icons.Default.MusicNote,
                                     contentDescription = "Reel Audio",
                                     tint = HybridEmerald,
-                                    modifier = Modifier.size(12.dp)
+                                    modifier = Modifier.size(10.dp)
                                 )
                             }
                         }
@@ -2928,7 +2917,7 @@ private fun StatusReelsVerticalPagerView(
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(start = 16.dp, end = 84.dp, bottom = 22.dp)
+                            .padding(start = 14.dp, end = 66.dp, bottom = 14.dp)
                     ) {
                         val reelWaSource = remember(video.id, video.folderName, video.path) {
                             DeepMediaScanner.statusSourceLabel(video)
@@ -3004,12 +2993,12 @@ private fun StatusReelsVerticalPagerView(
                         }
                     }
 
-                    // Bottom Live Glowing Neon Progress Bar
+                    // Bottom Slim Reels Progress Bar
                     val progressRatio = (reelCurrentPosMs.toFloat() / reelTotalDurMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(5.dp)
+                            .height(2.5.dp)
                             .align(Alignment.BottomCenter)
                             .background(Color.White.copy(alpha = 0.22f))
                     ) {

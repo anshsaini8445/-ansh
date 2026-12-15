@@ -107,6 +107,8 @@ object MediaNotificationHelper {
     @Volatile
     internal var lastIsPlaying: Boolean = false
     @Volatile
+    internal var isSessionStoppedByUser: Boolean = false
+    @Volatile
     private var lastShownKey: String = ""
 
     fun setPersistentAudioDelegate(delegate: ControlDelegate?) {
@@ -159,6 +161,7 @@ object MediaNotificationHelper {
                 ACTION_MEDIA_NEXT,
                 ACTION_MEDIA_PREV,
                 ACTION_MEDIA_SHUFFLE -> {
+                    isSessionStoppedByUser = false
                     AudioService.startServiceSafely(appCtx)
                 }
             }
@@ -175,6 +178,7 @@ object MediaNotificationHelper {
                 ACTION_MEDIA_FAVORITE -> delegate.onNotificationToggleFavorite()
                 ACTION_MEDIA_SPEED -> delegate.onNotificationCycleSpeed()
                 ACTION_MEDIA_STOP -> {
+                    isSessionStoppedByUser = true
                     delegate.onNotificationStop()
                     cancelNotification(appCtx)
                     AudioService.stopServiceCompletely(appCtx)
@@ -815,6 +819,9 @@ object MediaNotificationHelper {
         )
         lastNotification = notification
         lastIsPlaying = isPlaying
+        if (isPlaying) {
+            isSessionStoppedByUser = false
+        }
         try {
             if (!AudioService.syncForegroundWithNotification(notification, isPlaying)) {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -850,6 +857,7 @@ object MediaNotificationHelper {
         lastShownKey = ""
         lastNotification = null
         lastIsPlaying = false
+        isSessionStoppedByUser = true
         try {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.cancel(NOTIFICATION_ID)
@@ -1023,6 +1031,8 @@ class AudioService : Service() {
         activeInstance = this
         val action = intent?.action
         if (action == MediaNotificationHelper.ACTION_MEDIA_STOP) {
+            MediaNotificationHelper.isSessionStoppedByUser = true
+            MediaNotificationHelper.lastIsPlaying = false
             MediaNotificationHelper.dispatchAction(this, action)
             stopForegroundCompletely()
             stopSelf()
@@ -1030,6 +1040,11 @@ class AudioService : Service() {
         }
         // Immediately satisfy Android 8+/14+ startForegroundService() contract without overwriting live notification
         promoteNotificationToForeground(MediaNotificationHelper.buildBootstrapNotification(this))
+        if (MediaNotificationHelper.isSessionStoppedByUser && action == null) {
+            stopForegroundCompletely()
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (MediaNotificationHelper.lastIsPlaying) {
             acquireWakeLockIfNeeded()
         }

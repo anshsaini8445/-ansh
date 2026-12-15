@@ -120,6 +120,7 @@ fun SyncMusicPartyScreen(
     val guestSpeakerChannel by HybridSyncMusicEngine.guestSpeakerChannel.collectAsState()
     val latestReaction by HybridSyncMusicEngine.latestReaction.collectAsState()
     val isBtHostActive by HybridSyncMusicEngine.isBluetoothHostActive.collectAsState()
+    val hostBlePsm by HybridSyncMusicEngine.hostBleL2capPsmFlow.collectAsState()
     val isScanningParties by HybridSyncMusicEngine.isScanningParties.collectAsState()
 
     val nowPlaying by viewModel.nowPlaying.collectAsState()
@@ -214,6 +215,13 @@ fun SyncMusicPartyScreen(
     var hasBtPermission by remember {
         mutableStateOf(WifiDirectTransferEngine.hasBluetoothPermissions(context))
     }
+    var isBtRadioOn by remember {
+        mutableStateOf(WifiDirectTransferEngine.isBluetoothRadioEnabled(context))
+    }
+    var isLocationServiceOn by remember {
+        mutableStateOf(WifiDirectTransferEngine.isLocationServiceEnabled(context))
+    }
+    var isWifiRadioOn by remember { mutableStateOf(false) }
     var pendingActionAfterPerm by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showSequentialPermWizard by remember { mutableStateOf(false) }
     var pendingPermForJoin by remember { mutableStateOf(false) }
@@ -225,6 +233,7 @@ fun SyncMusicPartyScreen(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         hasBtPermission = WifiDirectTransferEngine.hasBluetoothPermissions(context)
+        isBtRadioOn = WifiDirectTransferEngine.isBluetoothRadioEnabled(context)
         if (hasBtPermission) {
             pairedBtDevices = HybridSyncMusicEngine.getPairedBluetoothDevices(context)
         }
@@ -235,7 +244,9 @@ fun SyncMusicPartyScreen(
             !WifiDirectTransferEngine.isBluetoothRadioEnabled(context)
         ) {
             runCatching {
-                enableBtLauncher.launch(android.content.Intent( android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                enableBtLauncher.launch(android.content.Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            }.onFailure {
+                WifiDirectTransferEngine.openBluetoothSettings(context)
             }
         }
     }
@@ -246,6 +257,9 @@ fun SyncMusicPartyScreen(
         hasWifiPermission = WifiDirectTransferEngine.hasWifiPermissions(context)
         hasLocationPermission = WifiDirectTransferEngine.hasLocationPermissions(context)
         hasBtPermission = WifiDirectTransferEngine.hasBluetoothPermissions(context)
+        isBtRadioOn = WifiDirectTransferEngine.isBluetoothRadioEnabled(context)
+        isLocationServiceOn = WifiDirectTransferEngine.isLocationServiceEnabled(context)
+        isWifiRadioOn = WifiDirectTransferEngine.isWifiOrHotspotEnabled(context)
         if (hasBtPermission) {
             pairedBtDevices = HybridSyncMusicEngine.getPairedBluetoothDevices(context)
         }
@@ -403,12 +417,16 @@ fun SyncMusicPartyScreen(
         }
     }
 
-    // Run live radar discovery ONLY on Join screen or Host QR waiting screen (not idle Home screen)
+    // Run live radar discovery & radio status polling ONLY on Join screen or Host QR waiting screen
     val isHostQrWaitingScreen = role == SyncPartyRole.HOST && (showHostQrExpanded || connectedGuests.isEmpty())
     LaunchedEffect(showJoinPanel, role, isHostQrWaitingScreen, hasBtPermission, hasWifiPermission, hasLocationPermission) {
         if ((showJoinPanel && role == SyncPartyRole.IDLE) || isHostQrWaitingScreen) {
             HybridSyncMusicEngine.startDiscoveringParties(context)
             pairedBtDevices = HybridSyncMusicEngine.getPairedBluetoothDevices(context)
+            while (true) {
+                refreshPartyPermissions()
+                kotlinx.coroutines.delay(3200L)
+            }
         } else {
             HybridSyncMusicEngine.stopDiscovery()
         }
@@ -750,6 +768,25 @@ fun SyncMusicPartyScreen(
                                         )
                                     }
 
+                                    OutlinedButton(
+                                        onClick = { WifiDirectTransferEngine.openAppPermissionSettings(context) },
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, gateAccent.copy(alpha = 0.45f)),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(44.dp)
+                                            .testTag("sync_open_app_settings_btn")
+                                    ) {
+                                        Icon(Icons.Default.Settings, contentDescription = null, tint = gateAccent, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isHindi) "फ़ोन सेटिंग्स से अनुमति दें" else "Open App Settings",
+                                            color = gateAccent,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp
+                                        )
+                                    }
+
                                     TextButton(onClick = { finishSequentialPermWizardAndProceed() }) {
                                         Text(
                                             text = if (isHindi) "आगे बढ़ें →" else "Skip & Continue →",
@@ -771,7 +808,6 @@ fun SyncMusicPartyScreen(
                 //   Auto-transitions straight to Live Connected DJ Deck & Direct Audio/Video Library!
                 // =============================================================
                 role == SyncPartyRole.HOST -> {
-                    val qrPayload = HybridSyncMusicEngine.buildQrPayload()
                     val hostDeviceName = HybridSyncMusicEngine.getLocalBluetoothName(context)
 
                     if (showHostQrExpanded || connectedGuests.isEmpty()) {
@@ -837,6 +873,9 @@ fun SyncMusicPartyScreen(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
+                                        val qrPayload = remember(hostIp, roomCode, hostBlePsm) {
+                                            HybridSyncMusicEngine.buildQrPayload()
+                                        }
                                         SyncPartyQrMatrixCanvas(
                                             payload = qrPayload,
                                             modifier = Modifier.size(246.dp)
@@ -873,6 +912,32 @@ fun SyncMusicPartyScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        // 1.5 QUICK RADIO & PERMISSION RECOVERY BAR (Auto-hides when all permissions & radios are active!)
+                        if (!hasBtPermission || !hasWifiPermission || !hasLocationPermission || !isBtRadioOn || !isLocationServiceOn || !isWifiRadioOn) {
+                            item(key = "host_radio_perm_strip") {
+                                SyncRadioPermQuickFixStrip(
+                                    isHindi = isHindi,
+                                    accentColor = HybridEmerald,
+                                    hasMissingPerms = !hasBtPermission || !hasWifiPermission || !hasLocationPermission,
+                                    isBtOn = isBtRadioOn,
+                                    isLocationOn = isLocationServiceOn,
+                                    isWifiOn = isWifiRadioOn,
+                                    onGrantPerms = {
+                                        val missing = WifiDirectTransferEngine.getMissingHybridSharePermissions(context)
+                                        if (missing.isNotEmpty()) {
+                                            multiPermLauncher.launch(missing)
+                                        } else {
+                                            WifiDirectTransferEngine.openAppPermissionSettings(context)
+                                        }
+                                    },
+                                    onOpenAppSettings = { WifiDirectTransferEngine.openAppPermissionSettings(context) },
+                                    onTurnOnBt = { ensureBluetoothRadioOnIfPermitted() },
+                                    onTurnOnLocation = { WifiDirectTransferEngine.openLocationSettings(context) },
+                                    onOpenWifiHotspot = { HybridSyncMusicEngine.openHotspotSettings(context) }
+                                )
                             }
                         }
 
@@ -1719,6 +1784,32 @@ fun SyncMusicPartyScreen(
                         }
                     }
 
+                    // 1.5 QUICK RADIO & PERMISSION RECOVERY BAR (Auto-hides when all permissions & radios are active!)
+                    if (!hasBtPermission || !hasWifiPermission || !hasLocationPermission || !hasCameraPermission || !isBtRadioOn || !isLocationServiceOn || !isWifiRadioOn) {
+                        item(key = "join_radio_perm_strip") {
+                            SyncRadioPermQuickFixStrip(
+                                isHindi = isHindi,
+                                accentColor = HybridCyan,
+                                hasMissingPerms = !hasBtPermission || !hasWifiPermission || !hasLocationPermission || !hasCameraPermission,
+                                isBtOn = isBtRadioOn,
+                                isLocationOn = isLocationServiceOn,
+                                isWifiOn = isWifiRadioOn,
+                                onGrantPerms = {
+                                    val missing = WifiDirectTransferEngine.getMissingHybridSharePermissions(context)
+                                    if (missing.isNotEmpty()) {
+                                        multiPermLauncher.launch(missing)
+                                    } else {
+                                        WifiDirectTransferEngine.openAppPermissionSettings(context)
+                                    }
+                                },
+                                onOpenAppSettings = { WifiDirectTransferEngine.openAppPermissionSettings(context) },
+                                onTurnOnBt = { ensureBluetoothRadioOnIfPermitted() },
+                                onTurnOnLocation = { WifiDirectTransferEngine.openLocationSettings(context) },
+                                onOpenWifiHotspot = { HybridSyncMusicEngine.openWifiSettings(context) }
+                            )
+                        }
+                    }
+
                     // 2. INTERACTIVE SONAR RADAR SYSTEM + 1-TAP NEARBY PHONES (Wi-Fi/Hotspot + BLE/Bluetooth)
                     item(key = "compact_join_radar_bar") {
                         InteractiveSyncRadarSystem(
@@ -2278,12 +2369,12 @@ private fun InteractiveSyncRadarSystem(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(Color(0xFF0A1626))
-            .border(1.2.dp, radarAccent.copy(alpha = 0.50f), RoundedCornerShape(22.dp))
-            .padding(14.dp),
+            .border(1.dp, radarAccent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+            .padding(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         // Radar Header Bar
         Row(
@@ -2297,17 +2388,17 @@ private fun InteractiveSyncRadarSystem(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(10.dp)
+                        .size(8.dp)
                         .clip(CircleShape)
                         .background(if (discoveredParties.isNotEmpty()) HybridEmerald else radarAccent)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (discoveredParties.isNotEmpty()) {
                         if (isHindi) "रडार • ${discoveredParties.size} फ़ोन मिला"
                         else "Radar • ${discoveredParties.size} Phone Found"
                     } else if (isScanning) {
-                        if (isHindi) "रडार • पास के फ़ोन खोज रहे हैं..."
+                        if (isHindi) "रडार • खोज जारी..."
                         else "Radar • Scanning nearby..."
                     } else {
                         if (isHindi) "रडार तैयार"
@@ -2315,38 +2406,38 @@ private fun InteractiveSyncRadarSystem(
                     },
                     color = Color.White,
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = 12.5.sp,
+                    fontSize = 11.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
 
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(radarAccent.copy(alpha = 0.18f))
-                    .border(1.dp, radarAccent.copy(alpha = 0.65f), RoundedCornerShape(50))
+                    .background(radarAccent.copy(alpha = 0.16f))
+                    .border(1.dp, radarAccent.copy(alpha = 0.6f), RoundedCornerShape(50))
                     .clickable(onClick = onRescan)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
                     .testTag("sync_radar_rescan_btn")
             ) {
                 Text(
                     text = if (isHindi) "री-स्कैन" else "Rescan",
                     color = radarAccent,
                     fontWeight = FontWeight.Black,
-                    fontSize = 11.sp
+                    fontSize = 10.sp
                 )
             }
         }
 
-        // Circular Sonar Radar Dish with Clickable Phone Nodes plotted on the radar!
+        // Sleek Compact Circular Sonar Radar Dish (116.dp) with Clickable Phone Nodes!
         Box(
             modifier = Modifier
-                .size(164.dp)
-                .padding(4.dp),
+                .size(116.dp)
+                .padding(2.dp),
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -2357,8 +2448,8 @@ private fun InteractiveSyncRadarSystem(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            radarAccent.copy(alpha = 0.18f),
-                            Color(0xFF07111E).copy(alpha = 0.92f)
+                            radarAccent.copy(alpha = 0.22f),
+                            Color(0xFF07111E).copy(alpha = 0.94f)
                         ),
                         center = center,
                         radius = maxR
@@ -2368,48 +2459,48 @@ private fun InteractiveSyncRadarSystem(
                 )
 
                 // Concentric Sonar Rings
-                for (frac in floatArrayOf(0.32f, 0.64f, 0.96f)) {
+                for (frac in floatArrayOf(0.34f, 0.66f, 0.97f)) {
                     drawCircle(
                         color = radarAccent.copy(alpha = 0.28f),
                         radius = maxR * frac,
                         center = center,
-                        style = Stroke(width = 1.3.dp.toPx())
+                        style = Stroke(width = 0.9.dp.toPx())
                     )
                 }
 
                 // Expanding Sonar Pulse Wave
                 drawCircle(
-                    color = HybridEmerald.copy(alpha = (1f - pulseRadiusFrac).coerceIn(0f, 0.55f)),
+                    color = HybridEmerald.copy(alpha = (1f - pulseRadiusFrac).coerceIn(0f, 0.52f)),
                     radius = maxR * pulseRadiusFrac,
                     center = center,
-                    style = Stroke(width = 2.dp.toPx())
+                    style = Stroke(width = 1.6.dp.toPx())
                 )
 
                 // Crosshair grid lines
                 drawLine(
-                    color = radarAccent.copy(alpha = 0.18f),
+                    color = radarAccent.copy(alpha = 0.16f),
                     start = Offset(center.x - maxR, center.y),
                     end = Offset(center.x + maxR, center.y),
-                    strokeWidth = 1.dp.toPx()
+                    strokeWidth = 0.8.dp.toPx()
                 )
                 drawLine(
-                    color = radarAccent.copy(alpha = 0.18f),
+                    color = radarAccent.copy(alpha = 0.16f),
                     start = Offset(center.x, center.y - maxR),
                     end = Offset(center.x, center.y + maxR),
-                    strokeWidth = 1.dp.toPx()
+                    strokeWidth = 0.8.dp.toPx()
                 )
 
-                // Rotating Radar Sweep Cone (45-degree trailing glow)
+                // Rotating Radar Sweep Cone (46-degree trailing glow)
                 drawArc(
                     brush = Brush.sweepGradient(
                         0f to Color.Transparent,
                         0.82f to Color.Transparent,
-                        0.95f to radarAccent.copy(alpha = 0.22f),
-                        1f to HybridEmerald.copy(alpha = 0.46f),
+                        0.95f to radarAccent.copy(alpha = 0.24f),
+                        1f to HybridEmerald.copy(alpha = 0.50f),
                         center = center
                     ),
-                    startAngle = sweepAngle - 50f,
-                    sweepAngle = 50f,
+                    startAngle = sweepAngle - 46f,
+                    sweepAngle = 46f,
                     useCenter = true,
                     topLeft = Offset(center.x - maxR, center.y - maxR),
                     size = Size(maxR * 2f, maxR * 2f)
@@ -2424,72 +2515,72 @@ private fun InteractiveSyncRadarSystem(
                         center.x + (maxR * cos(rad)).toFloat(),
                         center.y + (maxR * sin(rad)).toFloat()
                     ),
-                    strokeWidth = 2.4.dp.toPx()
+                    strokeWidth = 1.8.dp.toPx()
                 )
             }
 
             // Center Core ("YOU")
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(24.dp)
                     .clip(CircleShape)
                     .background(Brush.linearGradient(listOf(HybridEmerald, HybridCyan)))
-                    .border(1.5.dp, Color.White, CircleShape),
+                    .border(1.2.dp, Color.White, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = if (isHostMode) Icons.Default.Podcasts else Icons.Default.Smartphone,
                     contentDescription = "This Phone",
                     tint = Color.Black,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(13.dp)
                 )
             }
 
-            // Live Clickable Phone Blips plotted directly on the Circular Radar!
+            // Live Clickable Phone Blips plotted directly on the Compact Circular Radar!
             discoveredParties.take(5).forEachIndexed { idx, party ->
                 val angleDeg = nodeAnglesDeg[idx % nodeAnglesDeg.size]
                 val rFrac = nodeRadiusFracs[idx % nodeRadiusFracs.size]
                 val rad = Math.toRadians(angleDeg.toDouble())
-                val offsetX = (66f * rFrac * cos(rad)).dp
-                val offsetY = (66f * rFrac * sin(rad)).dp
+                val offsetX = (44f * rFrac * cos(rad)).dp
+                val offsetY = (44f * rFrac * sin(rad)).dp
                 val isBt = party.bluetoothDevice != null || party.transport.contains("Bluetooth", ignoreCase = true)
                 val blipColor = if (isBt) Color(0xFF448AFF) else HybridEmerald
 
                 Column(
                     modifier = Modifier
                         .offset(x = offsetX, y = offsetY)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable { onPartyTap(party) }
-                        .padding(2.dp),
+                        .padding(1.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(21.dp)
                             .clip(CircleShape)
                             .background(blipColor)
-                            .border(1.5.dp, Color.White, CircleShape),
+                            .border(1.2.dp, Color.White, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = if (isBt) Icons.Default.BluetoothAudio else Icons.Default.PhoneAndroid,
                             contentDescription = party.hostName,
                             tint = if (isBt) Color.White else Color.Black,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(11.dp)
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color.Black.copy(alpha = 0.78f))
-                            .border(0.7.dp, blipColor.copy(alpha = 0.8f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color.Black.copy(alpha = 0.80f))
+                            .border(0.6.dp, blipColor.copy(alpha = 0.8f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 4.dp, vertical = 0.5.dp)
                     ) {
                         Text(
-                            text = party.hostName.take(10),
+                            text = party.hostName.take(8),
                             color = Color.White,
                             fontWeight = FontWeight.Black,
-                            fontSize = 8.5.sp,
+                            fontSize = 7.5.sp,
                             maxLines = 1
                         )
                     }
@@ -2591,6 +2682,122 @@ private fun SyncCameraQrScannerBox(
                 end = Offset(size.width * 0.88f, y),
                 strokeWidth = 4f
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SyncRadioPermQuickFixStrip(
+    isHindi: Boolean,
+    accentColor: Color,
+    hasMissingPerms: Boolean,
+    isBtOn: Boolean,
+    isLocationOn: Boolean,
+    isWifiOn: Boolean,
+    onGrantPerms: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onTurnOnBt: () -> Unit,
+    onTurnOnLocation: () -> Unit,
+    onOpenWifiHotspot: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF121C2E))
+            .border(1.dp, accentColor.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Text(
+            text = if (isHindi) "तेज़ सिंक पार्टी के लिए चालू करें:" else "Quick Enable for Sync Party:",
+            color = accentColor,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 11.sp
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (hasMissingPerms) {
+                Surface(
+                    onClick = onGrantPerms,
+                    color = accentColor,
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.testTag("sync_quick_grant_perms_chip")
+                ) {
+                    Text(
+                        text = if (isHindi) "अनुमति दें" else "Grant Permissions",
+                        color = Color.Black,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+                Surface(
+                    onClick = onOpenAppSettings,
+                    color = Color.White.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.testTag("sync_quick_settings_chip")
+                ) {
+                    Text(
+                        text = if (isHindi) "ऐप सेटिंग्स" else "App Settings",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            if (!isBtOn) {
+                Surface(
+                    onClick = onTurnOnBt,
+                    color = Color(0xFF448AFF).copy(alpha = 0.24f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.border(1.dp, Color(0xFF448AFF), RoundedCornerShape(50))
+                ) {
+                    Text(
+                        text = if (isHindi) "ब्लूटूथ चालू करें" else "Turn On Bluetooth",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            if (!isLocationOn) {
+                Surface(
+                    onClick = onTurnOnLocation,
+                    color = Color(0xFFFFD54F).copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.border(1.dp, Color(0xFFFFD54F), RoundedCornerShape(50))
+                ) {
+                    Text(
+                        text = if (isHindi) "लोकेशन (GPS) चालू करें" else "Turn On Location",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            if (!isWifiOn) {
+                Surface(
+                    onClick = onOpenWifiHotspot,
+                    color = accentColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.border(1.dp, accentColor.copy(alpha = 0.6f), RoundedCornerShape(50))
+                ) {
+                    Text(
+                        text = if (isHindi) "Wi-Fi / हॉटस्पॉट" else "Wi-Fi / Hotspot",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
         }
     }
 }

@@ -393,6 +393,7 @@ fun VideoPlayerView(
     var gestureHudState by remember { mutableStateOf<GestureHudState?>(null) }
     var gestureOverlayText by remember { mutableStateOf<String?>(null) }
     var lastManualOrientationMs by remember { mutableStateOf(0L) }
+    var manualOrientationMode by remember { mutableStateOf<Int?>(null) }
 
     // Extra Pro Tools State
     var visualFilter by remember { mutableStateOf("Original") }
@@ -826,17 +827,40 @@ fun VideoPlayerView(
         }
     }
 
-    // Automatic Physical Phone Rotation Engine (Upright -> Portrait, Sideways -> Landscape, Flat -> Steady)
-    // Battery-aware: hardware orientation sensor sleeps whenever Screen Lock is ON or app goes to background (ON_STOP).
+    // Orientation & Screen-Lock Controller:
+    // 1. When Screen Lock is ON -> hard-locks current orientation (SCREEN_ORIENTATION_LOCKED) so screen never rotates accidentally.
+    // 2. When user manually taps Rotate (Portrait/Landscape) -> holds that chosen orientation persistently.
+    // 3. Otherwise -> follows system Auto-Rotate (FULL_SENSOR when ON, Portrait when system Auto-Rotate is OFF).
     val orientationLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(isScreenLocked, orientationLifecycleOwner) {
+    DisposableEffect(isScreenLocked, manualOrientationMode, orientationLifecycleOwner) {
         val activity = context as? Activity
-        if (!isScreenLocked) {
+
+        fun isSystemAutoRotateOn(): Boolean = try {
+            android.provider.Settings.System.getInt(
+                context.contentResolver,
+                android.provider.Settings.System.ACCELEROMETER_ROTATION,
+                0
+            ) == 1
+        } catch (_: Exception) {
+            false
+        }
+
+        fun applyPlayerOrientation() {
             try {
-                activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                val target = when {
+                    isScreenLocked -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED
+                    manualOrientationMode != null -> manualOrientationMode!!
+                    isSystemAutoRotateOn() -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                    else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+                if (activity?.requestedOrientation != target) {
+                    activity?.requestedOrientation = target
+                }
             } catch (_: Exception) {
             }
         }
+
+        applyPlayerOrientation()
 
         var lastDetectedBucket = -1
         val orientationListener = object : android.view.OrientationEventListener(
@@ -847,32 +871,27 @@ fun VideoPlayerView(
                 if (isScreenLocked || degrees == ORIENTATION_UNKNOWN) {
                     return
                 }
+                // Only auto-rotate physically when NO manual lock is held AND system Auto-Rotate is ON
+                if (manualOrientationMode != null || !isSystemAutoRotateOn()) {
+                    return
+                }
                 val newBucket = when {
-                    degrees >= 335 || degrees <= 25 -> 0    // Upright Portrait ("Sidha")
-                    degrees in 65..115 -> 90                // Sideways Reverse-Landscape
-                    degrees in 155..205 -> 180              // Upside-Down Portrait
-                    degrees in 245..295 -> 270              // Sideways Landscape
+                    degrees >= 335 || degrees <= 25 -> 0
+                    degrees in 65..115 -> 90
+                    degrees in 155..205 -> 180
+                    degrees in 245..295 -> 270
                     else -> -1
                 }
                 if (newBucket != -1 && newBucket != lastDetectedBucket) {
-                    val prevBucket = lastDetectedBucket
                     lastDetectedBucket = newBucket
-                    val sinceManualMs = System.currentTimeMillis() - lastManualOrientationMs
-                    if (prevBucket != -1 && sinceManualMs > 750L) {
-                        try {
-                            if (activity?.requestedOrientation != android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR) {
-                                activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-                            }
-                        } catch (_: Exception) {
-                        }
-                    }
+                    applyPlayerOrientation()
                 }
             }
         }
 
         fun updateOrientationSensor(shouldListen: Boolean) {
             try {
-                if (shouldListen && !isScreenLocked && orientationListener.canDetectOrientation()) {
+                if (shouldListen && !isScreenLocked && manualOrientationMode == null && isSystemAutoRotateOn() && orientationListener.canDetectOrientation()) {
                     orientationListener.enable()
                 } else {
                     orientationListener.disable()
@@ -885,7 +904,11 @@ fun VideoPlayerView(
 
         val lifecycleObserver = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_START -> updateOrientationSensor(true)
+                androidx.lifecycle.Lifecycle.Event.ON_START,
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    applyPlayerOrientation()
+                    updateOrientationSensor(true)
+                }
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> updateOrientationSensor(false)
                 else -> {}
             }
@@ -1275,9 +1298,13 @@ fun VideoPlayerView(
             try {
                 mediaPlayerRef?.let { mp ->
                     if (mp.isPlaying) mp.stop()
+                    mp.reset()
+                    mp.release()
                 }
             } catch (_: Exception) {
             }
+            mediaPlayerRef = null
+            videoViewRef = null
             try {
                 val activity = context as? Activity
                 activity?.window?.let { win ->
@@ -2929,9 +2956,22 @@ fun VideoPlayerView(
                             )
                     )
 
-                    val topHitSize = if (isCompactSplitWindow) 38.dp else 42.dp
-                    val topVisualSize = if (isCompactSplitWindow) 30.dp else 34.dp
-                    val topIconSize = if (isCompactSplitWindow) 17.dp else 18.dp
+                    val isTightPortraitBar = !isCurrentlyLandscape && !isCompactSplitWindow
+                    val topHitSize = when {
+                        isCompactSplitWindow -> 34.dp
+                        isTightPortraitBar -> 34.dp
+                        else -> 40.dp
+                    }
+                    val topVisualSize = when {
+                        isCompactSplitWindow -> 28.dp
+                        isTightPortraitBar -> 28.dp
+                        else -> 34.dp
+                    }
+                    val topIconSize = when {
+                        isCompactSplitWindow -> 15.dp
+                        isTightPortraitBar -> 15.5.dp
+                        else -> 18.dp
+                    }
                     // TOP BAR (Pointer-shielded, non-overlapping crisp cinema glass buttons)
                     Row(
                         modifier = Modifier
@@ -3097,6 +3137,28 @@ fun VideoPlayerView(
                             )
                         }
 
+                        // Audio Track / Language Switcher Quick Icon (Direct right-top access next to 3-Dot)
+                        CinemaHudCircleButton(
+                            icon = Icons.Default.Audiotrack,
+                            contentDescription = "Audio Language",
+                            hitSize = topHitSize,
+                            visualSize = topVisualSize,
+                            iconSize = topIconSize,
+                            modifier = Modifier.testTag("video_top_audio_lang_btn"),
+                            onClick = { showAudioTrackDialog = true }
+                        )
+
+                        // Video Playing Queue Quick Icon (Direct right-top access next to 3-Dot)
+                        CinemaHudCircleButton(
+                            icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                            contentDescription = "Playing Queue",
+                            hitSize = topHitSize,
+                            visualSize = topVisualSize,
+                            iconSize = topIconSize,
+                            modifier = Modifier.testTag("video_top_queue_btn"),
+                            onClick = { showQueueDialog = true }
+                        )
+
                         // 3-Dot Player Menu
                         CinemaHudCircleButton(
                             icon = Icons.Default.MoreVert,
@@ -3104,6 +3166,7 @@ fun VideoPlayerView(
                             hitSize = topHitSize,
                             visualSize = topVisualSize,
                             iconSize = topIconSize,
+                            modifier = Modifier.testTag("video_top_more_btn"),
                             onClick = { showThreeDotSheet = true }
                         )
                     }
@@ -3315,13 +3378,15 @@ fun VideoPlayerView(
                         onRotateOrientation = {
                             val activity = context as? Activity
                             lastManualOrientationMs = System.currentTimeMillis()
-                            if (isCurrentlyLandscape) {
-                                orientationLabel = "Portrait (Auto-Sensor)"
-                                activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                            val nextOrientation = if (isCurrentlyLandscape) {
+                                orientationLabel = "Portrait Locked"
+                                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
                             } else {
-                                orientationLabel = "Landscape (Auto-Sensor)"
-                                activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                orientationLabel = "Landscape Locked"
+                                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                             }
+                            manualOrientationMode = nextOrientation
+                            activity?.requestedOrientation = nextOrientation
                             gestureOverlayText = orientationLabel
                             lastInteractionTime = System.currentTimeMillis()
                         },
@@ -3534,6 +3599,32 @@ fun VideoPlayerView(
 
     // --- MULTI-TRACK AUDIO SELECTOR (Inspects ExoPlayer CurrentTracks or MediaPlayer TrackInfo) ---
     if (showAudioTrackDialog) {
+        fun formatTrackLanguageName(rawCode: String?): String {
+            val clean = rawCode?.trim()?.lowercase(Locale.US).orEmpty()
+            if (clean.isBlank() || clean == "und" || clean == "unk") return "Default"
+            return when (clean) {
+                "en", "eng" -> "English"
+                "hi", "hin" -> "Hindi"
+                "es", "spa" -> "Spanish"
+                "fr", "fra", "fre" -> "French"
+                "de", "deu", "ger" -> "German"
+                "ta", "tam" -> "Tamil"
+                "te", "tel" -> "Telugu"
+                "ml", "mal" -> "Malayalam"
+                "kn", "kan" -> "Kannada"
+                "bn", "ben" -> "Bengali"
+                "mr", "mar" -> "Marathi"
+                "pa", "pan" -> "Punjabi"
+                "gu", "guj" -> "Gujarati"
+                "ur", "urd" -> "Urdu"
+                "ja", "jpn" -> "Japanese"
+                "ko", "kor" -> "Korean"
+                "zh", "zho", "chi" -> "Chinese"
+                "ar", "ara" -> "Arabic"
+                "ru", "rus" -> "Russian"
+                else -> Locale(clean).displayLanguage.replaceFirstChar { it.uppercase() }.ifBlank { clean.uppercase(Locale.US) }
+            }
+        }
         val exoAudioTracks = remember(exoPlayerRef, showAudioTrackDialog) {
             val out = mutableListOf<Triple<Int, androidx.media3.common.Tracks.Group, Pair<Int, String>>>()
             try {
@@ -3543,10 +3634,10 @@ fun VideoPlayerView(
                     if (group.type == C.TRACK_TYPE_AUDIO) {
                         for (tIdx in 0 until group.length) {
                             val fmt = group.getTrackFormat(tIdx)
-                            val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase(Locale.US) ?: "Default"
+                            val lang = formatTrackLanguageName(fmt.language)
                             val ch = if (fmt.channelCount > 0) "${fmt.channelCount}ch" else ""
                             val lbl = listOfNotNull(
-                                fmt.label?.takeIf { it.isNotBlank() } ?: "Audio Track ${counter + 1}",
+                                fmt.label?.takeIf { it.isNotBlank() } ?: "$lang Audio ${counter + 1}",
                                 "($lang${if (ch.isNotEmpty()) ", $ch" else ""})"
                             ).joinToString(" ")
                             out.add(Triple(counter, group, tIdx to lbl))
@@ -3564,8 +3655,8 @@ fun VideoPlayerView(
                 mediaPlayerRef?.trackInfo?.mapIndexedNotNull { index, info ->
                     if (info.trackType == android.media.MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO) {
                         counter++
-                        val lang = info.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase(Locale.US) ?: "Default"
-                        index to "Audio Track $counter ($lang)"
+                        val lang = formatTrackLanguageName(info.language)
+                        index to "$lang Track $counter"
                     } else null
                 } ?: emptyList()
             } catch (_: Exception) {
@@ -4175,13 +4266,15 @@ fun VideoPlayerView(
                             Triple(Icons.Default.ScreenRotation, "Screen Rotation", orientationLabel) to {
                                 val activity = context as? Activity
                                 lastManualOrientationMs = System.currentTimeMillis()
-                                if (isCurrentlyLandscape) {
-                                    orientationLabel = "Portrait (Auto-Sensor)"
-                                    activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                                val nextOrientation = if (isCurrentlyLandscape) {
+                                    orientationLabel = "Portrait Locked"
+                                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
                                 } else {
-                                    orientationLabel = "Landscape (Auto-Sensor)"
-                                    activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                    orientationLabel = "Landscape Locked"
+                                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                                 }
+                                manualOrientationMode = nextOrientation
+                                activity?.requestedOrientation = nextOrientation
                                 gestureOverlayText = orientationLabel
                             },
                             Triple(Icons.Default.Repeat, "A-B Looper", if (abPointA != null) "Loop Active" else "Loop Off") to {
@@ -4436,11 +4529,17 @@ fun VideoPlayerView(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SpeedometerDialDisplay(
+                        speed = playbackSpeed,
+                        themeAccent = dialogAccent,
+                        compact = true
+                    )
+
                     Text(
-                        text = "Tip: Long-press video & slide Left/Right for instant 0.25x – 8.0x speed!",
+                        text = "Tip: Double-tap & hold or long-press video & slide Left/Right for instant 0.25x – 8.0x Speedometer!",
                         color = dialogAccent.copy(alpha = 0.9f),
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
 
@@ -4894,12 +4993,13 @@ private fun CinemaHudCircleButton(
     hitSize: androidx.compose.ui.unit.Dp,
     visualSize: androidx.compose.ui.unit.Dp,
     iconSize: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier,
     active: Boolean = false,
     accentColor: Color = HybridEmerald,
     onClick: () -> Unit
 ) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(hitSize)
             .clip(CircleShape)
             .clickable(onClick = onClick),

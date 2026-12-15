@@ -1508,6 +1508,8 @@ class PlayerViewModel(application: Application) :
         }
 
         // Start foreground service ONLY when audio playback is explicitly requested
+        val myGeneration = playbackSessionGeneration.incrementAndGet()
+        MediaNotificationHelper.isSessionStoppedByUser = false
         MediaNotificationHelper.setPersistentAudioDelegate(this@PlayerViewModel)
         MediaNotificationHelper.setControlDelegate(this@PlayerViewModel)
         AudioService.startServiceSafely(getApplication())
@@ -1515,7 +1517,7 @@ class PlayerViewModel(application: Application) :
         // Use rock-solid Media3 ExoPlayer (audio-only track selection) for Background Video-to-Audio,
         // WEBM/MKV/Opus containers, and network streams so 4K/WEBM background audio never glitches.
         if (shouldUseMedia3BackgroundEngine(item)) {
-            playWithBackgroundExoPlayer(item, initialSeekMs)
+            playWithBackgroundExoPlayer(item, initialSeekMs, myGeneration)
             return
         }
 
@@ -1569,7 +1571,11 @@ class PlayerViewModel(application: Application) :
                     true
                 }
                 setOnPreparedListener { mp ->
-                    if (mediaPlayer !== mp) return@setOnPreparedListener
+                    if (mediaPlayer !== mp || playbackSessionGeneration.get() != myGeneration) {
+                        runCatching { mp.stop() }
+                        runCatching { mp.release() }
+                        return@setOnPreparedListener
+                    }
                     isMediaPlayerPrepared = true
                     requestSystemAudioFocus()
                     if (_djCrossfadeEnabled.value && initialSeekMs <= 0L) {
@@ -1651,25 +1657,33 @@ class PlayerViewModel(application: Application) :
             lowerPath.startsWith("https://")
     }
 
+    private val playbackSessionGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+
     private fun releaseActiveAudioEngines() {
         try {
-            if (mediaPlayer?.isPlaying == true) {
-                mediaPlayer?.pause()
+            mediaPlayer?.let { mp ->
+                if (mp.isPlaying) mp.stop()
+                mp.reset()
+                mp.release()
             }
-            mediaPlayer?.release()
         } catch (_: Exception) {
         }
         mediaPlayer = null
         try {
-            bgExoPlayer?.stop()
-            bgExoPlayer?.release()
+            bgExoPlayer?.let { exo ->
+                exo.playWhenReady = false
+                exo.pause()
+                exo.stop()
+                exo.clearMediaItems()
+                exo.release()
+            }
         } catch (_: Exception) {
         }
         bgExoPlayer = null
     }
 
     @OptIn(UnstableApi::class)
-    private fun playWithBackgroundExoPlayer(item: MediaItem, initialSeekMs: Long) {
+    private fun playWithBackgroundExoPlayer(item: MediaItem, initialSeekMs: Long, sessionGeneration: Int) {
         try {
             val app = getApplication<Application>()
             val httpFactory = DefaultHttpDataSource.Factory()
@@ -1726,7 +1740,7 @@ class PlayerViewModel(application: Application) :
             var appliedInitialResume = false
             exo.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (bgExoPlayer !== exo) return
+                    if (bgExoPlayer !== exo || playbackSessionGeneration.get() != sessionGeneration) return
                     when (playbackState) {
                         Player.STATE_BUFFERING -> {
                             mascotStateMachine.dispatch(MascotPlaybackEvent.BufferingStarted)
@@ -1761,7 +1775,7 @@ class PlayerViewModel(application: Application) :
                 }
 
                 override fun onIsPlayingChanged(isPlayingNow: Boolean) {
-                    if (bgExoPlayer !== exo) return
+                    if (bgExoPlayer !== exo || playbackSessionGeneration.get() != sessionGeneration) return
                     _isPlaying.value = isPlayingNow
                     if (isPlayingNow) {
                         AudioService.startServiceSafely(getApplication())
@@ -2595,15 +2609,16 @@ class PlayerViewModel(application: Application) :
     }
 
     override fun onNotificationStop() {
+        playbackSessionGeneration.incrementAndGet()
         resumeOnAudioFocusGain = false
         isMediaPlayerPrepared = false
+        progressJob?.cancel()
         releaseAudioEffects()
         abandonSystemAudioFocus()
         releaseActiveAudioEngines()
         _isPlaying.value = false
         _nowPlaying.value = null
         _playbackPosition.value = 0L
-        progressJob?.cancel()
         MediaNotificationHelper.cancelNotification(getApplication())
         AudioService.stopServiceCompletely(getApplication())
     }

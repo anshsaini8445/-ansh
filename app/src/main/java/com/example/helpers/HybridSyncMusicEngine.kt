@@ -287,6 +287,8 @@ object HybridSyncMusicEngine {
     private var btL2capServerSocket: BluetoothServerSocket? = null
     @Volatile
     private var hostBleL2capPsm: Int = 0
+    private val _hostBleL2capPsm = MutableStateFlow(0)
+    val hostBleL2capPsmFlow: StateFlow<Int> = _hostBleL2capPsm.asStateFlow()
     private var hostJobs = mutableListOf<Job>()
 
     // Guest Sockets & Jobs
@@ -1143,6 +1145,7 @@ object HybridSyncMusicEngine {
                     val l2capServer = adapter.listenUsingInsecureL2capChannel()
                     btL2capServerSocket = l2capServer
                     hostBleL2capPsm = l2capServer.psm
+                    _hostBleL2capPsm.value = hostBleL2capPsm
                     hostJobs += engineScope.launch {
                         while (isActive && _role.value == SyncPartyRole.HOST) {
                             val l2capSock = try {
@@ -1181,6 +1184,7 @@ object HybridSyncMusicEngine {
             runCatching { btL2capServerSocket?.close() }
             btL2capServerSocket = null
             hostBleL2capPsm = 0
+            _hostBleL2capPsm.value = 0
             _isBluetoothHostActive.value = false
         }
     }
@@ -1931,8 +1935,8 @@ object HybridSyncMusicEngine {
         var sock: Socket? = null
         return try {
             sock = Socket()
-            sock.connect(InetSocketAddress(ip, port), 220)
-            sock.soTimeout = 350
+            sock.connect(InetSocketAddress(ip, port), 320)
+            sock.soTimeout = 450
             val out = sock.getOutputStream()
             out.write("PROBE|$APP_SIGNATURE\n".toByteArray(Charsets.UTF_8))
             out.flush()
@@ -1972,7 +1976,13 @@ object HybridSyncMusicEngine {
         if (_role.value == SyncPartyRole.HOST) {
             // Host tapped a discovered phone on the Host's bottom radar!
             engineScope.launch {
+                val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                val btAddr = party.hostIp.removePrefix("bt:").trim()
                 val btDev = party.bluetoothDevice
+                    ?: liveDiscoveredBtDevices[btAddr]
+                    ?: if (party.hostIp.startsWith("bt:") && btAddr.contains(":")) {
+                        runCatching { bm?.adapter?.getRemoteDevice(btAddr) }.getOrNull()
+                    } else null
                 if (btDev != null) {
                     _statusMessage.value = "Connecting to ${party.hostName} over Bluetooth..."
                     stopBtDiscoveryScan(context)
@@ -2783,6 +2793,7 @@ object HybridSyncMusicEngine {
         runCatching { btL2capServerSocket?.close() }
         btL2capServerSocket = null
         hostBleL2capPsm = 0
+        _hostBleL2capPsm.value = 0
 
         runCatching { guestTcpSocket?.close() }
         guestTcpSocket = null

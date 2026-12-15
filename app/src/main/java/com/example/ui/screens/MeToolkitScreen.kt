@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.MediaItem
 import com.example.helpers.CompanionBreed
@@ -799,7 +800,9 @@ fun MeToolkitScreen(
                     }
                 } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("me_toolkit_lazy_list"),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(top = 8.dp, bottom = 160.dp)
                 ) {
@@ -1674,6 +1677,98 @@ fun MeToolkitScreen(
                             onCheckedChange = { viewModel.setSimpleCompactRows(it) },
                             onClick = { viewModel.setSimpleCompactRows(!simpleCompactRows) }
                         )
+                    }
+
+                    // Simple Mode Custom Background Photo Card (Photo Picker - 100% Play Policy Compliant)
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF151922))
+                                .border(
+                                    1.2.dp,
+                                    if (customWallpaperUri != null) Color(0xFF38BDF8) else Color(0xFF2D3748),
+                                    RoundedCornerShape(18.dp)
+                                )
+                                .clickable {
+                                    meGalleryWallpaperLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                                .padding(14.dp)
+                                .testTag("simple_mode_bg_photo_btn"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color(0xFF1E293B))
+                                        .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (customWallpaperUri != null) {
+                                        AsyncImage(
+                                            model = customWallpaperUri,
+                                            contentDescription = "Selected Background Photo",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Wallpaper,
+                                            contentDescription = "Choose Background Photo",
+                                            tint = Color(0xFF38BDF8),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isHindi) "🖼️ बैकग्राउंड फोटो लगाएं (Simple Mode)" else "🖼️ Custom Background Photo",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 14.sp
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = if (customWallpaperUri != null) {
+                                            if (isHindi) "फोटो लगी हुई है • बदलने के लिए टैप करें" else "Photo active in Simple Mode • Tap to change"
+                                        } else {
+                                            if (isHindi) "सरल मोड में अपनी गैलरी से क्लीन फोटो बैकग्राउंड चुनें" else "Pick a clean photo from Gallery for Simple Mode"
+                                        },
+                                        color = Color(0xFF38BDF8),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            if (customWallpaperUri != null) {
+                                TextButton(
+                                    onClick = { viewModel.setCustomWallpaper(null) },
+                                    modifier = Modifier.testTag("simple_mode_reset_bg_photo_btn")
+                                ) {
+                                    Text(
+                                        text = if (isHindi) "हटाएं" else "Reset",
+                                        color = Color(0xFFFF5252),
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.6f)
+                                )
+                            }
+                        }
                     }
                 }
             }

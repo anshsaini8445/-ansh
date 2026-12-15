@@ -108,13 +108,18 @@ object WifiDirectTransferEngine {
     const val HTTP_SHARE_PORT = 49220
     const val BT_SHARE_SERVICE = "HybridPlayerFileShare"
     val BT_SHARE_UUID: UUID = UUID.fromString("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")
+    val BT_RECV_UUID: UUID = UUID.fromString("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6e")
     val BLE_SHARE_SERVICE_UUID: UUID = UUID.fromString("0000fd82-0000-1000-8000-00805f9b34fb")
     private const val CHUNK_BUFFER_SIZE = 256 * 1024 // 256KB high-speed socket buffer
     private val discoveredBtCache = ConcurrentHashMap<String, BluetoothDevice>()
     private val discoveredBleSharePsmCache = ConcurrentHashMap<String, Int>()
     private val discoveredBleShareNameCache = ConcurrentHashMap<String, String>()
+    private val discoveredBleShareRoleCache = ConcurrentHashMap<String, Char>()
     @Volatile
     var activeSenderBleL2capPsm: Int = 0
+        private set
+    @Volatile
+    var activeReceiverBleL2capPsm: Int = 0
         private set
     private var shareBleAdvertiser: BluetoothLeAdvertiser? = null
     private var shareBleAdvCallback: AdvertiseCallback? = null
@@ -528,16 +533,18 @@ object WifiDirectTransferEngine {
                         discoveredBtCache[addr] = dev
                         val bytes = result.scanRecord?.getServiceData(parcelUuid) ?: return
                         if (bytes.size < 3) return
+                        val roleChar = bytes[0].toInt().toChar()
                         val psm = (bytes[1].toInt() and 0xFF) or ((bytes[2].toInt() and 0xFF) shl 8)
                         val name = if (bytes.size > 3) {
                             String(bytes, 3, bytes.size - 3, Charsets.UTF_8).trim()
                         } else {
                             ""
                         }.ifBlank {
-                            runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Hybrid Sender" }
+                            runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Hybrid Phone" }
                         }
                         if (psm > 0) discoveredBleSharePsmCache[addr] = psm
                         discoveredBleShareNameCache[addr] = name
+                        discoveredBleShareRoleCache[addr] = roleChar
                     }
                 }
                 val settings = ScanSettings.Builder()
@@ -579,6 +586,12 @@ object WifiDirectTransferEngine {
                     val name = discoveredBleShareNameCache[addr]
                         ?: runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Phone ($addr)" }
                     val psm = discoveredBleSharePsmCache[addr] ?: 0
+                    val roleTag = discoveredBleShareRoleCache[addr]
+                    val methodLabel = when {
+                        roleTag == 'R' -> "Bluetooth Receiver"
+                        roleTag == 'S' || psm > 0 -> "Bluetooth Radar"
+                        else -> "Bluetooth"
+                    }
                     if (addr.isNotBlank()) {
                         withContext(Dispatchers.Main) {
                             onPeerDiscovered(
@@ -586,7 +599,7 @@ object WifiDirectTransferEngine {
                                     deviceName = name,
                                     ipAddress = "bt://$addr",
                                     port = DEFAULT_PORT,
-                                    discoveryMethod = if (psm > 0) "Bluetooth Radar" else "Bluetooth",
+                                    discoveryMethod = methodLabel,
                                     bluetoothDevice = dev,
                                     bleL2capPsm = psm
                                 )
@@ -610,20 +623,25 @@ object WifiDirectTransferEngine {
     }
 
     @SuppressLint("MissingPermission")
-    private fun startBleShareAdvertising(context: Context, senderDeviceName: String, l2capPsm: Int) {
+    private fun startBleShareAdvertising(
+        context: Context,
+        deviceName: String,
+        l2capPsm: Int,
+        modeChar: Char = 'S'
+    ) {
         if (!hasBluetoothPermissions(context) || !isBluetoothRadioEnabled(context)) return
         stopBleShareAdvertising()
         runCatching {
             val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
             val advertiser = bm?.adapter?.bluetoothLeAdvertiser ?: return
             val psmVal = l2capPsm.coerceIn(0, 65535)
-            val nameBytes = senderDeviceName
+            val nameBytes = deviceName
                 .replace("|", "")
                 .trim()
                 .toByteArray(Charsets.UTF_8)
                 .let { if (it.size > 17) it.copyOf(17) else it }
             val payload = ByteArray(3 + nameBytes.size)
-            payload[0] = 'S'.code.toByte()
+            payload[0] = modeChar.code.toByte()
             payload[1] = (psmVal and 0xFF).toByte()
             payload[2] = ((psmVal ushr 8) and 0xFF).toByte()
             System.arraycopy(nameBytes, 0, payload, 3, nameBytes.size)
@@ -1707,6 +1725,197 @@ object WifiDirectTransferEngine {
             true
         } catch (_: Exception) {
             false
+        }
+    }
+
+    /**
+     * Connects to a discovered Bluetooth Receiver phone (via BLE L2CAP or RFCOMM `BT_RECV_UUID`),
+     * sends "SEND_FILES|<SenderName>", and streams all selected media files with live progress.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun sendFilesOverBluetoothSmart(
+        context: Context,
+        targetPeer: DiscoveredPeerDevice,
+        senderDeviceName: String,
+        items: List<MediaItem>,
+        onHandshakeConnected: (receiverAckName: String) -> Unit = {},
+        onProgress: (index: Int, transferred: Long, total: Long, speedMbPerSec: Float) -> Unit
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (items.isEmpty() || !hasBluetoothPermissions(context) || !isBluetoothRadioEnabled(context)) {
+            return@withContext false
+        }
+        val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val adapter = bm?.adapter ?: return@withContext false
+
+        val candidates = LinkedHashMap<String, BluetoothDevice>()
+        targetPeer.bluetoothDevice?.let { dev ->
+            runCatching { dev.address }.getOrNull()?.takeIf { it.isNotBlank() }?.let { candidates[it] = dev }
+        }
+        val explicitAddr = targetPeer.ipAddress.removePrefix("bt://").trim()
+        if (explicitAddr.contains(":") && explicitAddr !in candidates) {
+            discoveredBtCache[explicitAddr]?.let { candidates[explicitAddr] = it }
+            runCatching { adapter.getRemoteDevice(explicitAddr) }.getOrNull()?.let { candidates[explicitAddr] = it }
+        }
+        val expectedName = targetPeer.deviceName.trim()
+        val pool = mutableListOf<BluetoothDevice>()
+        runCatching { adapter.bondedDevices?.let { pool.addAll(it) } }
+        pool.addAll(discoveredBtCache.values)
+        pool.sortedByDescending { dev ->
+            val n = runCatching { dev.name }.getOrNull().orEmpty()
+            val addr = runCatching { dev.address }.getOrNull().orEmpty()
+            when {
+                discoveredBleShareRoleCache[addr] == 'R' -> 4
+                expectedName.isNotBlank() && n.equals(expectedName, ignoreCase = true) -> 3
+                expectedName.isNotBlank() && (n.contains(expectedName, true) || expectedName.contains(n, true)) && n.isNotBlank() -> 2
+                else -> 1
+            }
+        }.forEach { dev ->
+            val addr = runCatching { dev.address }.getOrNull().orEmpty()
+            if (addr.isNotBlank() && addr !in candidates) candidates[addr] = dev
+        }
+
+        for (dev in candidates.values) {
+            runCatching { if (adapter.isDiscovering) adapter.cancelDiscovery() }
+            val addr = runCatching { dev.address }.getOrNull().orEmpty()
+            val psm = targetPeer.bleL2capPsm.takeIf { it > 0 }
+                ?: discoveredBleSharePsmCache[addr]
+                ?: 0
+            val socketsToTry = mutableListOf<BluetoothSocket>()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && psm > 0) {
+                runCatching { dev.createInsecureL2capChannel(psm) }.getOrNull()?.let { socketsToTry.add(it) }
+            }
+            runCatching { dev.createInsecureRfcommSocketToServiceRecord(BT_RECV_UUID) }.getOrNull()?.let { socketsToTry.add(it) }
+            runCatching { dev.createRfcommSocketToServiceRecord(BT_RECV_UUID) }.getOrNull()?.let { socketsToTry.add(it) }
+
+            for (btSocket in socketsToTry) {
+                try {
+                    btSocket.connect()
+                    val out = DataOutputStream(BufferedOutputStream(btSocket.outputStream, 64 * 1024))
+                    val input = DataInputStream(BufferedInputStream(btSocket.inputStream))
+                    out.writeUTF("SEND_FILES|$senderDeviceName")
+                    out.flush()
+                    val receiverName = runCatching { input.readUTF() }.getOrDefault(targetPeer.deviceName)
+                        .ifBlank { targetPeer.deviceName }
+                    withContext(Dispatchers.Main) {
+                        onHandshakeConnected("$receiverName (Bluetooth)")
+                    }
+                    streamItemsToDataOutput(
+                        context = context,
+                        out = out,
+                        items = items,
+                        onProgress = onProgress
+                    )
+                    runCatching { btSocket.close() }
+                    return@withContext true
+                } catch (_: Exception) {
+                    runCatching { btSocket.close() }
+                }
+            }
+        }
+        false
+    }
+
+    /**
+     * Bluetooth Receiver Server (`BT_RECV_UUID` + BLE L2CAP Channel + BLE `'R'` Beacon):
+     * Allows any Sender phone to tap this Receiver on the Radar and push files directly over Bluetooth!
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun startReceiverBluetoothServer(
+        context: Context,
+        receiverDeviceName: String = "Receiver Phone",
+        onClientConnected: (peerNameAndTransport: String) -> Unit,
+        onFileProgress: (fileName: String, transferred: Long, total: Long, speedMbPerSec: Float) -> Unit,
+        onFileSaved: (File) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        while (isActive) {
+            if (!hasBluetoothPermissions(context) || !isBluetoothRadioEnabled(context)) {
+                delay(1500L)
+                continue
+            }
+            val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            val adapter = bm?.adapter
+            if (adapter == null || !adapter.isEnabled) {
+                delay(1500L)
+                continue
+            }
+            var btServer: BluetoothServerSocket? = null
+            var l2capServer: BluetoothServerSocket? = null
+
+            suspend fun handleBtReceiveSocket(btSocket: BluetoothSocket) {
+                try {
+                    val input = DataInputStream(BufferedInputStream(btSocket.inputStream, 64 * 1024))
+                    val out = DataOutputStream(BufferedOutputStream(btSocket.outputStream))
+                    val header = runCatching { input.readUTF() }.getOrDefault("")
+                    val fallbackPeer = runCatching { btSocket.remoteDevice?.name }.getOrNull().orEmpty().ifBlank { "Bluetooth Phone" }
+                    val senderName = if (header.startsWith("SEND_FILES|")) {
+                        header.substringAfter("SEND_FILES|").ifBlank { fallbackPeer }
+                    } else {
+                        header.ifBlank { fallbackPeer }
+                    }
+                    runCatching {
+                        out.writeUTF(receiverDeviceName)
+                        out.flush()
+                    }
+                    withContext(Dispatchers.Main) {
+                        onClientConnected("$senderName (Bluetooth)")
+                    }
+                    receiveItemsFromDataInput(
+                        context = context,
+                        input = input,
+                        onFileProgress = onFileProgress,
+                        onFileSaved = onFileSaved
+                    )
+                } catch (_: Exception) {
+                } finally {
+                    runCatching { btSocket.close() }
+                }
+            }
+
+            try {
+                btServer = runCatching {
+                    adapter.listenUsingInsecureRfcommWithServiceRecord("HybridPlayerBtReceiver", BT_RECV_UUID)
+                }.getOrNull() ?: adapter.listenUsingRfcommWithServiceRecord("HybridPlayerBtReceiver", BT_RECV_UUID)
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    runCatching {
+                        val srv = adapter.listenUsingInsecureL2capChannel()
+                        l2capServer = srv
+                        activeReceiverBleL2capPsm = srv.psm
+                    }
+                }
+                startBleShareAdvertising(context, receiverDeviceName, activeReceiverBleL2capPsm, modeChar = 'R')
+
+                coroutineScope {
+                    val l2capJob = launch {
+                        val srv = l2capServer ?: return@launch
+                        while (isActive && adapter.isEnabled) {
+                            val sock = try {
+                                srv.accept(2500)
+                            } catch (_: Exception) {
+                                continue
+                            } ?: continue
+                            handleBtReceiveSocket(sock)
+                        }
+                    }
+
+                    while (isActive && adapter.isEnabled) {
+                        val btSocket = try {
+                            btServer.accept(2500)
+                        } catch (_: Exception) {
+                            continue
+                        } ?: continue
+                        handleBtReceiveSocket(btSocket)
+                    }
+                    l2capJob.cancel()
+                }
+            } catch (_: Exception) {
+                delay(1500L)
+            } finally {
+                stopBleShareAdvertising()
+                activeReceiverBleL2capPsm = 0
+                runCatching { l2capServer?.close() }
+                runCatching { btServer?.close() }
+            }
         }
     }
 

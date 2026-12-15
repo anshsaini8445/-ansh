@@ -23,7 +23,8 @@ object QrBarcodeDecoderHelper {
         put(
             DecodeHintType.POSSIBLE_FORMATS,
             listOf(
-                BarcodeFormat.QR_CODE
+                BarcodeFormat.QR_CODE,
+                BarcodeFormat.CODE_128
             )
         )
         put(DecodeHintType.TRY_HARDER, true)
