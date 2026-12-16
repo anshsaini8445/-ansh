@@ -382,7 +382,10 @@ fun VideoPlayerView(
         val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         mutableStateOf(((curVol * 100f) / maxVol).toInt().coerceIn(0, 100))
     } // 0% to 200% (Hardware LoudnessEnhancer above 100%)
-    var zoomScale by remember { mutableStateOf(1.0f) } // 0.5f (50%) to 6.0f (600%)
+    var zoomScale by remember(videoPath) { mutableStateOf(1.0f) } // Default 100% (0.5f to 6.0f)
+    var showZoomResetPill by remember(videoPath) { mutableStateOf(false) }
+    var lastZoomInteractionMs by remember(videoPath) { mutableStateOf(0L) }
+    var upNextDismissedForVideo by remember(videoPath) { mutableStateOf(false) }
     var baseUserSpeed by remember(videoPath) { mutableStateOf(initialSpeed.coerceIn(0.25f, 8.0f)) }
     var playbackSpeed by remember(videoPath) { mutableStateOf(initialSpeed.coerceIn(0.25f, 8.0f)) }
     LaunchedEffect(playbackSpeed) {
@@ -1040,13 +1043,32 @@ fun VideoPlayerView(
         showMediaInfoDialog ||
         showSpeedDialog
 
-    // 10-Second Auto-Hide Controls Timer (pauses while 3-Dot Pro Tools or any tool dialog is open)
+    // Auto-Hide Controls Timer: 3s minimal hide when screen locked, 10s when unlocked (pauses while tool dialogs are open)
     LaunchedEffect(showControls, lastInteractionTime, isPlaying, isScreenLocked, isAnyOverlayDialogOpen) {
         if (showControls && (isPlaying || isScreenLocked) && !isAnyOverlayDialogOpen) {
-            delay(CONTROLS_AUTO_HIDE_DELAY_MS)
-            if (System.currentTimeMillis() - lastInteractionTime >= CONTROLS_AUTO_HIDE_DELAY_MS && !isAnyOverlayDialogOpen) {
+            val hideTimeoutMs = if (isScreenLocked) 3_000L else CONTROLS_AUTO_HIDE_DELAY_MS
+            delay(hideTimeoutMs)
+            if (System.currentTimeMillis() - lastInteractionTime >= hideTimeoutMs && !isAnyOverlayDialogOpen) {
                 showControls = false
             }
+        }
+    }
+
+    // Auto-hide Video Zoom badge & reset pill cleanly after 3.5 seconds so it never obscures the video
+    LaunchedEffect(lastZoomInteractionMs, showZoomResetPill, zoomScale) {
+        if (showZoomResetPill) {
+            delay(3_500L)
+            showZoomResetPill = false
+        }
+    }
+
+    // Auto-clear transient gesture / zoom / step overlay pills cleanly
+    LaunchedEffect(gestureOverlayText) {
+        val currentText = gestureOverlayText ?: return@LaunchedEffect
+        val clearMs = if (currentText.startsWith("Zoom", ignoreCase = true)) 3_500L else 1_800L
+        delay(clearMs)
+        if (gestureOverlayText == currentText) {
+            gestureOverlayText = null
         }
     }
 
@@ -1699,6 +1721,8 @@ fun VideoPlayerView(
                                         VideoGestureHelper.triggerHapticPulse(context, hostView, HapticPulseType.BOUNDARY_LIMIT)
                                     }
                                     zoomScale = nextZoom
+                                    showZoomResetPill = nextZoom != 1.0f
+                                    lastZoomInteractionMs = System.currentTimeMillis()
                                     gestureOverlayText = "Zoom ${(zoomScale * 100).toInt()}%"
                                     lastInteractionTime = System.currentTimeMillis()
                                     event.changes.forEach { it.consume() }
@@ -2732,23 +2756,28 @@ fun VideoPlayerView(
                 }
             }
 
-            // "Reset 100%" Floating Pill when Pinch-Zoomed
-            if (zoomScale != 1.0f && !isScreenLocked) {
+            // "Reset 100%" Floating Pill when Pinch-Zoomed (Auto-hides after 3.5 seconds!)
+            AnimatedVisibility(
+                visible = showZoomResetPill && zoomScale != 1.0f && !isScreenLocked,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xDC0B101B))
-                        .border(1.2.dp, accentColor, RoundedCornerShape(20.dp))
+                        .background(Color(0xCC0B101B))
+                        .border(1.dp, accentColor.copy(alpha = 0.8f), RoundedCornerShape(20.dp))
                         .clickable {
                             zoomScale = 1.0f
-                            gestureOverlayText = null
+                            showZoomResetPill = false
+                            gestureOverlayText = "Zoom 100%"
                         }
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .padding(horizontal = 13.dp, vertical = 5.dp)
                 ) {
                     Text(
-                        text = "Reset 100% (${(zoomScale * 100).toInt()}%)",
+                        text = "${(zoomScale * 100).toInt()}% • Reset 100%",
                         color = accentColor,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
@@ -2851,10 +2880,20 @@ fun VideoPlayerView(
                 .padding(end = 28.dp)
         )
 
-        // Center HUD Overlay for Horizontal Seek & Dynamic Long-Press Speedometer
-        if (gestureHudState?.mode == LockedGestureMode.HORIZONTAL_SEEK ||
-            gestureHudState?.mode == LockedGestureMode.DYNAMIC_SPEED_SLIDE
-        ) {
+        // Slim Top-Floating Dynamic Speed Capsule (0.25x - 8.0x, zero screen blocking)
+        if (gestureHudState?.mode == LockedGestureMode.DYNAMIC_SPEED_SLIDE) {
+            VideoGestureHudOverlay(
+                hudState = gestureHudState,
+                accentColor = accentColor,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 14.dp)
+            )
+        }
+
+        // Center HUD Overlay for Horizontal Seek Scrubbing
+        if (gestureHudState?.mode == LockedGestureMode.HORIZONTAL_SEEK) {
             VideoGestureHudOverlay(
                 hudState = gestureHudState,
                 accentColor = accentColor,
@@ -2862,49 +2901,148 @@ fun VideoPlayerView(
             )
         }
 
-        // Gesture / Zoom Pill Readout
+        // Transient Gesture / Zoom Pill Readout (Auto-clears smoothly)
         if (gestureHudState == null) {
             gestureOverlayText?.let { pillText ->
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xDC080D17))
-                        .border(1.2.dp, accentColor, RoundedCornerShape(20.dp))
-                        .padding(horizontal = 20.dp, vertical = 10.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xBD080D17))
+                        .border(1.dp, accentColor.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Text(
                         text = pillText,
                         color = Color.White,
-                        fontSize = 15.5.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
             }
         }
 
-        // --- SCREEN LOCK ICON (Auto-hides in 3s when locked) ---
+        // --- MINIMAL CORNER LOCK PILL (Auto-hides cleanly in 3s when screen is locked) ---
         AnimatedVisibility(
             visible = showControls && isScreenLocked,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 24.dp)
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(start = 16.dp, top = 16.dp)
         ) {
-            IconButton(
-                onClick = {
-                    isScreenLocked = false
-                    lastInteractionTime = System.currentTimeMillis()
-                    Toast.makeText(context, "Screen Unlocked", Toast.LENGTH_SHORT).show()
-                },
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .size(52.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xC8090E18))
-                    .border(1.2.dp, accentColor.copy(alpha = 0.7f), CircleShape)
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xA6080D17))
+                    .border(1.dp, accentColor.copy(alpha = 0.72f), RoundedCornerShape(50))
+                    .clickable {
+                        isScreenLocked = false
+                        lastInteractionTime = System.currentTimeMillis()
+                        Toast.makeText(context, "Screen Unlocked", Toast.LENGTH_SHORT).show()
+                    }
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .testTag("video_corner_unlock_pill")
             ) {
-                Icon(Icons.Default.Lock, contentDescription = "Unlock Screen", tint = accentColor)
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = "Unlock Screen",
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Unlock",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+
+        // --- END-OF-VIDEO "UP NEXT IN 5s" FLOATING CORNER CARD ---
+        val nextUpCandidate = remember(allVideos, videoPath, isShuffleActive) {
+            if (allVideos.size <= 1) null
+            else {
+                val idx = allVideos.indexOfFirst { it.path == videoPath }
+                val nextIdx = if (idx >= 0) (idx + 1) % allVideos.size else 0
+                allVideos.getOrNull(nextIdx)?.takeIf { it.path != videoPath }
+            }
+        }
+        val remainingEndMs = (totalDurationMs - currentPosMs).coerceAtLeast(0L)
+        val showUpNextBanner = nextUpCandidate != null &&
+            isAutoPlayNextEnabled &&
+            !isLoopSingleActive &&
+            !upNextDismissedForVideo &&
+            !isScreenLocked &&
+            !isPartialDownloadStream &&
+            totalDurationMs > 12_000L &&
+            remainingEndMs in 1L..5_500L
+
+        AnimatedVisibility(
+            visible = showUpNextBanner,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 14.dp, bottom = if (showControls) 114.dp else 22.dp)
+        ) {
+            val nextVid = nextUpCandidate ?: return@AnimatedVisibility
+            val secsLeft = ((remainingEndMs + 999L) / 1000L).coerceIn(1L, 5L)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .widthIn(max = 290.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xD80A101D))
+                    .border(1.dp, accentColor.copy(alpha = 0.72f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Up Next in ${secsLeft}s",
+                        color = accentColor,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                    Text(
+                        text = nextVid.cleanTitle,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Surface(
+                    onClick = { onSelectVideo(nextVid) },
+                    color = accentColor,
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = "Play Now",
+                        color = Color.Black,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+                IconButton(
+                    onClick = { upNextDismissedForVideo = true },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Cancel Up Next",
+                        tint = Color.White.copy(alpha = 0.78f),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
         }
 
@@ -3082,25 +3220,7 @@ fun VideoPlayerView(
                             }
                         }
 
-                        // Mini Floating Window / Picture-in-Picture Quick Button
-                        CinemaHudCircleButton(
-                            icon = Icons.Default.PictureInPictureAlt,
-                            contentDescription = "Mini Floating Player",
-                            hitSize = topHitSize,
-                            visualSize = topVisualSize,
-                            iconSize = topIconSize,
-                            onClick = {
-                                val pos = getEffectiveCurrentPositionMs().takeIf { it > 0L } ?: latestKnownPositionMs
-                                onProgressUpdate(pos)
-                                if (onMinimizeToFloatingMiniPlayer != null) {
-                                    onMinimizeToFloatingMiniPlayer(pos)
-                                } else {
-                                    enterCompactSystemPip()
-                                }
-                            }
-                        )
-
-                        // Background Audio Quick Icon
+                        // Background Audio Quick Icon (PiP & CC live cleanly in bottom strip & 3-Dot Tools so Title stays crisp)
                         CinemaHudCircleButton(
                             icon = Icons.Default.Headphones,
                             contentDescription = "Background Audio",
@@ -3122,20 +3242,6 @@ fun VideoPlayerView(
                                 }
                             }
                         )
-
-                        if (!isCompactSplitWindow) {
-                            // Subtitles (.srt/.vtt/.ass) Quick Icon
-                            CinemaHudCircleButton(
-                                icon = Icons.Default.Subtitles,
-                                contentDescription = "Subtitles",
-                                hitSize = topHitSize,
-                                visualSize = topVisualSize,
-                                iconSize = topIconSize,
-                                active = subtitlesEnabled,
-                                accentColor = accentColor,
-                                onClick = { showSubtitleDialog = true }
-                            )
-                        }
 
                         // Audio Track / Language Switcher Quick Icon (Direct right-top access next to 3-Dot)
                         CinemaHudCircleButton(
@@ -3171,10 +3277,10 @@ fun VideoPlayerView(
                         )
                     }
 
-                    // CENTER PLAY / PAUSE, -10s / +10s SEEK, PREV / NEXT (MX-Style Frosted Smoked Glass Cinema Layout)
+                    // CENTER PLAY / PAUSE, -10s / +10s SEEK, PREV / NEXT (Lighter Translucent Cinema Glass)
                     val sideBtnSize = if (isCompactSplitWindow) 36.dp else 44.dp
                     val seekBtnSize = if (isCompactSplitWindow) 42.dp else 52.dp
-                    val playBtnSize = if (isCompactSplitWindow) 56.dp else 72.dp
+                    val playBtnSize = if (isCompactSplitWindow) 56.dp else 70.dp
                     Row(
                         modifier = Modifier.align(Alignment.Center),
                         horizontalArrangement = Arrangement.spacedBy(if (isCompactSplitWindow) 12.dp else 18.dp),
@@ -3192,8 +3298,8 @@ fun VideoPlayerView(
                                 modifier = Modifier
                                     .size(sideBtnSize)
                                     .clip(CircleShape)
-                                    .background(Color(0x96070B13))
-                                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                                    .background(Color(0x52070B13))
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape)
                             ) {
                                 Icon(
                                     Icons.Default.SkipPrevious,
@@ -3215,8 +3321,8 @@ fun VideoPlayerView(
                             modifier = Modifier
                                 .size(seekBtnSize)
                                 .clip(CircleShape)
-                                .background(Color(0x96070B13))
-                                .border(1.dp, Color.White.copy(alpha = 0.26f), CircleShape)
+                                .background(Color(0x52070B13))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                         ) {
                             Icon(
                                 Icons.Default.Replay10,
@@ -3226,7 +3332,7 @@ fun VideoPlayerView(
                             )
                         }
 
-                        // 3. Center Play / Pause (Frosted Obsidian Cinema Glass — Crisp White Icon, Zero Garish Blob)
+                        // 3. Center Play / Pause (Light Translucent Frosted Cinema Glass — Keeps Scene Visible)
                         IconButton(
                             onClick = {
                                 lastInteractionTime = System.currentTimeMillis()
@@ -3239,18 +3345,14 @@ fun VideoPlayerView(
                             modifier = Modifier
                                 .size(playBtnSize)
                                 .clip(CircleShape)
-                                .background(
-                                    Brush.radialGradient(
-                                        listOf(Color(0xBA141D2D), Color(0xD4070B13))
-                                    )
-                                )
-                                .border(1.6.dp, Color.White.copy(alpha = 0.55f), CircleShape)
+                                .background(Color(0x6B090F1B))
+                                .border(1.1.dp, Color.White.copy(alpha = 0.42f), CircleShape)
                         ) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                 contentDescription = "Play/Pause",
                                 tint = Color.White,
-                                modifier = Modifier.size(if (isCompactSplitWindow) 30.dp else 40.dp)
+                                modifier = Modifier.size(if (isCompactSplitWindow) 30.dp else 38.dp)
                             )
                         }
 
@@ -3265,8 +3367,8 @@ fun VideoPlayerView(
                             modifier = Modifier
                                 .size(seekBtnSize)
                                 .clip(CircleShape)
-                                .background(Color(0x96070B13))
-                                .border(1.dp, Color.White.copy(alpha = 0.26f), CircleShape)
+                                .background(Color(0x52070B13))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                         ) {
                             Icon(
                                 Icons.Default.Forward10,
@@ -3293,8 +3395,8 @@ fun VideoPlayerView(
                                 modifier = Modifier
                                     .size(sideBtnSize)
                                     .clip(CircleShape)
-                                    .background(Color(0x96070B13))
-                                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                                    .background(Color(0x52070B13))
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape)
                             ) {
                                 Icon(
                                     Icons.Default.SkipNext,
@@ -3487,13 +3589,94 @@ fun VideoPlayerView(
 
                     Spacer(modifier = Modifier.height(5.dp))
 
-                    // Sleek Cinema SeekBar (Thin Rounded Progress Line + Glowing White Dot Thumb)
+                    // Sleek Cinema SeekBar + Live Scrubbing Time & Scene Preview Bubble
                     var isSliderDragging by remember { mutableStateOf(false) }
                     var sliderDragMs by remember { mutableStateOf(0L) }
+                    var seekPreviewBitmap by remember(videoPath) { mutableStateOf<android.graphics.Bitmap?>(null) }
+                    val dragBucket = if (isSliderDragging) sliderDragMs / 450L else -1L
+                    LaunchedEffect(isSliderDragging, dragBucket, videoPath) {
+                        if (!isSliderDragging || dragBucket < 0L) {
+                            seekPreviewBitmap = null
+                            return@LaunchedEffect
+                        }
+                        delay(120L)
+                        val targetMs = sliderDragMs
+                        val bmp = withContext(Dispatchers.IO) {
+                            val retriever = android.media.MediaMetadataRetriever()
+                            var pfd: android.os.ParcelFileDescriptor? = null
+                            try {
+                                if (videoPath.startsWith("content://")) {
+                                    pfd = context.contentResolver.openFileDescriptor(Uri.parse(videoPath), "r")
+                                    if (pfd != null) retriever.setDataSource(pfd.fileDescriptor)
+                                } else if (!videoPath.startsWith("http://", ignoreCase = true) && !videoPath.startsWith("https://", ignoreCase = true)) {
+                                    retriever.setDataSource(videoPath)
+                                }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                    retriever.getScaledFrameAtTime(targetMs * 1000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 176, 100)
+                                } else {
+                                    retriever.getFrameAtTime(targetMs * 1000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                }
+                            } catch (_: Throwable) {
+                                null
+                            } finally {
+                                try { retriever.release() } catch (_: Throwable) {}
+                                try { pfd?.close() } catch (_: Throwable) {}
+                            }
+                        }
+                        if (isSliderDragging) {
+                            seekPreviewBitmap = bmp
+                        }
+                    }
+
                     val displayedSliderMs = if (isSliderDragging) sliderDragMs else currentPosMs
                     val safeMaxMs = totalDurationMs.coerceAtLeast(1L)
                     val progressFraction = (displayedSliderMs.toFloat() / safeMaxMs.toFloat()).coerceIn(0f, 1f)
                     val bufferedFraction = (bufferedPosMs.toFloat() / safeMaxMs.toFloat()).coerceIn(0f, 1f)
+
+                    AnimatedVisibility(
+                        visible = isSliderDragging,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(bottom = 8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xE0080D18))
+                                .border(1.dp, accentColor.copy(alpha = 0.78f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            seekPreviewBitmap?.let { frameBmp ->
+                                androidx.compose.foundation.Image(
+                                    bitmap = frameBmp.asImageBitmap(),
+                                    contentDescription = "Seek Preview",
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(width = 76.dp, height = 44.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(0.8.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = formatVideoTime(sliderDragMs),
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                                Text(
+                                    text = "/ ${formatVideoTime(safeMaxMs)}",
+                                    color = accentColor,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -3519,6 +3702,7 @@ fun VideoPlayerView(
                             onSeekCommit = {
                                 isSliderDragging = false
                                 isUserScrubbing = false
+                                seekPreviewBitmap = null
                                 seekVideoToMs(sliderDragMs)
                                 lastInteractionTime = System.currentTimeMillis()
                             },
@@ -4530,14 +4714,13 @@ fun VideoPlayerView(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SpeedometerDialDisplay(
+                    LinearSpeedPrecisionHeader(
                         speed = playbackSpeed,
-                        themeAccent = dialogAccent,
-                        compact = true
+                        themeAccent = dialogAccent
                     )
 
                     Text(
-                        text = "Tip: Double-tap & hold or long-press video & slide Left/Right for instant 0.25x – 8.0x Speedometer!",
+                        text = "Tip: Double-tap & hold or long-press video & slide Left/Right for instant 0.25x – 8.0x speed!",
                         color = dialogAccent.copy(alpha = 0.9f),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold

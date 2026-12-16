@@ -126,6 +126,7 @@ fun VideoSectionScreen(
     var showSortDialog by remember { mutableStateOf(false) }
     var showThemeStudioDialog by remember { mutableStateOf(false) }
     var isHistoryCollapsed by remember { mutableStateOf(false) }
+    var quickVideoFilter by remember { mutableStateOf("All") }
     var actionTargetVideo by remember { mutableStateOf<MediaItem?>(null) }
 
     val galleryWallpaperLauncher = rememberLauncherForActivityResult(
@@ -252,12 +253,34 @@ fun VideoSectionScreen(
 
     // Sort videos while ALWAYS keeping Pending / Half-Downloaded videos at #1 VERY TOP!
     // Keep .Statuses clips cleanly inside the Status tab & Folder tab so Video tab stays clean and uncluttered.
-    val sortedVideos = remember(videos, favoriteVideos, sortCriteria, sortNewToOld, openedFolderName, isViewingFavouriteFolder) {
-        val base = when {
+    val sortedVideos = remember(videos, favoriteVideos, sortCriteria, sortNewToOld, openedFolderName, isViewingFavouriteFolder, quickVideoFilter) {
+        val baseUnfiltered = when {
             isViewingFavouriteFolder -> favoriteVideos
             openedFolderName != null -> videos.filter { it.folderName == openedFolderName }
             else -> videos.filterNot { !it.isPartialDownload && DeepMediaScanner.isWhatsAppStatusVideo(it) }
         }.distinctBy { it.path }.distinctBy { it.id }
+
+        val base = if (openedFolderName == null && !isViewingFavouriteFolder) {
+            when (quickVideoFilter) {
+                "HD / 4K" -> baseUnfiltered.filter {
+                    it.resolution.contains("8k", true) ||
+                        it.resolution.contains("4k", true) ||
+                        it.resolution.contains("2k", true) ||
+                        it.resolution.contains("1080", true)
+                }
+                "Short" -> baseUnfiltered.filter { it.duration in 1L..180_000L }
+                "Recent" -> {
+                    val weekAgoSec = (System.currentTimeMillis() / 1000L) - 7L * 24L * 3600L
+                    val weekAgoMs = System.currentTimeMillis() - 7L * 24L * 3600L * 1000L
+                    baseUnfiltered.filter {
+                        if (it.dateAdded > 10_000_000_000L) it.dateAdded >= weekAgoMs else it.dateAdded >= weekAgoSec
+                    }
+                }
+                else -> baseUnfiltered
+            }
+        } else {
+            baseUnfiltered
+        }
 
         val comparator = when (sortCriteria) {
             "Name" -> compareBy<MediaItem> { it.cleanTitle.lowercase() }
@@ -750,6 +773,50 @@ fun VideoSectionScreen(
                 val pageTab = subTabKeys[page]
                 when (pageTab) {
                     "Video" -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                        if (openedFolderName == null && !isViewingFavouriteFolder && !isMultiSelectMode) {
+                            val filterOptions = listOf(
+                                "All" to (if (isHindi) "सभी" else "All"),
+                                "Recent" to (if (isHindi) "नए" else "New"),
+                                "HD / 4K" to "HD / 4K",
+                                "Short" to (if (isHindi) "शॉर्ट" else "Short")
+                            )
+                            val activeChipColor = if (isSimpleMode) simpleAccent else personaMode.primaryAccent
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                filterOptions.forEach { (key, label) ->
+                                    val selected = quickVideoFilter == key
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (selected) activeChipColor else Color(0xFF141C2B))
+                                            .border(
+                                                0.9.dp,
+                                                if (selected) activeChipColor else Color.White.copy(alpha = 0.14f),
+                                                RoundedCornerShape(50)
+                                            )
+                                            .clickable { quickVideoFilter = key }
+                                            .padding(horizontal = 13.dp, vertical = 5.dp)
+                                            .testTag("video_quick_filter_${key.lowercase().replace(" ", "_").replace("/", "_")}")
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (selected) Color.Black else Color.White.copy(alpha = 0.86f),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         if (sortedVideos.isEmpty()) {
                             Column(
                                 modifier = Modifier
@@ -873,6 +940,8 @@ fun VideoSectionScreen(
                                     )
                                 }
                             }
+                        }
+                        }
                         }
                     }
 

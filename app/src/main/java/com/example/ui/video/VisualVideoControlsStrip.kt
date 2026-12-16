@@ -103,16 +103,7 @@ fun VisualVideoControlsStrip(
             onClick = onLockClick
         )
 
-        // 2. Volume Boost Orb (100% - 200%)
-        PureLiquidControlOrb(
-            icon = if (volumeBoostPercent > 100) Icons.Default.GraphicEq else Icons.AutoMirrored.Filled.VolumeUp,
-            badgeText = "${volumeBoostPercent}%",
-            active = volumeBoostPercent > 100,
-            accentColor = accentColor,
-            onClick = onCycleVolumeBoost
-        )
-
-        // 3. Playback Speed Orb (0.25x - 8.0x)
+        // 2. Playback Speed Orb (0.25x - 8.0x)
         PureLiquidControlOrb(
             icon = Icons.Default.Speed,
             badgeText = "${playbackSpeed}x",
@@ -121,7 +112,7 @@ fun VisualVideoControlsStrip(
             onClick = onCyclePlaybackSpeed
         )
 
-        // 4. Aspect Ratio & Screen Fit (System Default / Full / Crop / 16:9 / 21:9 / 4:3)
+        // 3. Aspect Ratio & Screen Fit (System Default / Full / Crop / 16:9 / 21:9 / 4:3)
         val aspectSymbol = when (aspectCycleIndex) {
             0 -> "FIT"
             1 -> "FULL"
@@ -138,7 +129,7 @@ fun VisualVideoControlsStrip(
             onClick = onCycleAspectRatio
         )
 
-        // 5. Screen Rotate (Portrait / Sensor Landscape)
+        // 4. Screen Rotate (Portrait / Sensor Landscape)
         PureLiquidControlOrb(
             icon = Icons.Default.ScreenRotation,
             badgeText = "ROTATE",
@@ -147,7 +138,7 @@ fun VisualVideoControlsStrip(
             onClick = onRotateOrientation
         )
 
-        // 6. Floating PiP Mini Player
+        // 5. Floating PiP Mini Player
         PureLiquidControlOrb(
             icon = Icons.Default.PictureInPictureAlt,
             badgeText = "PiP",
@@ -156,22 +147,31 @@ fun VisualVideoControlsStrip(
             onClick = onEnterPipClick
         )
 
-        // 7. Instant Frame Capture Camera
+        // 6. Subtitles (.srt / .vtt / .ass)
         PureLiquidControlOrb(
-            icon = Icons.Default.CameraAlt,
-            badgeText = "SHOT",
-            active = false,
+            icon = Icons.Default.Subtitles,
+            badgeText = if (subtitlesEnabled) "CC ON" else "CC",
+            active = subtitlesEnabled,
             accentColor = accentColor,
-            onClick = onCaptureScreenshot
+            onClick = onOpenSubtitles
         )
 
-        // 8. Background Audio Mode
+        // 7. Background Audio Mode
         PureLiquidControlOrb(
             icon = Icons.Default.Headphones,
             badgeText = "BG AUDIO",
             active = isBgAudioEnabled,
             accentColor = accentColor,
             onClick = onToggleBgAudio
+        )
+
+        // 8. Instant Frame Capture Camera
+        PureLiquidControlOrb(
+            icon = Icons.Default.CameraAlt,
+            badgeText = "SHOT",
+            active = false,
+            accentColor = accentColor,
+            onClick = onCaptureScreenshot
         )
 
         // 9. A-B Repeat Loop
@@ -188,79 +188,7 @@ fun VisualVideoControlsStrip(
             onClick = onToggleAbRepeat
         )
 
-        // 10. Subtitles (.srt / .vtt / .ass)
-        PureLiquidControlOrb(
-            icon = Icons.Default.Subtitles,
-            badgeText = if (subtitlesEnabled) "CC ON" else "CC",
-            active = subtitlesEnabled,
-            accentColor = accentColor,
-            onClick = onOpenSubtitles
-        )
-
-        // 11. Audio Track / Dual Audio
-        PureLiquidControlOrb(
-            icon = Icons.Default.Audiotrack,
-            badgeText = "TRACK",
-            active = false,
-            accentColor = accentColor,
-            onClick = onOpenAudioTrack
-        )
-
-        // 12. Visual Color Grading Filter
-        PureLiquidControlOrb(
-            icon = Icons.Default.Palette,
-            badgeText = if (visualFilterName != "Original") visualFilterName else "FILTER",
-            active = visualFilterName != "Original",
-            accentColor = accentColor,
-            onClick = onOpenVisualFilters
-        )
-
-        // 13. Night Eye Comfort Mode
-        PureLiquidControlOrb(
-            icon = Icons.Default.DarkMode,
-            badgeText = if (isNightEyeActive) "NIGHT" else "EYE",
-            active = isNightEyeActive,
-            accentColor = accentColor,
-            onClick = onToggleNightEye
-        )
-
-        // 14. Horizontal Mirror / Flip 180°
-        PureLiquidControlOrb(
-            icon = Icons.Default.Flip,
-            badgeText = if (isMirrorFlipped) "FLIP" else "MIRROR",
-            active = isMirrorFlipped,
-            accentColor = accentColor,
-            onClick = onToggleMirrorFlip
-        )
-
-        // 15. Random Shuffle Mode
-        PureLiquidControlOrb(
-            icon = Icons.Default.Shuffle,
-            badgeText = if (isShuffleActive) "SHUFFLE" else "ORDER",
-            active = isShuffleActive,
-            accentColor = accentColor,
-            onClick = onToggleShuffle
-        )
-
-        // 16. Single Video Loop Toggle
-        PureLiquidControlOrb(
-            icon = Icons.Default.RepeatOne,
-            badgeText = if (isLoopSingleActive) "LOOP 1" else "LOOP ALL",
-            active = isLoopSingleActive,
-            accentColor = accentColor,
-            onClick = onToggleLoopSingle
-        )
-
-        // 17. Video Queue Playlist
-        PureLiquidControlOrb(
-            icon = Icons.AutoMirrored.Filled.PlaylistPlay,
-            badgeText = "QUEUE",
-            active = false,
-            accentColor = accentColor,
-            onClick = onOpenQueueSheet
-        )
-
-        // 18. Full Pro Suite (25 Tools)
+        // 10. Full Pro Suite (25 Tools)
         PureLiquidControlOrb(
             icon = Icons.Default.Tune,
             badgeText = "TOOLS",
