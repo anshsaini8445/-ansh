@@ -136,13 +136,38 @@ fun PdfReaderScreen(
                 )
             } catch (_: Exception) {
             }
-            val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Document.pdf"
+            var resolvedName = uri.lastPathSegment?.substringAfterLast('/') ?: "Document.pdf"
+            var resolvedSize = 0L
+            try {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(
+                        android.provider.OpenableColumns.DISPLAY_NAME,
+                        android.provider.OpenableColumns.SIZE
+                    ),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                        if (nameIdx >= 0) {
+                            cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { resolvedName = it }
+                        }
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                            resolvedSize = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
             val picked = DevicePdfItem(
                 id = uri.toString(),
-                title = if (name.endsWith(".pdf", true)) name else "$name.pdf",
+                title = if (resolvedName.endsWith(".pdf", true)) resolvedName else "$resolvedName.pdf",
                 path = uri.toString(),
                 uri = uri,
-                sizeBytes = 1024L * 256L,
+                sizeBytes = resolvedSize,
                 lastModifiedMs = System.currentTimeMillis()
             )
             if (pdfFiles.none { it.id == picked.id }) {

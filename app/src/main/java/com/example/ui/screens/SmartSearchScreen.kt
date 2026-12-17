@@ -57,10 +57,11 @@ private enum class SearchQuickTag(val id: String, val labelEn: String, val label
 }
 
 /**
- * Top-Docked Hybrid Search Studio:
- * - Search bar, All / Videos / Audio tabs, and Quick Smart Tags sit cleanly at the TOP.
- * - Live matching results render immediately BELOW the search box so typing with the
- *   keyboard open always displays results clearly without overlapping the status bar.
+ * Bottom-Docked Hybrid Search Studio ("Search bar niche"):
+ * - Compact result counter / reset header sits at the TOP.
+ * - Live matching results & recent searches scroll cleanly in the MIDDLE (`weight(1f)`).
+ * - Category Tabs, Quick Smart Tags, and Search Input Bar sit docked cleanly at the BOTTOM
+ *   right above the Bottom Navigation Bar (or directly above the keyboard when typing!).
  */
 @Composable
 fun SmartSearchScreen(
@@ -188,324 +189,118 @@ fun SmartSearchScreen(
             .take(8)
     }
 
+    val listState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    LaunchedEffect(query, categoryFilter, quickTag) {
+        if (displayResults.isNotEmpty()) {
+            listState.scrollToItem(0)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = if (isSimpleMode) 0.dp else if (isTablet) 22.dp else 14.dp)
             .padding(top = 6.dp, bottom = 0.dp)
     ) {
-        // 1. TOP DOCKED SEARCH STUDIO HEADER (Input Bar + Category Tabs + Smart Quick Filters)
-        if (isSimpleMode) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+        // 1. COMPACT TOP STATUS HEADER (Title + Live Result Count + Reset)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = if (isSimpleMode) 16.dp else 4.dp,
+                    vertical = if (isSimpleMode) 6.dp else 4.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = {
-                        Text(
-                            text = when (categoryFilter) {
-                                SearchCategoryFilter.VIDEOS -> if (isHindi) "वीडियो खोजें..." else "Search videos..."
-                                SearchCategoryFilter.AUDIO -> if (isHindi) "गाने खोजें..." else "Search songs..."
-                                SearchCategoryFilter.ALL -> if (isHindi) "वीडियो या गाने खोजें..." else "Search videos & songs..."
-                            },
-                            color = simpleMuted,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(Icons.Default.Search, contentDescription = null, tint = simpleMuted)
-                    },
-                    trailingIcon = {
-                        com.example.helpers.VoiceAndTtsSearchBarActions(
-                            currentQuery = query,
-                            onQueryChange = { query = it },
-                            onSearchConfirmed = { spoken ->
-                                viewModel.addRecentSearch(spoken)
-                                focusManager.clearFocus()
-                            },
-                            isHindi = isHindi,
-                            matchingCount = results.size,
-                            topMatchTitle = results.firstOrNull()?.cleanTitle,
-                            suggestedVoiceTerms = voiceSuggestions,
-                            accentColor = simpleAccent
-                        )
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(
-                        onSearch = {
-                            if (query.isNotBlank()) viewModel.addRecentSearch(query)
-                            focusManager.clearFocus()
-                        }
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = simpleAccent,
-                        unfocusedBorderColor = simpleDivider,
-                        focusedContainerColor = com.example.ui.components.SimpleModeUiState.surfaceColor(),
-                        unfocusedContainerColor = com.example.ui.components.SimpleModeUiState.surfaceColor(),
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        cursorColor = simpleAccent
-                    ),
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("smart_search_input")
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isSimpleMode) Brush.linearGradient(listOf(simpleAccent, simpleAccent))
+                            else Brush.linearGradient(listOf(HybridEmerald, HybridCyan))
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        tint = contrastContentColor(if (isSimpleMode) simpleAccent else HybridEmerald),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isHindi) "हाइब्रिड स्मार्ट सर्च" else "Hybrid Search",
+                        color = Color.White,
+                        fontWeight = if (isSimpleMode) FontWeight.Bold else FontWeight.Black,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (query.isBlank()) {
+                            when (categoryFilter) {
+                                SearchCategoryFilter.VIDEOS -> if (isHindi) "वीडियो (${displayResults.size}/${results.size})" else "Videos (${displayResults.size}/${results.size})"
+                                SearchCategoryFilter.AUDIO -> if (isHindi) "गाने (${displayResults.size}/${results.size})" else "Songs (${displayResults.size}/${results.size})"
+                                SearchCategoryFilter.ALL -> if (isHindi) "सभी मीडिया (${displayResults.size}/${results.size})" else "All Media (${displayResults.size}/${results.size})"
+                            }
+                        } else {
+                            if (isHindi) "\"${query.trim()}\" के ${results.size} परिणाम" else "${results.size} results for \"${query.trim()}\""
+                        },
+                        color = if (isSimpleMode) simpleMuted else HybridEmerald,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (query.isNotBlank() || quickTag != SearchQuickTag.ALL || categoryFilter != SearchCategoryFilter.ALL) {
+                Text(
+                    text = if (isHindi) "रीसेट" else "Reset",
+                    color = if (isSimpleMode) simpleAccent else HybridCyan,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            query = ""
+                            quickTag = SearchQuickTag.ALL
+                            categoryFilter = SearchCategoryFilter.ALL
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TopSearchFilterTab(
-                        modifier = Modifier.weight(1f),
-                        label = if (isHindi) "सभी (${allItems.size})" else "All (${allItems.size})",
-                        selected = categoryFilter == SearchCategoryFilter.ALL,
-                        accent = simpleAccent,
-                        testTag = "search_filter_all",
-                        onClick = { categoryFilter = SearchCategoryFilter.ALL }
-                    )
-                    TopSearchFilterTab(
-                        modifier = Modifier.weight(1f),
-                        label = if (isHindi) "वीडियो (${videoItems.size})" else "Videos (${videoItems.size})",
-                        selected = categoryFilter == SearchCategoryFilter.VIDEOS,
-                        accent = simpleAccent,
-                        testTag = "search_filter_videos",
-                        onClick = { categoryFilter = SearchCategoryFilter.VIDEOS }
-                    )
-                    TopSearchFilterTab(
-                        modifier = Modifier.weight(1f),
-                        label = if (isHindi) "ऑडियो (${musicItems.size})" else "Audio (${musicItems.size})",
-                        selected = categoryFilter == SearchCategoryFilter.AUDIO,
-                        accent = simpleAccent,
-                        testTag = "search_filter_audio",
-                        onClick = { categoryFilter = SearchCategoryFilter.AUDIO }
-                    )
-                }
             }
+        }
+        if (isSimpleMode) {
             HorizontalDivider(thickness = 0.7.dp, color = simpleDivider)
-        } else {
-            LiquidGlassBox(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                tintColor = HybridCyan,
-                glassAlpha = 0.22f
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(9.dp)
-                ) {
-                    // Top Mini Header inside Search Card
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.linearGradient(listOf(HybridEmerald, HybridCyan))
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Search,
-                                    contentDescription = null,
-                                    tint = Color.Black,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                            Text(
-                                text = if (isHindi) "हाइब्रिड स्मार्ट सर्च" else "Hybrid Search",
-                                color = Color.White,
-                                fontWeight = FontWeight.Black,
-                                fontSize = 14.5.sp
-                            )
-                        }
-                        Surface(
-                            color = HybridEmerald.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(50)
-                        ) {
-                            Text(
-                                text = if (isHindi) "${results.size} फ़ाइलें" else "${results.size} Items",
-                                color = HybridEmerald,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 10.5.sp,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-
-                    // Prominent Single-Line Search Input Box
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = {
-                            Text(
-                                text = when (categoryFilter) {
-                                    SearchCategoryFilter.VIDEOS -> if (isHindi) "वीडियो या फ़ोल्डर खोजें..." else "Search videos or folders..."
-                                    SearchCategoryFilter.AUDIO -> if (isHindi) "गाने या गायक खोजें..." else "Search songs or artists..."
-                                    SearchCategoryFilter.ALL -> if (isHindi) "वीडियो या गाना खोजें..." else "Search videos & songs..."
-                                },
-                                color = HybridTextSecondary,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Default.Search, contentDescription = null, tint = HybridEmerald)
-                        },
-                        trailingIcon = {
-                            com.example.helpers.VoiceAndTtsSearchBarActions(
-                                currentQuery = query,
-                                onQueryChange = { query = it },
-                                onSearchConfirmed = { spoken ->
-                                    viewModel.addRecentSearch(spoken)
-                                    focusManager.clearFocus()
-                                },
-                                isHindi = isHindi,
-                                matchingCount = results.size,
-                                topMatchTitle = results.firstOrNull()?.cleanTitle,
-                                suggestedVoiceTerms = voiceSuggestions,
-                                accentColor = HybridCyan
-                            )
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                if (query.isNotBlank()) viewModel.addRecentSearch(query)
-                                focusManager.clearFocus()
-                            }
-                        ),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = HybridEmerald,
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
-                            focusedContainerColor = Color(0x9906101B),
-                            unfocusedContainerColor = Color(0x7706101B),
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            cursorColor = HybridEmerald
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("smart_search_input")
-                    )
-
-                    // Category Filter Row (All / Videos / Audio)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TopSearchFilterTab(
-                            modifier = Modifier.weight(1f),
-                            label = if (isHindi) "सभी (${allItems.size})" else "All (${allItems.size})",
-                            selected = categoryFilter == SearchCategoryFilter.ALL,
-                            accent = HybridEmerald,
-                            testTag = "search_filter_all",
-                            onClick = { categoryFilter = SearchCategoryFilter.ALL }
-                        )
-                        TopSearchFilterTab(
-                            modifier = Modifier.weight(1f),
-                            label = if (isHindi) "वीडियो (${videoItems.size})" else "Videos (${videoItems.size})",
-                            selected = categoryFilter == SearchCategoryFilter.VIDEOS,
-                            accent = HybridCyan,
-                            testTag = "search_filter_videos",
-                            onClick = { categoryFilter = SearchCategoryFilter.VIDEOS }
-                        )
-                        TopSearchFilterTab(
-                            modifier = Modifier.weight(1f),
-                            label = if (isHindi) "ऑडियो (${musicItems.size})" else "Audio (${musicItems.size})",
-                            selected = categoryFilter == SearchCategoryFilter.AUDIO,
-                            accent = HybridGold,
-                            testTag = "search_filter_audio",
-                            onClick = { categoryFilter = SearchCategoryFilter.AUDIO }
-                        )
-                    }
-
-                    // Quick Smart Filter Chips Row
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SearchQuickTag.entries.forEach { tag ->
-                            val isTagActive = quickTag == tag
-                            val tagColor = when (tag) {
-                                SearchQuickTag.ALL -> HybridEmerald
-                                SearchQuickTag.HD_4K -> HybridCyan
-                                SearchQuickTag.FAVORITES -> HybridCoralRed
-                                SearchQuickTag.SHORT -> HybridGold
-                                SearchQuickTag.LONG -> Color(0xFFB388FF)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(50))
-                                    .background(
-                                        if (isTagActive) tagColor.copy(alpha = 0.24f)
-                                        else Color.White.copy(alpha = 0.06f)
-                                    )
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (isTagActive) tagColor else Color.White.copy(alpha = 0.14f),
-                                        shape = RoundedCornerShape(50)
-                                    )
-                                    .clickable { quickTag = tag }
-                                    .padding(horizontal = 11.dp, vertical = 5.dp)
-                                    .testTag("search_quick_tag_${tag.id}")
-                            ) {
-                                Text(
-                                    text = if (isHindi) tag.labelHi else tag.labelEn,
-                                    color = if (isTagActive) tagColor else Color.White.copy(alpha = 0.85f),
-                                    fontWeight = if (isTagActive) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    fontSize = 11.sp,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
         }
 
-        // 2. INSTANT SCROLLABLE RESULTS AREA DIRECTLY BELOW SEARCH INPUT
+        // 2. INSTANT SCROLLABLE RESULTS AREA ABOVE THE BOTTOM SEARCH BAR
         LazyVerticalGrid(
+            state = listState,
             columns = GridCells.Fixed(gridColumns),
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(if (isSimpleMode) 0.dp else 8.dp),
             horizontalArrangement = Arrangement.spacedBy(if (isSimpleMode) 0.dp else 10.dp),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)
+            contentPadding = PaddingValues(top = 6.dp, bottom = 10.dp)
         ) {
             if (query.isBlank() && recentSearches.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = if (isSimpleMode) 14.dp else 2.dp),
+                            .padding(horizontal = if (isSimpleMode) 14.dp else 2.dp, vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
@@ -515,13 +310,13 @@ fun SmartSearchScreen(
                         ) {
                             Text(
                                 text = if (isHindi) "हाल की खोजें" else "Recent Searches",
-                                color = HybridTextSecondary,
+                                color = if (isSimpleMode) simpleMuted else HybridTextSecondary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = if (isHindi) "हटाएं" else "Clear",
-                                color = HybridCoralRed,
+                                color = if (isSimpleMode) simpleAccent else HybridCoralRed,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
@@ -545,7 +340,7 @@ fun SmartSearchScreen(
                                         Icon(
                                             Icons.Default.History,
                                             contentDescription = null,
-                                            tint = HybridCyan,
+                                            tint = if (isSimpleMode) simpleAccent else HybridCyan,
                                             modifier = Modifier.size(15.dp)
                                         )
                                     }
@@ -556,67 +351,19 @@ fun SmartSearchScreen(
                 }
             }
 
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            horizontal = if (isSimpleMode) 16.dp else 2.dp,
-                            vertical = if (isSimpleMode) 8.dp else 2.dp
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = if (query.isBlank()) {
-                            when (categoryFilter) {
-                                SearchCategoryFilter.VIDEOS -> if (isHindi) "हाल के वीडियो (${displayResults.size}/${results.size})" else "Videos (${displayResults.size}/${results.size})"
-                                SearchCategoryFilter.AUDIO -> if (isHindi) "हाल के गाने (${displayResults.size}/${results.size})" else "Songs (${displayResults.size}/${results.size})"
-                                SearchCategoryFilter.ALL -> if (isHindi) "सभी मीडिया (${displayResults.size}/${results.size})" else "All Media (${displayResults.size}/${results.size})"
-                            }
-                        } else {
-                            if (isHindi) "\"${query.trim()}\" के ${results.size} परिणाम" else "${results.size} results for \"${query.trim()}\""
-                        },
-                        color = if (isSimpleMode) simpleMuted else HybridEmerald,
-                        fontSize = 12.5.sp,
-                        fontWeight = if (isSimpleMode) FontWeight.SemiBold else FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (query.isNotBlank() || quickTag != SearchQuickTag.ALL || categoryFilter != SearchCategoryFilter.ALL) {
-                        Text(
-                            text = if (isHindi) "रीसेट" else "Reset",
-                            color = if (isSimpleMode) simpleAccent else HybridCyan,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    query = ""
-                                    quickTag = SearchQuickTag.ALL
-                                    categoryFilter = SearchCategoryFilter.ALL
-                                }
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-            }
-
             if (displayResults.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 28.dp, horizontal = 20.dp),
+                            .padding(vertical = 32.dp, horizontal = 20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.SearchOff,
                             contentDescription = null,
-                            tint = HybridTextSecondary,
+                            tint = if (isSimpleMode) simpleMuted else HybridTextSecondary,
                             modifier = Modifier.size(42.dp)
                         )
                         Text(
@@ -627,8 +374,8 @@ fun SmartSearchScreen(
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = if (isHindi) "कोई दूसरा शब्द लिखें या फ़िल्टर बदलें" else "Try another keyword or clear filters above",
-                            color = HybridTextSecondary,
+                            text = if (isHindi) "नीचे दूसरा शब्द लिखें या फ़िल्टर बदलें" else "Try another keyword or change filters below",
+                            color = if (isSimpleMode) simpleMuted else HybridTextSecondary,
                             fontSize = 12.sp,
                             textAlign = TextAlign.Center
                         )
@@ -776,6 +523,258 @@ fun SmartSearchScreen(
                 }
             }
         }
+
+        // 3. BOTTOM-DOCKED SEARCH BAR + FILTERS (Sits cleanly above Bottom Bar / Open Keyboard!)
+        if (isSimpleMode) {
+            HorizontalDivider(thickness = 0.7.dp, color = simpleDivider)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(com.example.ui.components.SimpleModeUiState.bgColor())
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TopSearchFilterTab(
+                        modifier = Modifier.weight(1f),
+                        label = if (isHindi) "सभी (${allItems.size})" else "All (${allItems.size})",
+                        selected = categoryFilter == SearchCategoryFilter.ALL,
+                        accent = simpleAccent,
+                        testTag = "search_filter_all",
+                        onClick = { categoryFilter = SearchCategoryFilter.ALL }
+                    )
+                    TopSearchFilterTab(
+                        modifier = Modifier.weight(1f),
+                        label = if (isHindi) "वीडियो (${videoItems.size})" else "Videos (${videoItems.size})",
+                        selected = categoryFilter == SearchCategoryFilter.VIDEOS,
+                        accent = simpleAccent,
+                        testTag = "search_filter_videos",
+                        onClick = { categoryFilter = SearchCategoryFilter.VIDEOS }
+                    )
+                    TopSearchFilterTab(
+                        modifier = Modifier.weight(1f),
+                        label = if (isHindi) "ऑडियो (${musicItems.size})" else "Audio (${musicItems.size})",
+                        selected = categoryFilter == SearchCategoryFilter.AUDIO,
+                        accent = simpleAccent,
+                        testTag = "search_filter_audio",
+                        onClick = { categoryFilter = SearchCategoryFilter.AUDIO }
+                    )
+                }
+
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = {
+                        Text(
+                            text = when (categoryFilter) {
+                                SearchCategoryFilter.VIDEOS -> if (isHindi) "यहाँ वीडियो खोजें..." else "Search videos here..."
+                                SearchCategoryFilter.AUDIO -> if (isHindi) "यहाँ गाना खोजें..." else "Search songs here..."
+                                SearchCategoryFilter.ALL -> if (isHindi) "यहाँ वीडियो या गाना खोजें..." else "Search videos & songs..."
+                            },
+                            color = simpleMuted,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = null, tint = simpleAccent)
+                    },
+                    trailingIcon = {
+                        com.example.helpers.VoiceAndTtsSearchBarActions(
+                            currentQuery = query,
+                            onQueryChange = { query = it },
+                            onSearchConfirmed = { spoken ->
+                                viewModel.addRecentSearch(spoken)
+                                focusManager.clearFocus()
+                            },
+                            isHindi = isHindi,
+                            matchingCount = results.size,
+                            topMatchTitle = results.firstOrNull()?.cleanTitle,
+                            suggestedVoiceTerms = voiceSuggestions,
+                            accentColor = simpleAccent
+                        )
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            if (query.isNotBlank()) viewModel.addRecentSearch(query)
+                            focusManager.clearFocus()
+                        }
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = simpleAccent,
+                        unfocusedBorderColor = simpleDivider,
+                        focusedContainerColor = com.example.ui.components.SimpleModeUiState.surfaceColor(),
+                        unfocusedContainerColor = com.example.ui.components.SimpleModeUiState.surfaceColor(),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        cursorColor = simpleAccent
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("smart_search_input")
+                )
+            }
+        } else {
+            Spacer(modifier = Modifier.height(6.dp))
+            LiquidGlassBox(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                cornerRadius = 22.dp,
+                tintColor = HybridCyan,
+                glassAlpha = 0.24f
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Category Filter Row (All / Videos / Audio)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TopSearchFilterTab(
+                            modifier = Modifier.weight(1f),
+                            label = if (isHindi) "सभी (${allItems.size})" else "All (${allItems.size})",
+                            selected = categoryFilter == SearchCategoryFilter.ALL,
+                            accent = HybridEmerald,
+                            testTag = "search_filter_all",
+                            onClick = { categoryFilter = SearchCategoryFilter.ALL }
+                        )
+                        TopSearchFilterTab(
+                            modifier = Modifier.weight(1f),
+                            label = if (isHindi) "वीडियो (${videoItems.size})" else "Videos (${videoItems.size})",
+                            selected = categoryFilter == SearchCategoryFilter.VIDEOS,
+                            accent = HybridCyan,
+                            testTag = "search_filter_videos",
+                            onClick = { categoryFilter = SearchCategoryFilter.VIDEOS }
+                        )
+                        TopSearchFilterTab(
+                            modifier = Modifier.weight(1f),
+                            label = if (isHindi) "ऑडियो (${musicItems.size})" else "Audio (${musicItems.size})",
+                            selected = categoryFilter == SearchCategoryFilter.AUDIO,
+                            accent = HybridGold,
+                            testTag = "search_filter_audio",
+                            onClick = { categoryFilter = SearchCategoryFilter.AUDIO }
+                        )
+                    }
+
+                    // Quick Smart Filter Chips Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SearchQuickTag.entries.forEach { tag ->
+                            val isTagActive = quickTag == tag
+                            val tagColor = when (tag) {
+                                SearchQuickTag.ALL -> HybridEmerald
+                                SearchQuickTag.HD_4K -> HybridCyan
+                                SearchQuickTag.FAVORITES -> HybridCoralRed
+                                SearchQuickTag.SHORT -> HybridGold
+                                SearchQuickTag.LONG -> Color(0xFFB388FF)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (isTagActive) tagColor.copy(alpha = 0.24f)
+                                        else Color.White.copy(alpha = 0.06f)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isTagActive) tagColor else Color.White.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(50)
+                                    )
+                                    .clickable { quickTag = tag }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp)
+                                    .testTag("search_quick_tag_${tag.id}")
+                            ) {
+                                Text(
+                                    text = if (isHindi) tag.labelHi else tag.labelEn,
+                                    color = if (isTagActive) tagColor else Color.White.copy(alpha = 0.85f),
+                                    fontWeight = if (isTagActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    // Prominent Bottom-Docked Search Input Box
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = {
+                            Text(
+                                text = when (categoryFilter) {
+                                    SearchCategoryFilter.VIDEOS -> if (isHindi) "यहाँ वीडियो या फ़ोल्डर खोजें..." else "Search videos or folders..."
+                                    SearchCategoryFilter.AUDIO -> if (isHindi) "यहाँ गाने या गायक खोजें..." else "Search songs or artists..."
+                                    SearchCategoryFilter.ALL -> if (isHindi) "यहाँ वीडियो या गाना खोजें..." else "Search videos & songs..."
+                                },
+                                color = HybridTextSecondary,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.Search, contentDescription = null, tint = HybridEmerald)
+                        },
+                        trailingIcon = {
+                            com.example.helpers.VoiceAndTtsSearchBarActions(
+                                currentQuery = query,
+                                onQueryChange = { query = it },
+                                onSearchConfirmed = { spoken ->
+                                    viewModel.addRecentSearch(spoken)
+                                    focusManager.clearFocus()
+                                },
+                                isHindi = isHindi,
+                                matchingCount = results.size,
+                                topMatchTitle = results.firstOrNull()?.cleanTitle,
+                                suggestedVoiceTerms = voiceSuggestions,
+                                accentColor = HybridCyan
+                            )
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                if (query.isNotBlank()) viewModel.addRecentSearch(query)
+                                focusManager.clearFocus()
+                            }
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = HybridEmerald,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
+                            focusedContainerColor = Color(0x9906101B),
+                            unfocusedContainerColor = Color(0x7706101B),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            cursorColor = HybridEmerald
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("smart_search_input")
+                    )
+                }
+            }
+        }
     }
 
     sevenMenuTargetItem?.let { item ->
@@ -827,6 +826,7 @@ private fun TopSearchFilterTab(
         val simpleMuted = com.example.ui.components.SimpleModeUiState.secondaryTextColor()
         Column(
             modifier = modifier
+                .minimumInteractiveComponentSize()
                 .clickable(onClick = onClick)
                 .padding(vertical = 7.dp)
                 .testTag(testTag),
@@ -854,6 +854,7 @@ private fun TopSearchFilterTab(
 
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(12.dp))
             .background(
                 if (selected) {

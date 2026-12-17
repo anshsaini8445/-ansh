@@ -29,6 +29,7 @@ import com.example.data.model.PlaylistEntity
 import com.example.helpers.MascotSongDropTargetRegistry
 import com.example.helpers.mascotSongDropTarget
 import com.example.ui.components.SimpleModeUiState
+import com.example.ui.theme.contrastContentColor
 import com.example.viewmodel.PlayerViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -122,7 +123,7 @@ fun PlaylistsScreen(
                 FloatingActionButton(
                     onClick = { showCreateDialog = true },
                     containerColor = effectiveAccent,
-                    contentColor = Color.Black
+                    contentColor = contrastContentColor(effectiveAccent)
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "Add Playlist")
                 }
@@ -195,7 +196,7 @@ fun PlaylistsScreen(
                                 onClick = { showAddSongsDialog = true },
                                 colors = ButtonDefaults.buttonColors(containerColor = effectiveAccent)
                             ) {
-                                Text("Add Songs", color = Color.Black)
+                                Text("Add Songs", color = contrastContentColor(effectiveAccent))
                             }
                         }
                     }
@@ -262,8 +263,8 @@ fun PlaylistsScreen(
                     onValueChange = { newPlaylistName = it },
                     placeholder = { Text("E.g., Retro Driving") },
                     colors = TextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        focusedContainerColor = effectiveSurface,
+                        unfocusedContainerColor = effectiveSurface,
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White
                     ),
@@ -279,9 +280,9 @@ fun PlaylistsScreen(
                             showCreateDialog = false
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = accentColor)
+                    colors = ButtonDefaults.buttonColors(containerColor = effectiveAccent)
                 ) {
-                    Text("Create", color = Color.Black)
+                    Text("Create", color = contrastContentColor(effectiveAccent))
                 }
             },
             dismissButton = {
@@ -289,7 +290,7 @@ fun PlaylistsScreen(
                     Text("Cancel", color = Color.White)
                 }
             },
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = effectiveSurface
         )
     }
 
@@ -317,7 +318,7 @@ fun PlaylistsScreen(
                                         .padding(vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Default.AddCircle, contentDescription = "Add", tint = accentColor)
+                                    Icon(Icons.Default.AddCircle, contentDescription = "Add", tint = effectiveAccent)
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column {
                                         Text(song.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
@@ -332,12 +333,12 @@ fun PlaylistsScreen(
             confirmButton = {
                 Button(
                     onClick = { showAddSongsDialog = false },
-                    colors = ButtonDefaults.buttonColors(containerColor = accentColor)
+                    colors = ButtonDefaults.buttonColors(containerColor = effectiveAccent)
                 ) {
-                    Text("Done", color = Color.Black)
+                    Text("Done", color = contrastContentColor(effectiveAccent))
                 }
             },
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = effectiveSurface
         )
     }
 }

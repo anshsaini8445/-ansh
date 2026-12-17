@@ -36,6 +36,7 @@ import com.example.helpers.PermanentDeleteHelper
 import com.example.helpers.WifiDirectTransferEngine
 import com.example.ui.components.LiquidGlassBox
 import com.example.ui.components.LiquidGlassIconOrb
+import com.example.ui.components.SimpleModeUiState
 import com.example.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -70,6 +71,10 @@ fun MediaSevenActionDialog(
 ) {
     val context = LocalContext.current
     val actionScope = rememberCoroutineScope()
+    val isSimple = SimpleModeUiState.isEnabled
+    val dialogBg = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg
+    val sheetAccent = if (isSimple) SimpleModeUiState.accentColor() else HybridEmerald
+    val mutedTextCol = if (isSimple) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
     var showTrackDetailsSubView by remember { mutableStateOf(false) }
     var showPermanentDeleteConfirm by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
@@ -99,7 +104,7 @@ fun MediaSevenActionDialog(
     if (showRenameDialog) {
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
-            containerColor = HybridCardBg,
+            containerColor = dialogBg,
             title = {
                 Text(
                     text = if (isHindi) "फ़ाइल का नाम बदलें" else "Rename File",
@@ -113,7 +118,7 @@ fun MediaSevenActionDialog(
                     value = renameText,
                     onValueChange = { renameText = it },
                     singleLine = true,
-                    label = { Text(if (isHindi) "नया नाम" else "New File Name", color = HybridTextSecondary) },
+                    label = { Text(if (isHindi) "नया नाम" else "New File Name", color = mutedTextCol) },
                     modifier = Modifier.fillMaxWidth()
                 )
             },
@@ -187,14 +192,14 @@ fun MediaSevenActionDialog(
                             onDismiss()
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = HybridEmerald)
+                    colors = ButtonDefaults.buttonColors(containerColor = sheetAccent)
                 ) {
-                    Text(if (isHindi) "सेव करें" else "Save", color = Color.Black, fontWeight = FontWeight.Bold)
+                    Text(if (isHindi) "सेव करें" else "Save", color = contrastContentColor(sheetAccent), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showRenameDialog = false }) {
-                    Text(if (isHindi) "रद्द करें" else "Cancel", color = HybridTextSecondary)
+                    Text(if (isHindi) "रद्द करें" else "Cancel", color = mutedTextCol)
                 }
             }
         )
@@ -213,7 +218,7 @@ fun MediaSevenActionDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = HybridCardBg,
+        containerColor = dialogBg,
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -224,13 +229,13 @@ fun MediaSevenActionDialog(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
-                        .background(HybridEmerald.copy(alpha = 0.22f)),
+                        .background(sheetAccent.copy(alpha = 0.22f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = if (item.isVideo) Icons.Default.Movie else Icons.Default.MusicNote,
                         contentDescription = null,
-                        tint = HybridEmerald,
+                        tint = sheetAccent,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -245,7 +250,7 @@ fun MediaSevenActionDialog(
                     )
                     Text(
                         text = "${item.formattedSize} • ${item.formattedDuration} • ${item.folderName}",
-                        color = HybridEmerald,
+                        color = sheetAccent,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -587,12 +592,17 @@ private fun TrackCodecDetailsDialog(
         ((exactBytes * 8L) / 1000L / secs).coerceAtLeast(128L)
     }
 
+    val isSimple = SimpleModeUiState.isEnabled
+    val dlgBg = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg
+    val dlgAccent = if (isSimple) SimpleModeUiState.accentColor() else HybridEmerald
+    val dlgMuted = if (isSimple) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
+
     AlertDialog(
         onDismissRequest = onClose,
-        containerColor = HybridCardBg,
+        containerColor = dlgBg,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.Memory, contentDescription = null, tint = HybridCyan)
+                Icon(Icons.Default.Memory, contentDescription = null, tint = if (isSimple) dlgAccent else HybridCyan)
                 Text(
                     text = item.cleanTitle,
                     color = Color.White,
@@ -608,7 +618,7 @@ private fun TrackCodecDetailsDialog(
                 DetailKeyValueRow(
                     if (isHindi) "फ़ॉर्मेट" else "Format",
                     if (item.isPartialDownload) "PENDING (${item.format})" else item.format.uppercase(Locale.US),
-                    HybridEmerald
+                    dlgAccent
                 )
                 DetailKeyValueRow(
                     if (isHindi) "समय (Duration)" else "Duration",
@@ -618,7 +628,7 @@ private fun TrackCodecDetailsDialog(
                 DetailKeyValueRow(
                     if (isHindi) "फ़ाइल साइज़" else "Exact Size",
                     "${item.formattedSize} ($exactBytes bytes)",
-                    HybridCyan
+                    if (isSimple) dlgAccent else HybridCyan
                 )
                 DetailKeyValueRow(
                     if (isHindi) "बिटरेट" else "Bitrate",
@@ -628,12 +638,12 @@ private fun TrackCodecDetailsDialog(
                 DetailKeyValueRow(
                     if (isHindi) "फ़ोल्डर" else "Folder",
                     item.folderName,
-                    HybridEmerald
+                    dlgAccent
                 )
                 DetailKeyValueRow(
                     if (isHindi) "स्टोरेज पाथ" else "Storage Path",
                     item.path,
-                    HybridTextSecondary
+                    dlgMuted
                 )
             }
         },
@@ -647,7 +657,7 @@ private fun TrackCodecDetailsDialog(
                 }
                 onClose()
             }) {
-                Text(if (isHindi) "पाथ कॉपी करें" else "Copy Path", color = HybridEmerald, fontWeight = FontWeight.Bold)
+                Text(if (isHindi) "पाथ कॉपी करें" else "Copy Path", color = dlgAccent, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
@@ -660,14 +670,20 @@ private fun TrackCodecDetailsDialog(
 
 @Composable
 private fun DetailKeyValueRow(label: String, value: String, valueColor: Color) {
+    val isSimple = SimpleModeUiState.isEnabled
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(HybridCardAlt)
+            .background(if (isSimple) SimpleModeUiState.surfaceColor() else HybridCardAlt)
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
-        Text(text = label, color = HybridTextSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            text = label,
+            color = if (isSimple) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold
+        )
         Text(text = value, color = valueColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
     }
 }

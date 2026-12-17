@@ -118,6 +118,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import com.example.ui.theme.contrastContentColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -4675,7 +4676,8 @@ fun RealisticCompanionOverlay(
             .coerceAtLeast(topBoundY + 40f)
         val minBoundX = 6f
         val maxBoundX = (screenWidthPx - mascotBoxWidthPx - 6f).coerceAtLeast(minBoundX + 12f)
-        val defaultRightX = (screenWidthPx - mascotBoxWidthPx - with(density) { 10.dp.toPx() })
+        // Rest 54dp inward from the right edge so bottom-row 3-dot MoreVert buttons stay 100% unobstructed
+        val defaultRightX = (screenWidthPx - mascotBoxWidthPx - with(density) { 54.dp.toPx() })
             .coerceIn(minBoundX, maxBoundX)
 
         var overlayRootOffset by remember { mutableStateOf(Offset.Zero) }
@@ -5856,19 +5858,26 @@ fun RealisticCompanionOverlay(
                         }
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.14f))
                                 .clickable { showMascotFeatureHub = false }
                                 .testTag("mascot_hub_close_btn"),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = "✕",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "✕",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                            }
                         }
                     }
 
@@ -6136,7 +6145,7 @@ private fun MascotDockTile(
     ) {
         Text(
             text = label,
-            color = if (filled) Color.Black else Color.White,
+            color = if (filled) contrastContentColor(color) else Color.White,
             fontWeight = FontWeight.Bold,
             fontSize = 10.5.sp,
             maxLines = 1,
@@ -6162,7 +6171,7 @@ private fun MascotDockChip(
     ) {
         Text(
             text = label,
-            color = if (filled) Color.Black else Color.White,
+            color = if (filled) contrastContentColor(color) else Color.White,
             fontWeight = FontWeight.ExtraBold,
             fontSize = 10.5.sp,
             maxLines = 1

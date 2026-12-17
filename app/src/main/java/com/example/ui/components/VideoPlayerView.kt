@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -85,6 +86,7 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.example.data.model.MediaItem
 import com.example.helpers.*
+import com.example.ui.screens.GuaranteedVideoThumbnail
 import com.example.ui.theme.*
 import com.example.ui.video.VisualVideoControlsStrip
 import kotlinx.coroutines.Dispatchers
@@ -383,8 +385,6 @@ fun VideoPlayerView(
         mutableStateOf(((curVol * 100f) / maxVol).toInt().coerceIn(0, 100))
     } // 0% to 200% (Hardware LoudnessEnhancer above 100%)
     var zoomScale by remember(videoPath) { mutableStateOf(1.0f) } // Default 100% (0.5f to 6.0f)
-    var showZoomResetPill by remember(videoPath) { mutableStateOf(false) }
-    var lastZoomInteractionMs by remember(videoPath) { mutableStateOf(0L) }
     var upNextDismissedForVideo by remember(videoPath) { mutableStateOf(false) }
     var baseUserSpeed by remember(videoPath) { mutableStateOf(initialSpeed.coerceIn(0.25f, 8.0f)) }
     var playbackSpeed by remember(videoPath) { mutableStateOf(initialSpeed.coerceIn(0.25f, 8.0f)) }
@@ -1047,10 +1047,10 @@ fun VideoPlayerView(
         showMediaInfoDialog ||
         showSpeedDialog
 
-    // Auto-Hide Controls Timer: 3s minimal hide when screen locked, 10s when unlocked (pauses while tool dialogs are open)
+    // Auto-Hide Controls Timer: 2.2s minimal hide when screen locked, 10s when unlocked (pauses while tool dialogs are open)
     LaunchedEffect(showControls, lastInteractionTime, isPlaying, isScreenLocked, isAnyOverlayDialogOpen) {
         if (showControls && (isPlaying || isScreenLocked) && !isAnyOverlayDialogOpen) {
-            val hideTimeoutMs = if (isScreenLocked) 3_000L else CONTROLS_AUTO_HIDE_DELAY_MS
+            val hideTimeoutMs = if (isScreenLocked) 2_200L else CONTROLS_AUTO_HIDE_DELAY_MS
             delay(hideTimeoutMs)
             if (System.currentTimeMillis() - lastInteractionTime >= hideTimeoutMs && !isAnyOverlayDialogOpen) {
                 showControls = false
@@ -1058,11 +1058,17 @@ fun VideoPlayerView(
         }
     }
 
-    // Auto-hide Video Zoom badge & reset pill cleanly after 3.5 seconds so it never obscures the video
-    LaunchedEffect(lastZoomInteractionMs, showZoomResetPill, zoomScale) {
-        if (showZoomResetPill) {
-            delay(3_500L)
-            showZoomResetPill = false
+    // Re-enforce Immersive Sticky system bar hiding whenever controls hide or screen locks
+    LaunchedEffect(showControls, isScreenLocked) {
+        if (!showControls || isScreenLocked) {
+            try {
+                val window = (context as? Activity)?.window ?: return@LaunchedEffect
+                val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                controller.systemBarsBehavior =
+                    androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -1720,13 +1726,12 @@ fun VideoPlayerView(
                             if (pressedCount >= 2) {
                                 val zoom = event.calculateZoom()
                                 if (zoom != 1f && !zoom.isNaN() && zoom > 0f) {
-                                    val nextZoom = (zoomScale * zoom).coerceIn(0.5f, 6.0f)
+                                    val rawNext = (zoomScale * zoom).coerceIn(0.5f, 6.0f)
+                                    val nextZoom = if (rawNext in 0.96f..1.04f) 1.0f else rawNext
                                     if ((nextZoom == 0.5f || nextZoom == 6.0f) && nextZoom != zoomScale) {
                                         VideoGestureHelper.triggerHapticPulse(context, hostView, HapticPulseType.BOUNDARY_LIMIT)
                                     }
                                     zoomScale = nextZoom
-                                    showZoomResetPill = nextZoom != 1.0f
-                                    lastZoomInteractionMs = System.currentTimeMillis()
                                     gestureOverlayText = "Zoom ${(zoomScale * 100).toInt()}%"
                                     lastInteractionTime = System.currentTimeMillis()
                                     event.changes.forEach { it.consume() }
@@ -1798,7 +1803,9 @@ fun VideoPlayerView(
                 onGestureEnded = {
                     isUserScrubbing = false
                     gestureHudState = null
-                    gestureOverlayText = null
+                    if (gestureOverlayText?.startsWith("Zoom", ignoreCase = true) != true) {
+                        gestureOverlayText = null
+                    }
                 }
             )
     ) {
@@ -2496,7 +2503,10 @@ fun VideoPlayerView(
                                 isStreamBuffering = true
                                 streamRetryNonce++
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.Black)
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = accentColor,
+                                contentColor = contrastContentColor(accentColor)
+                            )
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -2570,7 +2580,7 @@ fun VideoPlayerView(
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = accentColor,
-                                contentColor = Color.Black
+                                contentColor = contrastContentColor(accentColor)
                             ),
                             modifier = Modifier.testTag("recovery_skip_forward_btn")
                         ) {
@@ -2760,33 +2770,6 @@ fun VideoPlayerView(
                 }
             }
 
-            // "Reset 100%" Floating Pill when Pinch-Zoomed (Auto-hides after 3.5 seconds!)
-            AnimatedVisibility(
-                visible = showZoomResetPill && zoomScale != 1.0f && !isScreenLocked,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xCC0B101B))
-                        .border(1.dp, accentColor.copy(alpha = 0.8f), RoundedCornerShape(20.dp))
-                        .clickable {
-                            zoomScale = 1.0f
-                            showZoomResetPill = false
-                            gestureOverlayText = "Zoom 100%"
-                        }
-                        .padding(horizontal = 13.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = "${(zoomScale * 100).toInt()}% • Reset 100%",
-                        color = accentColor,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-            }
-
             // Prominent Floating Top Live Speed Badge & Quick +/- Stepper Pill
             if ((isLongPressSpeedActive || playbackSpeed != 1.0f) && !isScreenLocked) {
                 val badgeAccent = when {
@@ -2799,19 +2782,14 @@ fun VideoPlayerView(
                         .clip(RoundedCornerShape(50))
                         .background(Color(0xE6080D18))
                         .border(1.4.dp, badgeAccent, RoundedCornerShape(50))
-                        .clickable {
-                            showSpeedDialog = true
-                            lastInteractionTime = System.currentTimeMillis()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(26.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
-                            .background(Color(0x28FFFFFF))
                             .clickable {
                                 val next = ((Math.round((playbackSpeed - 0.25f) * 4f) / 4f)).coerceIn(0.25f, 8.0f)
                                 baseUserSpeed = next
@@ -2821,13 +2799,30 @@ fun VideoPlayerView(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("−", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x28FFFFFF)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("−", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                        }
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable {
+                                showSpeedDialog = true
+                                lastInteractionTime = System.currentTimeMillis()
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(
                             imageVector = Icons.Default.FastForward,
-                            contentDescription = null,
+                            contentDescription = "Open Playback Speed Settings",
                             tint = badgeAccent,
                             modifier = Modifier.size(17.dp)
                         )
@@ -2842,9 +2837,8 @@ fun VideoPlayerView(
 
                     Box(
                         modifier = Modifier
-                            .size(26.dp)
+                            .size(40.dp)
                             .clip(CircleShape)
-                            .background(badgeAccent.copy(alpha = 0.28f))
                             .clickable {
                                 val next = ((Math.round((playbackSpeed + 0.25f) * 4f) / 4f)).coerceIn(0.25f, 8.0f)
                                 baseUserSpeed = next
@@ -2854,7 +2848,15 @@ fun VideoPlayerView(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("+", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(badgeAccent.copy(alpha = 0.28f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("+", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                        }
                     }
                 }
             }
@@ -2905,19 +2907,36 @@ fun VideoPlayerView(
             )
         }
 
-        // Transient Gesture / Zoom Pill Readout (Auto-clears smoothly)
+        // Transient Gesture / Zoom Pill Readout (Auto-clears smoothly after 1.8s–3.5s; Zoom pill taps reset to 100%)
         if (gestureHudState == null) {
             gestureOverlayText?.let { pillText ->
+                val isZoomPill = pillText.startsWith("Zoom", ignoreCase = true)
+                val pillDisplayText = if (isZoomPill && kotlin.math.abs(zoomScale - 1.0f) > 0.02f) {
+                    "${(zoomScale * 100).toInt()}% • Reset 100%"
+                } else {
+                    pillText
+                }
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .clip(RoundedCornerShape(18.dp))
                         .background(Color(0xBD080D17))
                         .border(1.dp, accentColor.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
+                        .then(
+                            if (isZoomPill && kotlin.math.abs(zoomScale - 1.0f) > 0.02f) {
+                                Modifier.clickable {
+                                    zoomScale = 1.0f
+                                    gestureOverlayText = "Zoom 100%"
+                                    lastInteractionTime = System.currentTimeMillis()
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Text(
-                        text = pillText,
+                        text = pillDisplayText,
                         color = Color.White,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -2926,7 +2945,7 @@ fun VideoPlayerView(
             }
         }
 
-        // --- MINIMAL CORNER LOCK PILL (Auto-hides cleanly in 3s when screen is locked) ---
+        // --- SUBTLE CORNER LOCK ICON ONLY (Appears briefly on tap while locked; no green Unlock pill!) ---
         AnimatedVisibility(
             visible = showControls && isScreenLocked,
             enter = fadeIn(),
@@ -2934,37 +2953,20 @@ fun VideoPlayerView(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
-                .padding(start = 16.dp, top = 16.dp)
+                .padding(start = 14.dp, top = 12.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(50))
-                    .background(Color(0xA6080D17))
-                    .border(1.dp, accentColor.copy(alpha = 0.72f), RoundedCornerShape(50))
-                    .clickable {
-                        isScreenLocked = false
-                        lastInteractionTime = System.currentTimeMillis()
-                        Toast.makeText(context, "Screen Unlocked", Toast.LENGTH_SHORT).show()
-                    }
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                    .testTag("video_corner_unlock_pill")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Lock,
-                    contentDescription = "Unlock Screen",
-                    tint = accentColor,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Unlock",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
-            }
+            CinemaHudCircleButton(
+                icon = Icons.Default.Lock,
+                contentDescription = "Unlock Screen",
+                hitSize = 48.dp,
+                visualSize = 38.dp,
+                iconSize = 18.dp,
+                modifier = Modifier.testTag("video_corner_unlock_pill"),
+                onClick = {
+                    isScreenLocked = false
+                    lastInteractionTime = System.currentTimeMillis()
+                }
+            )
         }
 
         // --- END-OF-VIDEO "UP NEXT IN 5s" FLOATING CORNER CARD ---
@@ -3030,17 +3032,14 @@ fun VideoPlayerView(
                 ) {
                     Text(
                         text = "Play Now",
-                        color = Color.Black,
+                        color = contrastContentColor(accentColor),
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Black,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
                 IconButton(
-                    onClick = { upNextDismissedForVideo = true },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(28.dp)
+                    onClick = { upNextDismissedForVideo = true }
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -3300,20 +3299,23 @@ fun VideoPlayerView(
                                     val idx = allVideos.indexOfFirst { it.path == videoPath }
                                     val prevIdx = if (idx > 0) idx - 1 else allVideos.lastIndex
                                     onSelectVideo(allVideos[prevIdx])
-                                },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(sideBtnSize)
-                                    .clip(CircleShape)
-                                    .background(Color(0x52070B13))
-                                    .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                }
                             ) {
-                                Icon(
-                                    Icons.Default.SkipPrevious,
-                                    contentDescription = "Previous Video",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(if (isCompactSplitWindow) 20.dp else 24.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(sideBtnSize)
+                                        .clip(CircleShape)
+                                        .background(Color(0x52070B13))
+                                        .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.SkipPrevious,
+                                        contentDescription = "Previous Video",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(if (isCompactSplitWindow) 20.dp else 24.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -3324,20 +3326,23 @@ fun VideoPlayerView(
                                 val target = (getEffectiveCurrentPositionMs() - 10_000L).coerceAtLeast(0L)
                                 seekVideoToMs(target)
                                 gestureOverlayText = "-10s  →  ${formatVideoTime(target)}"
-                            },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(seekBtnSize)
-                                .clip(CircleShape)
-                                .background(Color(0x52070B13))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                            }
                         ) {
-                            Icon(
-                                Icons.Default.Replay10,
-                                contentDescription = "Rewind 10s",
-                                tint = Color.White,
-                                modifier = Modifier.size(if (isCompactSplitWindow) 22.dp else 28.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(seekBtnSize)
+                                    .clip(CircleShape)
+                                    .background(Color(0x52070B13))
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.20f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Replay10,
+                                    contentDescription = "Rewind 10s",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(if (isCompactSplitWindow) 22.dp else 28.dp)
+                                )
+                            }
                         }
 
                         // 3. Center Play / Pause (Light Translucent Frosted Cinema Glass — Keeps Scene Visible)
@@ -3350,18 +3355,23 @@ fun VideoPlayerView(
                                     startVideoPlayback()
                                 }
                             },
-                            modifier = Modifier
-                                .size(playBtnSize)
-                                .clip(CircleShape)
-                                .background(Color(0x6B090F1B))
-                                .border(1.1.dp, Color.White.copy(alpha = 0.42f), CircleShape)
+                            modifier = Modifier.size(playBtnSize.coerceAtLeast(48.dp))
                         ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = "Play/Pause",
-                                tint = Color.White,
-                                modifier = Modifier.size(if (isCompactSplitWindow) 30.dp else 38.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(playBtnSize)
+                                    .clip(CircleShape)
+                                    .background(Color(0x6B090F1B))
+                                    .border(1.1.dp, Color.White.copy(alpha = 0.42f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = "Play/Pause",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(if (isCompactSplitWindow) 30.dp else 38.dp)
+                                )
+                            }
                         }
 
                         // 4. Forward 10s
@@ -3371,19 +3381,23 @@ fun VideoPlayerView(
                                 val target = (getEffectiveCurrentPositionMs() + 10_000L).coerceAtMost(getTotalVideoDurationMs())
                                 seekVideoToMs(target)
                                 gestureOverlayText = "+10s  →  ${formatVideoTime(target)}"
-                            },
-                            modifier = Modifier
-                                .size(seekBtnSize)
-                                .clip(CircleShape)
-                                .background(Color(0x52070B13))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                            }
                         ) {
-                            Icon(
-                                Icons.Default.Forward10,
-                                contentDescription = "Forward 10s",
-                                tint = Color.White,
-                                modifier = Modifier.size(if (isCompactSplitWindow) 22.dp else 28.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(seekBtnSize)
+                                    .clip(CircleShape)
+                                    .background(Color(0x52070B13))
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.20f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Forward10,
+                                    contentDescription = "Forward 10s",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(if (isCompactSplitWindow) 22.dp else 28.dp)
+                                )
+                            }
                         }
 
                         // 5. Next Video
@@ -3399,19 +3413,23 @@ fun VideoPlayerView(
                                         if (idx >= 0) (idx + 1) % allVideos.size else 0
                                     }
                                     onSelectVideo(allVideos[nextIdx])
-                                },
-                                modifier = Modifier
-                                    .size(sideBtnSize)
-                                    .clip(CircleShape)
-                                    .background(Color(0x52070B13))
-                                    .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                }
                             ) {
-                                Icon(
-                                    Icons.Default.SkipNext,
-                                    contentDescription = "Next Video",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(if (isCompactSplitWindow) 20.dp else 24.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(sideBtnSize)
+                                        .clip(CircleShape)
+                                        .background(Color(0x52070B13))
+                                        .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.SkipNext,
+                                        contentDescription = "Next Video",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(if (isCompactSplitWindow) 20.dp else 24.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -3460,6 +3478,7 @@ fun VideoPlayerView(
                     VisualVideoControlsStrip(
                         onLockClick = {
                             isScreenLocked = true
+                            showControls = false
                             lastInteractionTime = System.currentTimeMillis()
                         },
                         volumeBoostPercent = volumePercent,
@@ -3482,6 +3501,7 @@ fun VideoPlayerView(
                         onCycleAspectRatio = {
                             val nextIdx = (aspectPresets.indexOf(aspectRatioMode) + 1) % aspectPresets.size
                             aspectRatioMode = aspectPresets[nextIdx]
+                            zoomScale = 1.0f
                             gestureOverlayText = aspectRatioMode
                             lastInteractionTime = System.currentTimeMillis()
                         },
@@ -3814,7 +3834,7 @@ fun VideoPlayerView(
                 "zh", "zho", "chi" -> "Chinese"
                 "ar", "ara" -> "Arabic"
                 "ru", "rus" -> "Russian"
-                else -> Locale(clean).displayLanguage.replaceFirstChar { it.uppercase() }.ifBlank { clean.uppercase(Locale.US) }
+                else -> Locale.forLanguageTag(clean).displayLanguage.replaceFirstChar { it.uppercase() }.ifBlank { clean.uppercase(Locale.US) }
             }
         }
         val exoAudioTracks = remember(exoPlayerRef, showAudioTrackDialog) {
@@ -4088,11 +4108,12 @@ fun VideoPlayerView(
                             colors = ButtonDefaults.buttonColors(containerColor = accentColor),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.Subtitles, contentDescription = null, tint = Color.Black, modifier = Modifier.size(18.dp))
+                            val onAccentCol = contrastContentColor(accentColor)
+                            Icon(Icons.Default.Subtitles, contentDescription = null, tint = onAccentCol, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (loadedSubtitleFileName != null) loadedSubtitleFileName!! else "Load .SRT / .VTT / .ASS",
-                                color = Color.Black,
+                                color = onAccentCol,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -4290,7 +4311,7 @@ fun VideoPlayerView(
                                     ) {
                                         Text(
                                             text = label,
-                                            color = if (selected) Color.Black else Color.White,
+                                            color = if (selected) contrastContentColor(accentColor) else Color.White,
                                             fontWeight = FontWeight.ExtraBold,
                                             fontSize = 12.sp
                                         )
@@ -4328,7 +4349,7 @@ fun VideoPlayerView(
                                     ) {
                                         Text(
                                             text = label,
-                                            color = if (selected) Color.Black else Color.White,
+                                            color = if (selected) contrastContentColor(accentColor) else Color.White,
                                             fontWeight = FontWeight.ExtraBold,
                                             fontSize = 12.sp,
                                             maxLines = 1
@@ -4425,7 +4446,7 @@ fun VideoPlayerView(
                                     ) {
                                         Text(
                                             text = modeLabel,
-                                            color = if (selected) Color.Black else Color.White,
+                                            color = if (selected) contrastContentColor(accentColor) else Color.White,
                                             fontWeight = FontWeight.ExtraBold,
                                             fontSize = 11.sp,
                                             maxLines = 1
@@ -4527,6 +4548,7 @@ fun VideoPlayerView(
                             Triple(Icons.Default.LockOpen, "Touch Lock", "Lock Touches") to {
                                 showThreeDotSheet = false
                                 isScreenLocked = true
+                                showControls = false
                             },
                             Triple(
                                 Icons.Default.Pets,
@@ -4777,7 +4799,7 @@ fun VideoPlayerView(
                                 .weight(1f)
                                 .height(46.dp)
                         ) {
-                            Text("+ 0.25x", color = Color.Black, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                            Text("+ 0.25x", color = contrastContentColor(dialogAccent), fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
                         }
                     }
 
@@ -4826,7 +4848,7 @@ fun VideoPlayerView(
                                 ) {
                                     Text(
                                         text = "${sp}x",
-                                        color = if (isSelected) Color.Black else Color.White,
+                                        color = if (isSelected) contrastContentColor(dialogAccent) else Color.White,
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 13.5.sp
                                     )
@@ -4906,13 +4928,44 @@ fun VideoPlayerView(
 
     // --- VIDEO PLAYING QUEUE DIALOG ---
     if (showQueueDialog && allVideos.isNotEmpty()) {
+        val queueListState = rememberLazyListState()
+        val currentQueueIdx = remember(allVideos, videoPath) {
+            allVideos.indexOfFirst { it.path == videoPath }.coerceAtLeast(0)
+        }
+        LaunchedEffect(showQueueDialog, currentQueueIdx) {
+            if (showQueueDialog && currentQueueIdx > 0) {
+                try {
+                    queueListState.scrollToItem((currentQueueIdx - 1).coerceAtLeast(0))
+                } catch (_: Throwable) {
+                }
+            }
+        }
         AlertDialog(
             onDismissRequest = { showQueueDialog = false },
             containerColor = Color(0xFF0B101B),
-            title = { Text("Playing Queue (${allVideos.size})", color = Color.White, fontWeight = FontWeight.Bold) },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = "Playing Queue (${allVideos.size})",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                }
+            },
             text = {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 300.dp),
+                    state = queueListState,
+                    modifier = Modifier.heightIn(max = 340.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(allVideos, key = { it.id }) { item ->
@@ -4920,31 +4973,70 @@ fun VideoPlayerView(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isCurrent) accentColor.copy(alpha = 0.18f) else Color(0xFF141C2B))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isCurrent) accentColor.copy(alpha = 0.16f) else Color(0xFF141C2B))
                                 .border(
                                     1.dp,
                                     if (isCurrent) accentColor else Color.White.copy(alpha = 0.08f),
-                                    RoundedCornerShape(10.dp)
+                                    RoundedCornerShape(12.dp)
                                 )
                                 .clickable {
                                     showQueueDialog = false
                                     onSelectVideo(item)
                                 }
-                                .padding(10.dp),
+                                .padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = item.cleanTitle,
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 52.dp, height = 34.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                            ) {
+                                GuaranteedVideoThumbnail(
+                                    video = item,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (isCurrent) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color(0x66000000)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = "Now Playing",
+                                            tint = accentColor,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.cleanTitle,
+                                    color = if (isCurrent) accentColor else Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isCurrent) "Now Playing • ${item.folderName}" else item.folderName,
+                                    color = if (isCurrent) accentColor.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.55f),
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(item.formattedDuration, color = accentColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = item.formattedDuration,
+                                color = accentColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
@@ -5191,8 +5283,7 @@ private fun CinemaHudCircleButton(
 ) {
     Box(
         modifier = modifier
-            .minimumInteractiveComponentSize()
-            .size(hitSize)
+            .size(hitSize.coerceAtLeast(48.dp))
             .clip(CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center

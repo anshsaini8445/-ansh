@@ -448,12 +448,12 @@ fun PrivateFolderScreen(
                                     DropdownMenu(
                                         expanded = showSortMenu,
                                         onDismissRequest = { showSortMenu = false },
-                                        containerColor = HybridCardBg
+                                        containerColor = effectiveCardBg
                                     ) {
                                         VaultSortMenuItem(
                                             label = if (isHindi) "नवीनतम पहले" else "Newest First",
                                             selected = sortOrder == VaultSortOrder.NEWEST,
-                                            accent = accentColor
+                                            accent = effectiveAccent
                                         ) {
                                             sortOrder = VaultSortOrder.NEWEST
                                             showSortMenu = false
@@ -461,7 +461,7 @@ fun PrivateFolderScreen(
                                         VaultSortMenuItem(
                                             label = if (isHindi) "नाम (A - Z)" else "Name (A - Z)",
                                             selected = sortOrder == VaultSortOrder.NAME_AZ,
-                                            accent = accentColor
+                                            accent = effectiveAccent
                                         ) {
                                             sortOrder = VaultSortOrder.NAME_AZ
                                             showSortMenu = false
@@ -469,7 +469,7 @@ fun PrivateFolderScreen(
                                         VaultSortMenuItem(
                                             label = if (isHindi) "सबसे बड़ी फ़ाइल" else "Largest Size",
                                             selected = sortOrder == VaultSortOrder.LARGEST,
-                                            accent = accentColor
+                                            accent = effectiveAccent
                                         ) {
                                             sortOrder = VaultSortOrder.LARGEST
                                             showSortMenu = false
@@ -477,7 +477,7 @@ fun PrivateFolderScreen(
                                         VaultSortMenuItem(
                                             label = if (isHindi) "सबसे लंबी अवधि" else "Longest Duration",
                                             selected = sortOrder == VaultSortOrder.LONGEST,
-                                            accent = accentColor
+                                            accent = effectiveAccent
                                         ) {
                                             sortOrder = VaultSortOrder.LONGEST
                                             showSortMenu = false
@@ -509,7 +509,7 @@ fun PrivateFolderScreen(
                                 onClick = { viewModel.lockVault() },
                                 modifier = Modifier.testTag("privacy_quick_lock")
                             ) {
-                                Icon(Icons.Default.Lock, contentDescription = "Lock Privacy Folder", tint = accentColor)
+                                Icon(Icons.Default.Lock, contentDescription = "Lock Privacy Folder", tint = effectiveAccent)
                             }
                         }
                     }
@@ -520,8 +520,8 @@ fun PrivateFolderScreen(
             if (isUnlocked && !isDecoyVault && !isSelectionMode) {
                 ExtendedFloatingActionButton(
                     onClick = { showAddPicker = true },
-                    containerColor = accentColor,
-                    contentColor = Color.Black,
+                    containerColor = effectiveAccent,
+                    contentColor = contrastContentColor(effectiveAccent),
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier
                         .navigationBarsPadding()
@@ -539,14 +539,14 @@ fun PrivateFolderScreen(
         bottomBar = {
             if (isUnlocked && !isDecoyVault && isSelectionMode) {
                 Surface(
-                    color = HybridSurfaceBg,
-                    tonalElevation = 8.dp,
+                    color = effectiveSurface,
+                    tonalElevation = if (isSimpleMode) 0.dp else 8.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
                 ) {
                     Column {
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        HorizontalDivider(color = effectiveDivider)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -703,16 +703,16 @@ fun PrivateFolderScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 6.dp)
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(accentColor.copy(alpha = 0.12f))
-                                .border(1.dp, accentColor.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                                .background(effectiveAccent.copy(alpha = 0.12f))
+                                .border(1.dp, effectiveAccent.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
                                 .clickable { showRecoverySetupDialog = true }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Default.VerifiedUser,
                                 contentDescription = null,
-                                tint = accentColor,
+                                tint = effectiveAccent,
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
@@ -724,15 +724,12 @@ fun PrivateFolderScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             IconButton(
-                                onClick = { dismissedRecoveryBanner = true },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(28.dp)
+                                onClick = { dismissedRecoveryBanner = true }
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Dismiss",
-                                    tint = HybridTextSecondary,
+                                    tint = if (isSimpleMode) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
@@ -786,16 +783,16 @@ fun PrivateFolderScreen(
                                         )
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = accentColor.copy(alpha = 0.22f),
-                                        selectedLabelColor = accentColor,
+                                        selectedContainerColor = effectiveAccent.copy(alpha = 0.22f),
+                                        selectedLabelColor = effectiveAccent,
                                         containerColor = Color.White.copy(alpha = 0.05f),
-                                        labelColor = HybridTextSecondary
+                                        labelColor = if (isSimpleMode) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
                                     ),
                                     border = FilterChipDefaults.filterChipBorder(
                                         enabled = true,
                                         selected = selectedFolderFilter == null,
                                         borderColor = Color.White.copy(alpha = 0.12f),
-                                        selectedBorderColor = accentColor.copy(alpha = 0.6f)
+                                        selectedBorderColor = effectiveAccent.copy(alpha = 0.6f)
                                     )
                                 )
                             }
@@ -813,18 +810,18 @@ fun PrivateFolderScreen(
                                         )
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = accentColor.copy(alpha = 0.22f),
-                                        selectedLabelColor = accentColor,
-                                        selectedLeadingIconColor = accentColor,
+                                        selectedContainerColor = effectiveAccent.copy(alpha = 0.22f),
+                                        selectedLabelColor = effectiveAccent,
+                                        selectedLeadingIconColor = effectiveAccent,
                                         containerColor = Color.White.copy(alpha = 0.05f),
-                                        labelColor = HybridTextSecondary,
-                                        iconColor = HybridTextSecondary
+                                        labelColor = if (isSimpleMode) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary,
+                                        iconColor = if (isSimpleMode) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
                                     ),
                                     border = FilterChipDefaults.filterChipBorder(
                                         enabled = true,
                                         selected = isSelected,
                                         borderColor = Color.White.copy(alpha = 0.12f),
-                                        selectedBorderColor = accentColor.copy(alpha = 0.6f)
+                                        selectedBorderColor = effectiveAccent.copy(alpha = 0.6f)
                                     )
                                 )
                             }
@@ -837,7 +834,7 @@ fun PrivateFolderScreen(
                         VaultEmptyState(
                             isDecoy = isDecoyVault,
                             hasSearchQuery = searchQuery.isNotBlank(),
-                            accentColor = accentColor,
+                            accentColor = effectiveAccent,
                             isHindi = isHindi,
                             onAddClick = { showAddPicker = true }
                         )
@@ -854,7 +851,7 @@ fun PrivateFolderScreen(
                                     item = item,
                                     isSelected = item.id in selectedIds,
                                     isSelectionMode = isSelectionMode,
-                                    accentColor = accentColor,
+                                    accentColor = effectiveAccent,
                                     isHindi = isHindi,
                                     onClick = {
                                         if (isSelectionMode) {
@@ -890,7 +887,7 @@ fun PrivateFolderScreen(
                                     item = item,
                                     isSelected = item.id in selectedIds,
                                     isSelectionMode = isSelectionMode,
-                                    accentColor = accentColor,
+                                    accentColor = effectiveAccent,
                                     isHindi = isHindi,
                                     onClick = {
                                         if (isSelectionMode) {
@@ -928,7 +925,7 @@ fun PrivateFolderScreen(
             panicShakeLock = panicShakeLock,
             hasRecoveryQuestion = viewModel.hasVaultRecoveryQuestion(),
             intruderCount = intruderLogs.size,
-            accentColor = accentColor,
+            accentColor = effectiveAccent,
             isHindi = isHindi,
             onChangePin = {
                 showSettingsDialog = false
@@ -954,7 +951,7 @@ fun PrivateFolderScreen(
 
     if (showChangePinDialog) {
         PrivateFolderChangePinDialog(
-            accentColor = accentColor,
+            accentColor = effectiveAccent,
             isHindi = isHindi,
             onSubmit = { current, next, callback -> viewModel.changeVaultPin(current, next, callback) },
             onSuccess = {
@@ -972,7 +969,7 @@ fun PrivateFolderScreen(
     if (showRecoverySetupDialog) {
         PrivateFolderRecoverySetupDialog(
             initialQuestion = recoveryQuestion,
-            accentColor = accentColor,
+            accentColor = effectiveAccent,
             isHindi = isHindi,
             onDismiss = { showRecoverySetupDialog = false },
             onSave = { q, a ->
@@ -991,7 +988,7 @@ fun PrivateFolderScreen(
         PrivateFolderForgotPinDialog(
             hasRecoveryQuestion = viewModel.hasVaultRecoveryQuestion(),
             recoveryQuestion = recoveryQuestion,
-            accentColor = accentColor,
+            accentColor = effectiveAccent,
             isHindi = isHindi,
             onVerifyAnswer = { ans -> viewModel.verifyVaultRecoveryAnswer(ans) },
             onResetPin = { newPin ->
@@ -1012,7 +1009,7 @@ fun PrivateFolderScreen(
     if (showIntruderDialog) {
         PrivateFolderIntruderLogsDialog(
             logs = intruderLogs,
-            accentColor = accentColor,
+            accentColor = effectiveAccent,
             isHindi = isHindi,
             onClearLogs = {
                 viewModel.clearIntruderLogs()
@@ -1025,7 +1022,7 @@ fun PrivateFolderScreen(
     infoDialogItem?.let { item ->
         PrivateFolderFileInfoDialog(
             item = item,
-            accentColor = accentColor,
+            accentColor = effectiveAccent,
             isHindi = isHindi,
             onDismiss = { infoDialogItem = null }
         )
@@ -1123,15 +1120,15 @@ private fun VaultGridMediaCard(
                         .padding(7.dp)
                         .size(24.dp)
                         .clip(CircleShape)
-                        .background(if (isSelected) accentColor else Color.Black.copy(alpha = 0.55f))
-                        .border(1.5.dp, if (isSelected) accentColor else Color.White, CircleShape),
+                        .background(if (isSelected) cardAccent else Color.Black.copy(alpha = 0.55f))
+                        .border(1.5.dp, if (isSelected) cardAccent else Color.White, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     if (isSelected) {
                         Icon(
                             imageVector = Icons.Default.Check,
                             contentDescription = "Selected",
-                            tint = Color.Black,
+                            tint = contrastContentColor(cardAccent),
                             modifier = Modifier.size(15.dp)
                         )
                     }
@@ -1149,7 +1146,7 @@ private fun VaultGridMediaCard(
                     Icon(
                         imageVector = Icons.Default.Lock,
                         contentDescription = null,
-                        tint = accentColor,
+                        tint = cardAccent,
                         modifier = Modifier.size(12.dp)
                     )
                 }
@@ -1200,7 +1197,7 @@ private fun VaultGridMediaCard(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = "${item.formattedSize} • ${item.folderName}",
-                    color = HybridTextSecondary,
+                    color = if (simpleMode) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary,
                     fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1209,22 +1206,19 @@ private fun VaultGridMediaCard(
             if (!isSelectionMode) {
                 Box {
                     IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(34.dp)
+                        onClick = { menuExpanded = true }
                     ) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
                             contentDescription = "More options",
-                            tint = HybridTextSecondary,
+                            tint = if (simpleMode) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                     }
                     VaultItemOverflowMenu(
                         expanded = menuExpanded,
                         isHindi = isHindi,
-                        accentColor = accentColor,
+                        accentColor = cardAccent,
                         onDismiss = { menuExpanded = false },
                         onPlay = {
                             menuExpanded = false
@@ -1344,23 +1338,32 @@ private fun VaultListMediaCard(
                     .padding(horizontal = 6.dp)
                     .size(24.dp)
                     .clip(CircleShape)
-                    .background(if (isSelected) accentColor else Color.Transparent)
-                    .border(1.5.dp, if (isSelected) accentColor else Color.White.copy(alpha = 0.4f), CircleShape),
+                    .background(if (isSelected) cardAccent else Color.Transparent)
+                    .border(1.5.dp, if (isSelected) cardAccent else Color.White.copy(alpha = 0.4f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 if (isSelected) {
-                    Icon(Icons.Default.Check, contentDescription = "Selected", tint = Color.Black, modifier = Modifier.size(15.dp))
+                    Icon(
+                        Icons.Default.Check,
+                        contentDescription = "Selected",
+                        tint = contrastContentColor(cardAccent),
+                        modifier = Modifier.size(15.dp)
+                    )
                 }
             }
         } else {
             Box {
                 IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = HybridTextSecondary)
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = "Options",
+                        tint = if (simpleMode) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
+                    )
                 }
                 VaultItemOverflowMenu(
                     expanded = menuExpanded,
                     isHindi = isHindi,
-                    accentColor = accentColor,
+                    accentColor = cardAccent,
                     onDismiss = { menuExpanded = false },
                     onPlay = {
                         menuExpanded = false
@@ -1390,10 +1393,11 @@ private fun VaultItemOverflowMenu(
     onUnlock: () -> Unit,
     onProperties: () -> Unit
 ) {
+    val isSimple = SimpleModeUiState.isEnabled
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        containerColor = HybridCardBg
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg
     ) {
         DropdownMenuItem(
             text = { Text(if (isHindi) "चलाएँ" else "Play Now", color = Color.White) },
@@ -1407,7 +1411,13 @@ private fun VaultItemOverflowMenu(
         )
         DropdownMenuItem(
             text = { Text(if (isHindi) "फ़ाइल जानकारी" else "Properties", color = Color.White) },
-            leadingIcon = { Icon(Icons.Default.Info, contentDescription = null, tint = HybridTextSecondary) },
+            leadingIcon = {
+                Icon(
+                    Icons.Default.Info,
+                    contentDescription = null,
+                    tint = if (isSimple) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
+                )
+            },
             onClick = onProperties
         )
     }
@@ -1528,7 +1538,10 @@ private fun VaultEmptyState(
                 Button(
                     onClick = onAddClick,
                     shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.Black),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accentColor,
+                        contentColor = contrastContentColor(accentColor)
+                    ),
                     modifier = Modifier
                         .height(48.dp)
                         .testTag("privacy_empty_add_btn")

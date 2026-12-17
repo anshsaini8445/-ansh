@@ -65,6 +65,7 @@ import com.example.helpers.timedMediaTouchHold
 import com.example.ui.components.GuaranteedAlbumArt
 import com.example.ui.components.LiquidGlassBox
 import com.example.ui.components.LiquidGlassIconOrb
+import com.example.ui.components.SimpleModeUiState
 import com.example.ui.menus.MediaSevenActionDialog
 import com.example.ui.theme.*
 import com.example.viewmodel.PlayerViewModel
@@ -400,10 +401,7 @@ fun AudioLibraryScreen(
                     ) {
                         IconButton(
                             onClick = onOpenSyncMusicParty,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(40.dp)
-                                .testTag("audio_sync_party_btn")
+                            modifier = Modifier.testTag("audio_sync_party_btn")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SpeakerGroup,
@@ -414,10 +412,7 @@ fun AudioLibraryScreen(
                         }
                         IconButton(
                             onClick = onOpenEqualizer,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(40.dp)
-                                .testTag("audio_quick_eq_btn")
+                            modifier = Modifier.testTag("audio_quick_eq_btn")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Equalizer,
@@ -431,10 +426,7 @@ fun AudioLibraryScreen(
                                 multiSelectMode = !multiSelectMode
                                 if (!multiSelectMode) selectedTrackIds.clear()
                             },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(40.dp)
-                                .testTag("audio_multiselect_btn")
+                            modifier = Modifier.testTag("audio_multiselect_btn")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Checklist,
@@ -445,10 +437,7 @@ fun AudioLibraryScreen(
                         }
                         IconButton(
                             onClick = { showSortDialog = true },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(40.dp)
-                                .testTag("audio_sort_btn")
+                            modifier = Modifier.testTag("audio_sort_btn")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Sort,
@@ -502,10 +491,7 @@ fun AudioLibraryScreen(
                                 onClick = {
                                     multiSelectMode = false
                                     selectedTrackIds.clear()
-                                },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(32.dp)
+                                }
                             ) {
                                 Icon(Icons.Default.Close, contentDescription = "Cancel", tint = Color.White)
                             }
@@ -1142,35 +1128,32 @@ fun AudioLibraryScreen(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { viewModel.playPrevious() },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(36.dp)
+                                    onClick = { viewModel.playPrevious() }
                                 ) {
                                     Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = Color.White)
                                 }
                                 IconButton(
                                     onClick = {
                                         if (nowPlaying == null) viewModel.playMusic(activeTrack) else viewModel.togglePlayPause()
-                                    },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(simpleAccent)
+                                    }
                                 ) {
-                                    Icon(
-                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                        contentDescription = "Play/Pause",
-                                        tint = Color.Black,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(simpleAccent),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = "Play/Pause",
+                                            tint = contrastContentColor(simpleAccent),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                                 IconButton(
-                                    onClick = { viewModel.playNext() },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(36.dp)
+                                    onClick = { viewModel.playNext() }
                                 ) {
                                     Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = Color.White)
                                 }
@@ -1197,7 +1180,7 @@ fun AudioLibraryScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 GuaranteedAlbumArt(
@@ -1230,10 +1213,7 @@ fun AudioLibraryScreen(
                                 }
 
                                 IconButton(
-                                    onClick = { viewModel.playPrevious() },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(36.dp)
+                                    onClick = { viewModel.playPrevious() }
                                 ) {
                                     Icon(
                                         Icons.Default.SkipPrevious,
@@ -1249,25 +1229,25 @@ fun AudioLibraryScreen(
                                         } else {
                                             viewModel.togglePlayPause()
                                         }
-                                    },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(HybridEmerald)
+                                    }
                                 ) {
-                                    Icon(
-                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                        contentDescription = "Play/Pause",
-                                        tint = Color.Black
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(HybridEmerald),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = "Play/Pause",
+                                            tint = Color.Black
+                                        )
+                                    }
                                 }
 
                                 IconButton(
-                                    onClick = { viewModel.playNext() },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(36.dp)
+                                    onClick = { viewModel.playNext() }
                                 ) {
                                     Icon(
                                         Icons.Default.SkipNext,
@@ -1277,10 +1257,7 @@ fun AudioLibraryScreen(
                                 }
 
                                 IconButton(
-                                    onClick = { sevenMenuTargetItem = activeTrack },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(34.dp)
+                                    onClick = { sevenMenuTargetItem = activeTrack }
                                 ) {
                                     Icon(
                                         Icons.Default.MoreVert,
@@ -1301,6 +1278,11 @@ fun AudioLibraryScreen(
         pool.filter { it.id in selectedTrackIds }
     }
 
+    val isSimpleDlg = com.example.ui.components.SimpleModeUiState.isEnabled
+    val dlgSurface = if (isSimpleDlg) com.example.ui.components.SimpleModeUiState.elevatedSurfaceColor() else Color(0xFF0E1626)
+    val dlgAccent = if (isSimpleDlg) com.example.ui.components.SimpleModeUiState.accentColor() else HybridEmerald
+    val dlgMuted = if (isSimpleDlg) com.example.ui.components.SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
+
     if (showBatchDetailsDialog && selectedBatchItems.isNotEmpty()) {
         val totalBytes = selectedBatchItems.sumOf { it.size }
         val totalDurationMs = selectedBatchItems.sumOf { it.duration }
@@ -1309,7 +1291,7 @@ fun AudioLibraryScreen(
         val single = selectedBatchItems.singleOrNull()
         AlertDialog(
             onDismissRequest = { showBatchDetailsDialog = false },
-            containerColor = Color(0xFF0E1626),
+            containerColor = dlgSurface,
             title = {
                 Text(
                     text = if (single != null) (if (isHindi) "गाने का विवरण" else "Song Details")
@@ -1321,23 +1303,23 @@ fun AudioLibraryScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (single != null) {
-                        Text("🎵 ${single.cleanTitle}", color = HybridEmerald, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("🎵 ${single.cleanTitle}", color = dlgAccent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Text("🎤 ${if (isHindi) "कलाकार" else "Artist"}: ${single.artist.ifBlank { "Local Artist" }}", color = Color.White, fontSize = 12.sp)
                         Text("📁 ${if (isHindi) "फ़ोल्डर" else "Folder"}: ${single.folderName}", color = Color.White, fontSize = 12.sp)
                         Text("⏱️ ${if (isHindi) "अवधि" else "Duration"}: ${single.formattedDuration} • ${single.format}", color = Color.White, fontSize = 12.sp)
                         Text("💾 ${if (isHindi) "आकार" else "Size"}: ${single.formattedSize}", color = Color.White, fontSize = 12.sp)
-                        Text("📍 ${single.path}", color = HybridTextSecondary, fontSize = 11.sp)
+                        Text("📍 ${single.path}", color = dlgMuted, fontSize = 11.sp)
                     } else {
-                        Text("🎵 ${if (isHindi) "कुल चुने गए गाने" else "Selected Songs"}: ${selectedBatchItems.size}", color = HybridEmerald, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("🎵 ${if (isHindi) "कुल चुने गए गाने" else "Selected Songs"}: ${selectedBatchItems.size}", color = dlgAccent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Text("💾 ${if (isHindi) "कुल आकार" else "Total Size"}: $totalMb", color = Color.White, fontSize = 13.sp)
                         Text("⏱️ ${if (isHindi) "कुल समय" else "Total Duration"}: $totalMins min", color = Color.White, fontSize = 13.sp)
-                        Text("📁 ${if (isHindi) "फ़ोल्डर" else "Folders"}: ${selectedBatchItems.map { it.folderName }.distinct().joinToString(", ")}", color = HybridTextSecondary, fontSize = 12.sp)
+                        Text("📁 ${if (isHindi) "फ़ोल्डर" else "Folders"}: ${selectedBatchItems.map { it.folderName }.distinct().joinToString(", ")}", color = dlgMuted, fontSize = 12.sp)
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showBatchDetailsDialog = false }) {
-                    Text(if (isHindi) "ठीक है" else "OK", color = HybridEmerald, fontWeight = FontWeight.Bold)
+                    Text(if (isHindi) "ठीक है" else "OK", color = dlgAccent, fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -1346,7 +1328,7 @@ fun AudioLibraryScreen(
     if (showBatchMoreDialog && selectedBatchItems.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { showBatchMoreDialog = false },
-            containerColor = Color(0xFF0E1626),
+            containerColor = dlgSurface,
             title = {
                 Text(
                     text = if (isHindi) "अतिरिक्त विकल्प (${selectedBatchItems.size} चुने गए)" else "More Actions (${selectedBatchItems.size} Selected)",
@@ -1507,7 +1489,7 @@ fun AudioLibraryScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showBatchMoreDialog = false }) {
-                    Text(if (isHindi) "बंद करें" else "Close", color = HybridEmerald, fontWeight = FontWeight.Bold)
+                    Text(if (isHindi) "बंद करें" else "Close", color = dlgAccent, fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -1516,7 +1498,7 @@ fun AudioLibraryScreen(
     if (showBatchPlaylistPickerDialog && selectedBatchItems.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { showBatchPlaylistPickerDialog = false },
-            containerColor = Color(0xFF0E1626),
+            containerColor = dlgSurface,
             title = {
                 Text(
                     text = if (isHindi) "प्लेलिस्ट चुनें" else "Select Playlist",
@@ -1561,16 +1543,20 @@ fun AudioLibraryScreen(
                             showBatchPlaylistPickerDialog = false
                             showCreatePlaylistDialog = true
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = HybridEmerald),
+                        colors = ButtonDefaults.buttonColors(containerColor = dlgAccent),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(if (isHindi) "+ नई प्लेलिस्ट बनाएं" else "+ Create New Playlist", color = Color.Black, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (isHindi) "+ नई प्लेलिस्ट बनाएं" else "+ Create New Playlist",
+                            color = contrastContentColor(dlgAccent),
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showBatchPlaylistPickerDialog = false }) {
-                    Text(if (isHindi) "बंद करें" else "Close", color = HybridEmerald)
+                    Text(if (isHindi) "बंद करें" else "Close", color = dlgAccent)
                 }
             }
         )
@@ -1587,7 +1573,7 @@ fun AudioLibraryScreen(
         )
         AlertDialog(
             onDismissRequest = { showThemeStudioDialog = false },
-            containerColor = Color(0xFF0E1626),
+            containerColor = dlgSurface,
             title = {
                 Text(
                     text = if (isHindi) "🎨 गैलरी फोटो और सीनिक थीम स्टूडियो" else "🎨 Gallery Wallpaper & Scenic Theme Studio",
@@ -1722,7 +1708,7 @@ fun AudioLibraryScreen(
     if (showCreatePlaylistDialog) {
         AlertDialog(
             onDismissRequest = { showCreatePlaylistDialog = false },
-            containerColor = HybridCardBg,
+            containerColor = dlgSurface,
             title = {
                 Text(
                     text = if (isHindi) "नई प्लेलिस्ट बनाएं" else "Create New Playlist",
@@ -1739,7 +1725,7 @@ fun AudioLibraryScreen(
                     label = {
                         Text(
                             if (isHindi) "प्लेलिस्ट का नाम" else "Playlist Name",
-                            color = HybridTextSecondary
+                            color = dlgMuted
                         )
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -1755,18 +1741,18 @@ fun AudioLibraryScreen(
                         }
                         showCreatePlaylistDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = HybridEmerald)
+                    colors = ButtonDefaults.buttonColors(containerColor = dlgAccent)
                 ) {
                     Text(
                         if (isHindi) "बनाएं" else "Create",
-                        color = Color.Black,
+                        color = contrastContentColor(dlgAccent),
                         fontWeight = FontWeight.Bold
                     )
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showCreatePlaylistDialog = false }) {
-                    Text(if (isHindi) "रद्द करें" else "Cancel", color = HybridTextSecondary)
+                    Text(if (isHindi) "रद्द करें" else "Cancel", color = dlgMuted)
                 }
             }
         )
@@ -1783,7 +1769,7 @@ fun AudioLibraryScreen(
         )
         AlertDialog(
             onDismissRequest = { showSortDialog = false },
-            containerColor = HybridCardBg,
+            containerColor = dlgSurface,
             title = {
                 Text(
                     text = if (isHindi) "गानों का क्रम चुनें (Sort By)" else "Sort Songs By",
@@ -2004,10 +1990,7 @@ private fun AudioFolderRowCard(
                 }
                 if (onDeletePlaylist != null) {
                     IconButton(
-                        onClick = onDeletePlaylist,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(36.dp)
+                        onClick = onDeletePlaylist
                     ) {
                         Icon(
                             imageVector = Icons.Default.DeleteOutline,
@@ -2082,10 +2065,7 @@ private fun AudioFolderRowCard(
             }
             if (onDeletePlaylist != null) {
                 IconButton(
-                    onClick = onDeletePlaylist,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(36.dp)
+                    onClick = onDeletePlaylist
                 ) {
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,
@@ -2174,7 +2154,7 @@ private fun CleanAudioTrackRow(
                         onCheckedChange = { onPlay() },
                         colors = CheckboxDefaults.colors(
                             checkedColor = simpleAccent,
-                            checkmarkColor = Color.Black
+                            checkmarkColor = contrastContentColor(simpleAccent)
                         )
                     )
                     Spacer(modifier = Modifier.width(4.dp))
@@ -2230,10 +2210,7 @@ private fun CleanAudioTrackRow(
 
                 IconButton(
                     onClick = onOpenMenu,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(44.dp)
-                        .testTag("audio_3dot_${track.id}")
+                    modifier = Modifier.testTag("audio_3dot_${track.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Default.MoreVert,
@@ -2379,10 +2356,7 @@ private fun CleanAudioTrackRow(
 
             IconButton(
                 onClick = onOpenMenu,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(44.dp)
-                    .testTag("audio_3dot_${track.id}")
+                modifier = Modifier.testTag("audio_3dot_${track.id}")
             ) {
                 Icon(
                     imageVector = Icons.Default.MoreVert,
@@ -2400,12 +2374,17 @@ private fun EmptyAudioLibraryState(
     isHindi: Boolean,
     onRescan: () -> Unit
 ) {
+    val isSimple = SimpleModeUiState.isEnabled
+    val cardTint = if (isSimple) SimpleModeUiState.accentColor() else HybridCyan
+    val btnTint = if (isSimple) SimpleModeUiState.accentColor() else HybridEmerald
+    val btnContent = contrastContentColor(btnTint)
+
     LiquidGlassBox(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 24.dp),
         cornerRadius = 20.dp,
-        tintColor = HybridCyan,
+        tintColor = cardTint,
         glassAlpha = 0.16f
     ) {
         Column(
@@ -2418,7 +2397,7 @@ private fun EmptyAudioLibraryState(
             Icon(
                 imageVector = Icons.Default.LibraryMusic,
                 contentDescription = null,
-                tint = HybridCyan,
+                tint = cardTint,
                 modifier = Modifier.size(40.dp)
             )
             Text(
@@ -2429,13 +2408,13 @@ private fun EmptyAudioLibraryState(
             )
             Button(
                 onClick = onRescan,
-                colors = ButtonDefaults.buttonColors(containerColor = HybridEmerald)
+                colors = ButtonDefaults.buttonColors(containerColor = btnTint)
             ) {
-                Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.Black, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Refresh, contentDescription = null, tint = btnContent, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (isHindi) "फ़ोन स्कैन करें" else "Scan Phone Storage",
-                    color = Color.Black,
+                    color = btnContent,
                     fontWeight = FontWeight.Bold
                 )
             }

@@ -70,9 +70,12 @@ import com.example.helpers.WifiDirectTransferEngine
 import com.example.ui.components.GuaranteedAlbumArt
 import com.example.ui.components.LiquidGlassBox
 import com.example.ui.components.LiquidGlassIconOrb
+import com.example.ui.components.SimpleModeUiState
+import com.example.ui.i18n.WorldLanguageEngine
 import com.example.ui.theme.HybridCyan
 import com.example.ui.theme.HybridEmerald
 import com.example.ui.theme.HybridTextSecondary
+import com.example.ui.theme.contrastContentColor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -113,17 +116,19 @@ private data class TransferQueueEntry(
 fun ShareKaroTransferScreen(
     allMedia: List<MediaItem>,
     initialPreselectedItem: MediaItem? = null,
+    selectedLanguage: String = "System",
     onBackClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    val isHindi = remember { Locale.getDefault().language == "hi" }
+    val isHindi = remember(selectedLanguage) { WorldLanguageEngine.isHindiActive(selectedLanguage) }
+    val isSimpleMode = SimpleModeUiState.isEnabled
     val videosLabel = if (isHindi) "वीडियो" else "Videos"
     val musicLabel = if (isHindi) "ऑडियो" else "Songs"
-    val accent = Color(0xFF00E5FF)
-    val secondary = Color(0xFF00E676)
-    val bluetoothBlue = Color(0xFF448AFF)
+    val accent = if (isSimpleMode) SimpleModeUiState.accentColor() else Color(0xFF00E5FF)
+    val secondary = if (isSimpleMode) SimpleModeUiState.accentColor() else Color(0xFF00E676)
+    val bluetoothBlue = if (isSimpleMode) SimpleModeUiState.accentColor() else Color(0xFF448AFF)
     val amberGold = Color(0xFFFFD54F)
 
     val videos = remember(allMedia) { allMedia.filter { it.isVideo } }
@@ -240,6 +245,7 @@ fun ShareKaroTransferScreen(
             }
             HybridShareStage.CONNECTED_TRANSFER -> {
                 isReceivingSession = false
+                isHttpSharingSession = false
                 stage = HybridShareStage.HOME_CHOICE
             }
             HybridShareStage.HOME_CHOICE -> onBackClick()
@@ -368,6 +374,7 @@ fun ShareKaroTransferScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            WifiDirectTransferEngine.clearBluetoothDiscoveryCache()
         }
     }
 
@@ -518,7 +525,7 @@ fun ShareKaroTransferScreen(
     if (showPermissionRecoveryDialog) {
         AlertDialog(
             onDismissRequest = { showPermissionRecoveryDialog = false },
-            containerColor = Color(0xFF0F172A),
+            containerColor = if (isSimpleMode) SimpleModeUiState.elevatedSurfaceColor() else Color(0xFF0F172A),
             title = {
                 Text(
                     text = if (isHindi) "अनुमति आवश्यक (Permissions Needed)" else "Permissions Required for Hybrid Share",
@@ -544,7 +551,7 @@ fun ShareKaroTransferScreen(
                         showPermissionRecoveryDialog = false
                         WifiDirectTransferEngine.openAppPermissionSettings(context)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black)
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = contrastContentColor(accent))
                 ) {
                     Text(if (isHindi) "सेटिंग्स खोलें" else "Open App Settings", fontWeight = FontWeight.ExtraBold)
                 }
@@ -565,8 +572,16 @@ fun ShareKaroTransferScreen(
     val discoveredPeers = remember { mutableStateListOf<DiscoveredPeerDevice>() }
 
     // Strictly ONE Unified Square Live QR Code Matrix encoding the phone's real Bluetooth name + Local IP + BLE L2CAP PSM
-    val localBluetoothName = remember(hasBtPerm, isBtRadioOn) {
-        WifiDirectTransferEngine.getLocalBluetoothName(context).ifBlank { localDeviceName }
+    val localBluetoothName by produceState(initialValue = localDeviceName, hasBtPerm, isBtRadioOn) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            WifiDirectTransferEngine.getLocalBluetoothName(context).ifBlank { localDeviceName }
+        }
+    }
+    var ownIpv4Set by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(localIpAddress, stage) {
+        ownIpv4Set = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            WifiDirectTransferEngine.getAllOwnIpv4Addresses(context)
+        }
     }
     var senderBlePsm by remember { mutableIntStateOf(WifiDirectTransferEngine.activeSenderBleL2capPsm) }
     LaunchedEffect(stage, isHttpSharingSession) {
@@ -586,7 +601,7 @@ fun ShareKaroTransferScreen(
         if (peer.ipAddress.isBlank() || peer.ipAddress == "127.0.0.1") return
         val isBtPeer = peer.ipAddress.startsWith("bt://")
         if (!isBtPeer) {
-            val ownIps = WifiDirectTransferEngine.getAllOwnIpv4Addresses(context) + localIpAddress
+            val ownIps = ownIpv4Set + localIpAddress
             if (peer.ipAddress in ownIps) return
         }
         val existingIdx = discoveredPeers.indexOfFirst {
@@ -1046,18 +1061,24 @@ fun ShareKaroTransferScreen(
         }
     }
 
+    val rootBgModifier = if (isSimpleMode) {
+        Modifier.background(SimpleModeUiState.bgColor())
+    } else {
+        Modifier.background(
+            Brush.verticalGradient(
+                listOf(
+                    Color(0xFF070F1E),
+                    Color(0xFF0B162C),
+                    Color(0xFF040710)
+                )
+            )
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color(0xFF070F1E),
-                        Color(0xFF0B162C),
-                        Color(0xFF040710)
-                    )
-                )
-            )
+            .then(rootBgModifier)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp)
@@ -1100,6 +1121,7 @@ fun ShareKaroTransferScreen(
                             }
                             HybridShareStage.CONNECTED_TRANSFER -> {
                                 isReceivingSession = false
+                                isHttpSharingSession = false
                                 stage = HybridShareStage.HOME_CHOICE
                             }
                         }
@@ -1250,7 +1272,7 @@ fun ShareKaroTransferScreen(
                                             Icon(
                                                 imageVector = Icons.Default.ArrowUpward,
                                                 contentDescription = "Send",
-                                                tint = Color.Black,
+                                                tint = contrastContentColor(accent),
                                                 modifier = Modifier.size(34.dp)
                                             )
                                         }
@@ -1325,7 +1347,7 @@ fun ShareKaroTransferScreen(
                                             Icon(
                                                 imageVector = Icons.Default.ArrowDownward,
                                                 contentDescription = "Receive",
-                                                tint = Color.Black,
+                                                tint = contrastContentColor(secondary),
                                                 modifier = Modifier.size(34.dp)
                                             )
                                         }
@@ -1485,7 +1507,7 @@ fun ShareKaroTransferScreen(
                                     },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = gateAccent,
-                                        contentColor = Color.Black
+                                        contentColor = contrastContentColor(gateAccent)
                                     ),
                                     shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier
@@ -1753,7 +1775,7 @@ fun ShareKaroTransferScreen(
                                     },
                                     colors = CheckboxDefaults.colors(
                                         checkedColor = accent,
-                                        checkmarkColor = Color.Black
+                                        checkmarkColor = contrastContentColor(accent)
                                     )
                                 )
                             }
@@ -1773,7 +1795,7 @@ fun ShareKaroTransferScreen(
                     enabled = selectedIds.isNotEmpty(),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = accent,
-                        contentColor = Color.Black
+                        contentColor = contrastContentColor(accent)
                     ),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
@@ -2308,7 +2330,7 @@ fun ShareKaroTransferScreen(
                 ) {
                     Button(
                         onClick = { stage = HybridShareStage.SEND_MEDIA_PICKER },
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = contrastContentColor(accent)),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -2353,7 +2375,7 @@ fun ShareKaroTransferScreen(
                             isHttpSharingSession = false
                             onBackClick()
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = Color.Black),
+                        colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = contrastContentColor(secondary)),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -2388,7 +2410,8 @@ private fun LiveCameraQrBarcodeScannerView(
     isHindi: Boolean,
     discoveredPeers: List<DiscoveredPeerDevice>,
     onQrPayloadDecoded: (String) -> Unit = {},
-    onOpticalBarcodeDetected: () -> Unit
+    @Suppress("UNUSED_PARAMETER")
+    onOpticalBarcodeDetected: () -> Unit = {}
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     var torchEnabled by remember { mutableStateOf(false) }
@@ -2396,10 +2419,10 @@ private fun LiveCameraQrBarcodeScannerView(
     var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val currentOnQrDecoded by rememberUpdatedState(onQrPayloadDecoded)
-    val currentOnDetected by rememberUpdatedState(onOpticalBarcodeDetected)
 
     DisposableEffect(lifecycleOwner) {
         onDispose {
+            runCatching { cameraRef?.cameraControl?.enableTorch(false) }
             runCatching { boundProvider?.unbindAll() }
             runCatching { analysisExecutor.shutdownNow() }
         }
@@ -2427,7 +2450,6 @@ private fun LiveCameraQrBarcodeScannerView(
                 .clip(RoundedCornerShape(18.dp))
                 .background(Color.Black)
                 .border(1.5.dp, accentColor.copy(alpha = 0.8f), RoundedCornerShape(18.dp))
-                .clickable { currentOnDetected() }
         ) {
             AndroidView(
                 factory = { ctx ->
@@ -2633,11 +2655,12 @@ private fun DeviceNameRadarView(
     val nodeAnglesDeg = remember { floatArrayOf(40f, 145f, 225f, 315f, 95f) }
     val nodeRadiusFracs = remember { floatArrayOf(0.64f, 0.70f, 0.62f, 0.72f, 0.56f) }
 
+    val isSimpleRadar = SimpleModeUiState.isEnabled
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF0A1626))
+            .background(if (isSimpleRadar) SimpleModeUiState.surfaceColor() else Color(0xFF0A1626))
             .border(1.dp, accentColor.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
             .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2737,7 +2760,7 @@ private fun DeviceNameRadarView(
                     Icon(
                         imageVector = Icons.Default.Smartphone,
                         contentDescription = "This Phone",
-                        tint = Color.Black,
+                        tint = contrastContentColor(accentColor),
                         modifier = Modifier.size(10.dp)
                     )
                 }
@@ -2755,19 +2778,26 @@ private fun DeviceNameRadarView(
                     Box(
                         modifier = Modifier
                             .offset(x = offsetX, y = offsetY)
-                            .size(16.dp)
+                            .size(30.dp)
                             .clip(CircleShape)
-                            .background(blipColor)
-                            .border(1.dp, Color.White, CircleShape)
                             .clickable { onPeerTap(peer) },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = if (isBt) Icons.Default.BluetoothConnected else Icons.Default.PhoneAndroid,
-                            contentDescription = peer.deviceName,
-                            tint = if (isBt) Color.White else Color.Black,
-                            modifier = Modifier.size(9.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(blipColor)
+                                .border(1.dp, Color.White, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isBt) Icons.Default.BluetoothConnected else Icons.Default.PhoneAndroid,
+                                contentDescription = peer.deviceName,
+                                tint = contrastContentColor(blipColor),
+                                modifier = Modifier.size(9.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -2879,7 +2909,7 @@ private fun DeviceNameRadarView(
                             Surface(color = accentColor, shape = RoundedCornerShape(50)) {
                                 Text(
                                     text = if (isHindi) "कनेक्ट" else "CONNECT",
-                                    color = Color.Black,
+                                    color = contrastContentColor(accentColor),
                                     fontWeight = FontWeight.Black,
                                     fontSize = 10.5.sp,
                                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
@@ -2909,11 +2939,12 @@ private fun ShareRadioPermQuickFixStrip(
     onOpenWifi: () -> Unit,
     onOpenHotspot: () -> Unit
 ) {
+    val isSimpleStrip = SimpleModeUiState.isEnabled
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF121C2E))
+            .background(if (isSimpleStrip) SimpleModeUiState.surfaceColor() else Color(0xFF121C2E))
             .border(1.dp, accentColor.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)
@@ -2954,7 +2985,7 @@ private fun ShareRadioPermQuickFixStrip(
                 ) {
                     Text(
                         text = if (isHindi) "सभी अनुमतियाँ दें" else "Allow Permissions",
-                        color = Color.Black,
+                        color = contrastContentColor(accentColor),
                         fontWeight = FontWeight.Black,
                         fontSize = 11.sp,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)

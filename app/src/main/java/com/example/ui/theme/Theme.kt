@@ -4,7 +4,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+
+fun contrastContentColor(background: Color): Color =
+    if (background.luminance() > 0.42f) Color.Black else Color.White
 
 data class StudioThemePalette(
     val name: String,
@@ -29,8 +33,8 @@ fun MyApplicationTheme(
         secondary = palette.secondary,
         background = palette.background,
         surface = palette.surface,
-        onPrimary = Color.Black,
-        onSecondary = Color.White,
+        onPrimary = contrastContentColor(palette.primary),
+        onSecondary = contrastContentColor(palette.secondary),
         onBackground = Color.White,
         onSurface = Color.White
     )

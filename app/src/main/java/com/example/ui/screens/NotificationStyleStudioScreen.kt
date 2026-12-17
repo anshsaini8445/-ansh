@@ -43,9 +43,11 @@ import com.example.helpers.HybridNotificationStyle
 import com.example.helpers.NotificationSlotAction
 import com.example.ui.components.LiquidGlassBox
 import com.example.ui.components.LiquidGlassIconOrb
+import com.example.ui.components.SimpleModeUiState
 import com.example.ui.i18n.WorldLanguageEngine
 import com.example.ui.theme.HybridCyan
 import com.example.ui.theme.HybridEmerald
+import com.example.ui.theme.contrastContentColor
 import com.example.viewmodel.PlayerViewModel
 import kotlin.math.abs
 import kotlin.math.sin
@@ -112,15 +114,23 @@ fun NotificationStyleStudioScreen(
         }
     }
 
+    val isSimpleMode = SimpleModeUiState.isEnabled
+
     BackHandler(onBack = onBackClick)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF070E18), Color(0xFF0A1422), Color(0xFF060B12))
-                )
+            .then(
+                if (isSimpleMode) {
+                    Modifier.background(SimpleModeUiState.bgColor())
+                } else {
+                    Modifier.background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xFF070E18), Color(0xFF0A1422), Color(0xFF060B12))
+                        )
+                    )
+                }
             )
             .statusBarsPadding()
             .navigationBarsPadding()
@@ -244,12 +254,13 @@ fun NotificationStyleStudioScreen(
                 .padding(horizontal = 14.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val catActiveBg = if (isSimpleMode) SimpleModeUiState.accentColor() else HybridEmerald
             categories.forEach { cat ->
                 val isSelected = selectedCategory == cat
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(if (isSelected) HybridEmerald else Color.White.copy(alpha = 0.08f))
+                        .background(if (isSelected) catActiveBg else Color.White.copy(alpha = 0.08f))
                         .border(
                             width = 1.dp,
                             color = if (isSelected) Color.White.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.16f),
@@ -260,7 +271,7 @@ fun NotificationStyleStudioScreen(
                 ) {
                     Text(
                         text = if (cat == "All") "All (${HybridNotificationStyle.entries.size})" else cat,
-                        color = if (isSelected) Color.Black else Color.White,
+                        color = if (isSelected) contrastContentColor(catActiveBg) else Color.White,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 11.5.sp
                     )
@@ -384,11 +395,12 @@ private fun LiveNotificationButtonCustomizerCard(
     onToggleCompact10s: (Boolean) -> Unit,
     onApplyPreset: (NotificationSlotAction, NotificationSlotAction, Boolean) -> Unit
 ) {
+    val isSimpleMode = SimpleModeUiState.isEnabled
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .background(Color(0xFF101A28))
+            .background(if (isSimpleMode) SimpleModeUiState.surfaceColor() else Color(0xFF101A28))
             .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
             .padding(12.dp)
             .testTag("notif_live_customizer_card"),
@@ -456,7 +468,7 @@ private fun LiveNotificationButtonCustomizerCard(
                 ) {
                     Text(
                         text = label,
-                        color = if (active) Color.Black else Color.White,
+                        color = if (active) contrastContentColor(accent) else Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.sp
                     )
@@ -574,7 +586,7 @@ private fun LiveNotificationButtonCustomizerCard(
                 checked = compact10sSeek,
                 onCheckedChange = onToggleCompact10s,
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.Black,
+                    checkedThumbColor = contrastContentColor(accent),
                     checkedTrackColor = accent
                 )
             )
@@ -601,11 +613,12 @@ private fun NotificationWidgetPreviewCard(
     val subtitleColor = if (style.isLightSurface) Color(0xFF475569) else Color.White.copy(alpha = 0.78f)
     val iconColor = if (style.isLightSurface) Color(0xFF0F172A) else Color.White
 
+    val isSimpleCard = SimpleModeUiState.isEnabled
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
-            .background(Color(0xFF101926))
+            .background(if (isSimpleCard) SimpleModeUiState.surfaceColor() else Color(0xFF101926))
             .border(
                 width = if (isApplied) 2.2.dp else 1.dp,
                 brush = if (isApplied) {
@@ -681,7 +694,7 @@ private fun NotificationWidgetPreviewCard(
                     } else {
                         if (isHindi) "अप्लाई करें" else "APPLY"
                     },
-                    color = if (isApplied) Color.Black else primary,
+                    color = if (isApplied) contrastContentColor(primary) else primary,
                     fontWeight = FontWeight.Black,
                     fontSize = 11.sp
                 )
@@ -926,7 +939,7 @@ private fun NotificationWidgetPreviewCard(
                             Icon(
                                 imageVector = Icons.Default.MusicNote,
                                 contentDescription = null,
-                                tint = Color.Black,
+                                tint = contrastContentColor(primary),
                                 modifier = Modifier.size(24.dp)
                             )
                         }

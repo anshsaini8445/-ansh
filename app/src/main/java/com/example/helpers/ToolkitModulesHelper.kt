@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.MediaItem
+import com.example.ui.components.SimpleModeUiState
 import com.example.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -320,6 +321,15 @@ fun Mp3ConverterScreen(
     var selectedFormat by remember { mutableStateOf("MP3 320kbps") }
     val convertedResults = remember { mutableStateListOf<Mp3ConverterHelper.ExtractedAudioResult>() }
 
+    val isSimple = SimpleModeUiState.isEnabled
+    val screenBg = if (isSimple) SimpleModeUiState.bgColor() else HybridDarkBg
+    val cardBg = if (isSimple) SimpleModeUiState.surfaceColor() else HybridCardBg
+    val cardAltBg = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardAlt
+    val cardBorder = if (isSimple) SimpleModeUiState.dividerColor() else HybridCardBorder
+    val primaryAccent = if (isSimple) SimpleModeUiState.accentColor() else HybridEmerald
+    val secondaryAccent = if (isSimple) SimpleModeUiState.accentColor() else HybridCyan
+    val mutedCol = if (isSimple) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -329,10 +339,10 @@ fun Mp3ConverterScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = HybridDarkBg)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = screenBg)
             )
         },
-        containerColor = HybridDarkBg
+        containerColor = screenBg
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -346,20 +356,20 @@ fun Mp3ConverterScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(HybridCardBg)
-                        .border(1.dp, HybridCardBorder, RoundedCornerShape(16.dp))
+                        .background(cardBg)
+                        .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
                         text = "⚡ Hardware Video-to-Audio Extractor (MP3 / M4A / AAC)",
-                        color = HybridEmerald,
+                        color = primaryAccent,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.sp
                     )
                     Text(
                         text = "Extracts playable audio from any video (MP4, MKV, WebM, 4K) into your Music library with instant playback.",
-                        color = HybridTextSecondary,
+                        color = mutedCol,
                         fontSize = 12.sp
                     )
                     Row(
@@ -372,14 +382,14 @@ fun Mp3ConverterScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (active) HybridEmerald else HybridCardAlt)
+                                    .background(if (active) primaryAccent else cardAltBg)
                                     .clickable { selectedFormat = fmt }
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = fmt,
-                                    color = if (active) Color.Black else Color.White,
+                                    color = if (active) contrastContentColor(primaryAccent) else Color.White,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 11.sp
                                 )
@@ -393,7 +403,7 @@ fun Mp3ConverterScreen(
                 item {
                     Text(
                         text = "✅ Extracted Audio Ready to Play (${convertedResults.size}):",
-                        color = HybridCyan,
+                        color = secondaryAccent,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.sp
                     )
@@ -403,12 +413,12 @@ fun Mp3ConverterScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(HybridEmerald.copy(alpha = 0.14f))
-                            .border(1.dp, HybridEmerald.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                            .background(primaryAccent.copy(alpha = 0.14f))
+                            .border(1.dp, primaryAccent.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = HybridEmerald)
+                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = primaryAccent)
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -421,42 +431,47 @@ fun Mp3ConverterScreen(
                             )
                             Text(
                                 text = "Saved to Music • Tap Play to listen now",
-                                color = HybridEmerald,
+                                color = primaryAccent,
                                 fontSize = 11.sp
                             )
                         }
                         Spacer(modifier = Modifier.width(6.dp))
+                        val playOnBg = contrastContentColor(primaryAccent)
                         Button(
                             onClick = { onPlayExtractedAudio(res.mediaItem) },
-                            colors = ButtonDefaults.buttonColors(containerColor = HybridEmerald),
+                            colors = ButtonDefaults.buttonColors(containerColor = primaryAccent),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(50)
                         ) {
                             Icon(
                                 Icons.Default.PlayArrow,
                                 contentDescription = "Play Audio",
-                                tint = Color.Black,
+                                tint = playOnBg,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Play", color = Color.Black, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                            Text("Play", color = playOnBg, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         IconButton(
                             onClick = {
                                 WifiDirectTransferEngine.shareRealFilesViaSystem(context, listOf(res.mediaItem))
-                            },
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.12f))
+                            }
                         ) {
-                            Icon(
-                                Icons.Default.Share,
-                                contentDescription = "Share Audio",
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Share,
+                                    contentDescription = "Share Audio",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -473,8 +488,8 @@ fun Mp3ConverterScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(HybridCardBg)
-                        .border(1.dp, HybridCardBorder, RoundedCornerShape(16.dp))
+                        .background(cardBg)
+                        .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -488,19 +503,19 @@ fun Mp3ConverterScreen(
                         )
                         Text(
                             text = "${video.formattedDuration} • ${video.formattedSize} • ${video.format}",
-                            color = HybridTextSecondary,
+                            color = mutedCol,
                             fontSize = 12.sp
                         )
                     }
                     if (alreadyConverted != null && convertingId != video.id) {
                         Button(
                             onClick = { onPlayExtractedAudio(alreadyConverted.mediaItem) },
-                            colors = ButtonDefaults.buttonColors(containerColor = HybridCyan),
+                            colors = ButtonDefaults.buttonColors(containerColor = secondaryAccent),
                             shape = RoundedCornerShape(20.dp)
                         ) {
                             Text(
                                 text = "▶️ Play Audio",
-                                color = Color.Black,
+                                color = contrastContentColor(secondaryAccent),
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 12.sp
                             )
@@ -534,12 +549,12 @@ fun Mp3ConverterScreen(
                                     }
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = HybridEmerald),
+                            colors = ButtonDefaults.buttonColors(containerColor = primaryAccent),
                             shape = RoundedCornerShape(20.dp)
                         ) {
                             Text(
                                 text = if (convertingId == video.id) "Extracting..." else "Extract Audio",
-                                color = Color.Black,
+                                color = contrastContentColor(primaryAccent),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp
                             )
@@ -597,6 +612,13 @@ fun StatusSaverScreen(
         }
     }
 
+    val isSimpleStatus = SimpleModeUiState.isEnabled
+    val statusScreenBg = if (isSimpleStatus) SimpleModeUiState.bgColor() else HybridDarkBg
+    val statusCardBg = if (isSimpleStatus) SimpleModeUiState.surfaceColor() else HybridCardBg
+    val statusCardAlt = if (isSimpleStatus) SimpleModeUiState.elevatedSurfaceColor() else HybridCardAlt
+    val statusCardBorder = if (isSimpleStatus) SimpleModeUiState.dividerColor() else HybridCardBorder
+    val statusMuted = if (isSimpleStatus) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -606,10 +628,10 @@ fun StatusSaverScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = HybridDarkBg)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = statusScreenBg)
             )
         },
-        containerColor = HybridDarkBg
+        containerColor = statusScreenBg
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -627,8 +649,8 @@ fun StatusSaverScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (active) accent.copy(alpha = 0.2f) else HybridCardBg)
-                                .border(1.dp, if (active) accent else HybridCardBorder, RoundedCornerShape(12.dp))
+                                .background(if (active) accent.copy(alpha = 0.2f) else statusCardBg)
+                                .border(1.dp, if (active) accent else statusCardBorder, RoundedCornerShape(12.dp))
                                 .clickable { selectedSource = tab }
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center
@@ -650,8 +672,8 @@ fun StatusSaverScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(HybridCardBg)
-                            .border(1.dp, HybridCardBorder, RoundedCornerShape(16.dp))
+                            .background(statusCardBg)
+                            .border(1.dp, statusCardBorder, RoundedCornerShape(16.dp))
                             .padding(22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -662,10 +684,11 @@ fun StatusSaverScreen(
                             } else {
                                 "On Android 11+, grant 1-tap access to the $selectedSource .Statuses folder so Hybrid Player can load all status videos automatically."
                             },
-                            color = HybridTextSecondary,
+                            color = statusMuted,
                             fontSize = 13.sp
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val allowBg = if (selectedSource.contains("Business")) Color(0xFF00BFA5) else Color(0xFF25D366)
                             Button(
                                 onClick = {
                                     try {
@@ -677,12 +700,12 @@ fun StatusSaverScreen(
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (selectedSource.contains("Business")) Color(0xFF00BFA5) else Color(0xFF25D366)
+                                    containerColor = allowBg
                                 )
                             ) {
                                 Text(
                                     text = if (hasSafAccess) "Reconnect Folder" else "Allow $selectedSource Folder",
-                                    color = Color.Black,
+                                    color = contrastContentColor(allowBg),
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             }
@@ -701,7 +724,7 @@ fun StatusSaverScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(HybridCardBg)
+                            .background(statusCardBg)
                             .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
                             .clickable { onPlayVideo(statusVideo) }
                             .padding(12.dp),
@@ -747,12 +770,12 @@ fun StatusSaverScreen(
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isSaved) HybridCardAlt else accent
+                                containerColor = if (isSaved) statusCardAlt else accent
                             )
                         ) {
                             Text(
                                 text = if (isSaved) "Saved ✓" else "Save",
-                                color = if (isSaved) accent else Color.Black,
+                                color = if (isSaved) accent else contrastContentColor(accent),
                                 fontWeight = FontWeight.Bold
                             )
                         }

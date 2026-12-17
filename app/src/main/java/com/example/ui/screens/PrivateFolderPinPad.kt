@@ -385,10 +385,11 @@ internal fun PrivateFolderRecoverySetupDialog(
     }
     var answerText by remember { mutableStateOf("") }
     var validationError by remember { mutableStateOf<String?>(null) }
+    val isSimple = SimpleModeUiState.isEnabled
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = HybridCardBg,
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
         shape = RoundedCornerShape(22.dp),
         title = {
             Text(
@@ -476,7 +477,10 @@ internal fun PrivateFolderRecoverySetupDialog(
                         onSave(selectedQuestion, answerText.trim())
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.Black),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accentColor,
+                    contentColor = contrastContentColor(accentColor)
+                ),
                 modifier = Modifier.testTag("privacy_recovery_save_btn")
             ) {
                 Text(if (isHindi) "सेव करें" else "Save", fontWeight = FontWeight.Bold)
@@ -505,10 +509,11 @@ internal fun PrivateFolderForgotPinDialog(
     var newPin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    val isSimple = SimpleModeUiState.isEnabled
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = HybridCardBg,
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
         shape = RoundedCornerShape(22.dp),
         title = {
             Text(
@@ -624,7 +629,10 @@ internal fun PrivateFolderForgotPinDialog(
                             errorMsg = if (isHindi) "गलत उत्तर! दोबारा कोशिश करें।" else "Incorrect answer. Please try again."
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.Black)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accentColor,
+                        contentColor = contrastContentColor(accentColor)
+                    )
                 ) {
                     Text(if (isHindi) "सत्यापित करें" else "Verify", fontWeight = FontWeight.Bold)
                 }
@@ -638,7 +646,10 @@ internal fun PrivateFolderForgotPinDialog(
                             else -> onResetPin(newPin)
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.Black)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accentColor,
+                        contentColor = contrastContentColor(accentColor)
+                    )
                 ) {
                     Text(if (isHindi) "पिन बदलें" else "Reset PIN", fontWeight = FontWeight.Bold)
                 }

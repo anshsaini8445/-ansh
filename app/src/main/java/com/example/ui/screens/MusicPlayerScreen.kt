@@ -365,41 +365,47 @@ fun MusicPlayerScreen(
                         // 1-Tap Sync Music Party Shortcut
                         Box(
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(38.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    when {
-                                        isSyncLive && isSimpleMode -> simpleAccent.copy(alpha = 0.22f)
-                                        isSyncLive -> HybridEmerald.copy(alpha = 0.24f)
-                                        isSimpleMode -> com.example.ui.components.SimpleModeUiState.surfaceColor()
-                                        else -> Color.White.copy(alpha = 0.08f)
-                                    }
-                                )
-                                .border(
-                                    width = if (isSimpleMode) 0.8.dp else 1.dp,
-                                    color = when {
-                                        isSyncLive && isSimpleMode -> simpleAccent
-                                        isSyncLive -> HybridEmerald
-                                        isSimpleMode -> com.example.ui.components.SimpleModeUiState.dividerColor()
-                                        else -> Color.White.copy(alpha = 0.16f)
-                                    },
-                                    shape = CircleShape
-                                )
                                 .clickable(onClick = onOpenSyncMusicParty)
                                 .testTag("music_player_sync_party_btn"),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.SpeakerGroup,
-                                contentDescription = "Sync Music Party",
-                                tint = when {
-                                    isSyncLive && isSimpleMode -> simpleAccent
-                                    isSyncLive -> HybridEmerald
-                                    else -> Color.White
-                                },
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            isSyncLive && isSimpleMode -> simpleAccent.copy(alpha = 0.22f)
+                                            isSyncLive -> HybridEmerald.copy(alpha = 0.24f)
+                                            isSimpleMode -> SimpleModeUiState.surfaceColor()
+                                            else -> Color.White.copy(alpha = 0.08f)
+                                        }
+                                    )
+                                    .border(
+                                        width = if (isSimpleMode) 0.8.dp else 1.dp,
+                                        color = when {
+                                            isSyncLive && isSimpleMode -> simpleAccent
+                                            isSyncLive -> HybridEmerald
+                                            isSimpleMode -> SimpleModeUiState.dividerColor()
+                                            else -> Color.White.copy(alpha = 0.16f)
+                                        },
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SpeakerGroup,
+                                    contentDescription = "Sync Music Party",
+                                    tint = when {
+                                        isSyncLive && isSimpleMode -> simpleAccent
+                                        isSyncLive -> HybridEmerald
+                                        else -> Color.White
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
 
                         // Compact Cover / Lyrics Switcher (hides 3D Mascot tab in Simple Mode)
@@ -420,6 +426,7 @@ fun MusicPlayerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val activePillColor = if (isSimpleMode) simpleAccent else HybridEmerald
+                            val activePillContent = contrastContentColor(activePillColor)
                             val coverSelected = centerMode != CenterDisplayMode.LYRICS
                             Box(
                                 modifier = Modifier
@@ -432,7 +439,7 @@ fun MusicPlayerScreen(
                                 Icon(
                                     imageVector = Icons.Default.Album,
                                     contentDescription = "Album Disc",
-                                    tint = if (coverSelected) Color.Black else Color.White,
+                                    tint = if (coverSelected) activePillContent else Color.White,
                                     modifier = Modifier.size(17.dp)
                                 )
                             }
@@ -447,7 +454,7 @@ fun MusicPlayerScreen(
                                 Icon(
                                     imageVector = Icons.Default.Lyrics,
                                     contentDescription = "Synced Lyrics",
-                                    tint = if (centerMode == CenterDisplayMode.LYRICS) Color.Black else Color.White,
+                                    tint = if (centerMode == CenterDisplayMode.LYRICS) activePillContent else Color.White,
                                     modifier = Modifier.size(17.dp)
                                 )
                             }
@@ -846,17 +853,16 @@ fun MusicPlayerScreen(
                         }
 
                         // Play / Pause Master Circle
+                        val playCircleBg = when {
+                            isSimpleMode -> simpleAccent
+                            visualizer3DEnabled -> themeSpec.primaryColor
+                            else -> accentColor
+                        }
                         Box(
                             modifier = Modifier
                                 .size(playBtnSize)
                                 .clip(CircleShape)
-                                .background(
-                                    when {
-                                        isSimpleMode -> simpleAccent
-                                        visualizer3DEnabled -> themeSpec.primaryColor
-                                        else -> accentColor
-                                    }
-                                )
+                                .background(playCircleBg)
                                 .clickable {
                                     if (nowPlaying == null && currentTrack != null) {
                                         viewModel.playMusic(currentTrack)
@@ -870,7 +876,7 @@ fun MusicPlayerScreen(
                             Icon(
                                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                 contentDescription = if (isPlaying) "Pause" else "Play",
-                                tint = Color.Black,
+                                tint = contrastContentColor(playCircleBg),
                                 modifier = Modifier.size(if (useTwoPaneLandscape) 30.dp else 36.dp)
                             )
                         }
@@ -1047,9 +1053,11 @@ fun MusicPlayerScreen(
         var customMinutesText by remember { mutableStateOf("") }
         val presets = listOf(5, 10, 15, 30, 45, 60)
 
+        val sleepDlgBg = if (SimpleModeUiState.isEnabled) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg
+        val sleepStartAccent = if (SimpleModeUiState.isEnabled) SimpleModeUiState.accentColor() else HybridEmerald
         AlertDialog(
             onDismissRequest = { showSleepTimerSheet = false },
-            containerColor = HybridCardBg,
+            containerColor = sleepDlgBg,
             title = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1175,11 +1183,11 @@ fun MusicPlayerScreen(
                                     ).show()
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = HybridEmerald)
+                            colors = ButtonDefaults.buttonColors(containerColor = sleepStartAccent)
                         ) {
                             Text(
                                 text = if (isHindi) "शुरू" else "Start",
-                                color = Color.Black,
+                                color = contrastContentColor(sleepStartAccent),
                                 fontWeight = FontWeight.ExtraBold
                             )
                         }
@@ -1233,7 +1241,7 @@ fun MusicPlayerScreen(
     if (showMoreOptionsSheet) {
         AlertDialog(
             onDismissRequest = { showMoreOptionsSheet = false },
-            containerColor = HybridCardBg,
+            containerColor = if (SimpleModeUiState.isEnabled) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
             title = {
                 Column {
                     Text(
@@ -1688,7 +1696,7 @@ fun MusicPlayerScreen(
     if (show3DThemePickerDialog) {
         AlertDialog(
             onDismissRequest = { show3DThemePickerDialog = false },
-            containerColor = HybridCardBg,
+            containerColor = if (SimpleModeUiState.isEnabled) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
             title = {
                 Text(
                     text = if (isHindi) "15 3D विज़ुअलाइज़र थीम्स" else "15 3D Visualizer Themes",
@@ -1759,7 +1767,7 @@ fun MusicPlayerScreen(
         )
         AlertDialog(
             onDismissRequest = { showSpeedPitchSheet = false },
-            containerColor = HybridCardBg,
+            containerColor = if (SimpleModeUiState.isEnabled) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
             title = {
                 Text(
                     text = if (isHindi) "स्पीड और पिच स्टूडियो" else "Speed & Pitch Studio",
@@ -1806,9 +1814,10 @@ fun MusicPlayerScreen(
 
     // --- 2x Shake Configuration Sheet ---
     if (showShakeConfigSheet) {
+        val shakeTrackColor = if (SimpleModeUiState.isEnabled) SimpleModeUiState.accentColor() else accentColor
         AlertDialog(
             onDismissRequest = { showShakeConfigSheet = false },
-            containerColor = Color(0xF50B101B),
+            containerColor = if (SimpleModeUiState.isEnabled) SimpleModeUiState.elevatedSurfaceColor() else Color(0xF50B101B),
             title = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1856,8 +1865,8 @@ fun MusicPlayerScreen(
                             checked = doubleShakeEnabled,
                             onCheckedChange = { viewModel.setDoubleShakeEnabled(it) },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.Black,
-                                checkedTrackColor = accentColor
+                                checkedThumbColor = contrastContentColor(shakeTrackColor),
+                                checkedTrackColor = shakeTrackColor
                             )
                         )
                     }
@@ -2130,37 +2139,31 @@ fun MusicPlayerScreen(
                                     )
                                 }
 
-                                // Move Song Up / Down Swap Buttons
+                                // Move Song Up / Down Swap Buttons (48dp IconButton touch target preserved)
                                 IconButton(
                                     onClick = {
                                         if (idx > 0) viewModel.moveTrackInMusicQueue(idx, idx - 1)
                                     },
-                                    enabled = idx > 0,
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(28.dp)
+                                    enabled = idx > 0
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.KeyboardArrowUp,
                                         contentDescription = "Move Up",
                                         tint = if (idx > 0) Color.White else Color.White.copy(alpha = 0.2f),
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                                 IconButton(
                                     onClick = {
                                         if (idx < activeQueue.lastIndex) viewModel.moveTrackInMusicQueue(idx, idx + 1)
                                     },
-                                    enabled = idx < activeQueue.lastIndex,
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(28.dp)
+                                    enabled = idx < activeQueue.lastIndex
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.KeyboardArrowDown,
                                         contentDescription = "Move Down",
                                         tint = if (idx < activeQueue.lastIndex) Color.White else Color.White.copy(alpha = 0.2f),
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
@@ -2187,9 +2190,11 @@ fun MusicPlayerScreen(
             }
         }
         var rawText by remember(showEditLyricsDialog, currentTrack?.id) { mutableStateOf(initialLrcText) }
+        val lrcDlgBg = if (SimpleModeUiState.isEnabled) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg
+        val lrcSaveAccent = if (SimpleModeUiState.isEnabled) SimpleModeUiState.accentColor() else HybridEmerald
         AlertDialog(
             onDismissRequest = { showEditLyricsDialog = false },
-            containerColor = HybridCardBg,
+            containerColor = lrcDlgBg,
             title = {
                 Text(
                     text = if (isHindi) "लिरिक्स जोड़ें / संपादित करें" else "Add / Edit Track Lyrics (.LRC)",
@@ -2216,9 +2221,9 @@ fun MusicPlayerScreen(
                         }
                         showEditLyricsDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = HybridEmerald)
+                    colors = ButtonDefaults.buttonColors(containerColor = lrcSaveAccent)
                 ) {
-                    Text(if (isHindi) "सेव करें" else "Save", color = Color.Black, fontWeight = FontWeight.Bold)
+                    Text(if (isHindi) "सेव करें" else "Save", color = contrastContentColor(lrcSaveAccent), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {

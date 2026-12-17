@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.MediaItem
 import com.example.helpers.IntruderLogEntry
+import com.example.ui.components.SimpleModeUiState
 import com.example.ui.theme.*
 
 @Composable
@@ -44,9 +45,10 @@ internal fun PrivateFolderSettingsDialog(
     onLockNow: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val isSimple = SimpleModeUiState.isEnabled
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = HybridCardBg,
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
         shape = RoundedCornerShape(24.dp),
         title = {
             Row(
@@ -227,7 +229,7 @@ private fun VaultSettingsSwitchRow(
             checked = checked,
             onCheckedChange = { onToggle() },
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.Black,
+                checkedThumbColor = contrastContentColor(accentColor),
                 checkedTrackColor = accentColor,
                 uncheckedThumbColor = HybridTextSecondary,
                 uncheckedTrackColor = Color.White.copy(alpha = 0.12f)
@@ -248,10 +250,11 @@ internal fun PrivateFolderChangePinDialog(
     var newPin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    val isSimple = SimpleModeUiState.isEnabled
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = HybridCardBg,
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
         shape = RoundedCornerShape(22.dp),
         title = {
             Text(
@@ -341,7 +344,10 @@ internal fun PrivateFolderChangePinDialog(
                         }
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.Black)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accentColor,
+                    contentColor = contrastContentColor(accentColor)
+                )
             ) {
                 Text(if (isHindi) "अपडेट करें" else "Update", fontWeight = FontWeight.Bold)
             }
@@ -361,9 +367,10 @@ internal fun PrivateFolderFileInfoDialog(
     isHindi: Boolean,
     onDismiss: () -> Unit
 ) {
+    val isSimple = SimpleModeUiState.isEnabled
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = HybridCardBg,
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
         shape = RoundedCornerShape(22.dp),
         title = {
             Text(
@@ -411,9 +418,10 @@ internal fun PrivateFolderIntruderLogsDialog(
     onClearLogs: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val isSimple = SimpleModeUiState.isEnabled
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = HybridCardBg,
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
         shape = RoundedCornerShape(22.dp),
         title = {
             Text(

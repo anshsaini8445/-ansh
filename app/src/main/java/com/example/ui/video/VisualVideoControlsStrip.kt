@@ -90,8 +90,8 @@ fun VisualVideoControlsStrip(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 4.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 2.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // 1. Touch Lock Orb
@@ -132,7 +132,7 @@ fun VisualVideoControlsStrip(
         // 4. Screen Rotate (Portrait / Sensor Landscape)
         PureLiquidControlOrb(
             icon = Icons.Default.ScreenRotation,
-            badgeText = "ROTATE",
+            badgeText = "ROT",
             active = false,
             accentColor = accentColor,
             onClick = onRotateOrientation
@@ -196,6 +196,7 @@ fun VisualVideoControlsStrip(
             accentColor = accentColor,
             onClick = onOpenProControlSheet
         )
+        Spacer(modifier = Modifier.width(6.dp))
     }
 }
 
@@ -223,33 +224,39 @@ fun PureLiquidControlOrb(
         label = "orbTint"
     )
 
-    Row(
+    Box(
         modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .height(30.dp)
+            .heightIn(min = 48.dp)
             .clip(CircleShape)
-            .background(bgCol)
-            .border(0.9.dp, borderCol, CircleShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = badgeText,
-            tint = contentCol,
-            modifier = Modifier.size(14.dp)
-        )
-        if (badgeText != null) {
-            Text(
-                text = badgeText,
-                color = if (active) Color.White else Color.White.copy(alpha = 0.96f),
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1
+        Row(
+            modifier = Modifier
+                .height(30.dp)
+                .clip(CircleShape)
+                .background(bgCol)
+                .border(0.9.dp, borderCol, CircleShape)
+                .padding(horizontal = 5.5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = badgeText,
+                tint = contentCol,
+                modifier = Modifier.size(13.dp)
             )
+            if (badgeText != null) {
+                Text(
+                    text = badgeText,
+                    color = if (active) Color.White else Color.White.copy(alpha = 0.96f),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

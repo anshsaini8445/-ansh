@@ -70,6 +70,7 @@ import com.example.ui.theme.HybridCyan
 import com.example.ui.theme.HybridEmerald
 import com.example.ui.theme.HybridGold
 import com.example.ui.theme.StudioThemes
+import com.example.ui.theme.contrastContentColor
 import com.example.viewmodel.PlayerViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -295,10 +296,14 @@ fun MeToolkitScreen(
     }
 
     if (showMeShakeConfigDialog) {
-        val accentColor = Color(0xFF00E676)
+        val isSimpleShakeDlg = com.example.ui.components.SimpleModeUiState.isEnabled
+        val accentColor = if (isSimpleShakeDlg) com.example.ui.components.SimpleModeUiState.accentColor() else Color(0xFF00E676)
+        val shakeDlgBg = if (isSimpleShakeDlg) com.example.ui.components.SimpleModeUiState.surfaceColor() else Color(0xF50B101B)
+        val shakeDlgDivider = if (isSimpleShakeDlg) com.example.ui.components.SimpleModeUiState.dividerColor() else Color.White.copy(alpha = 0.16f)
+        val shakeDlgMuted = if (isSimpleShakeDlg) com.example.ui.components.SimpleModeUiState.secondaryTextColor() else Color.White.copy(alpha = 0.72f)
         AlertDialog(
             onDismissRequest = { showMeShakeConfigDialog = false },
-            containerColor = Color(0xF50B101B),
+            containerColor = shakeDlgBg,
             title = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -346,7 +351,7 @@ fun MeToolkitScreen(
                             checked = shakeToSkipEnabled,
                             onCheckedChange = { viewModel.setDoubleShakeEnabled(it) },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.Black,
+                                checkedThumbColor = contrastContentColor(accentColor),
                                 checkedTrackColor = accentColor
                             )
                         )
@@ -355,7 +360,7 @@ fun MeToolkitScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = if (isHindi) "शेक एक्शन (आगे / पीछे / शफ़ल)" else "Shake Action",
-                            color = Color.White.copy(alpha = 0.72f),
+                            color = shakeDlgMuted,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -368,11 +373,12 @@ fun MeToolkitScreen(
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
+                                        .minimumInteractiveComponentSize()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(if (selected) accentColor.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f))
+                                        .background(if (selected) accentColor.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f))
                                         .border(
                                             1.dp,
-                                            if (selected) accentColor else Color.White.copy(alpha = 0.16f),
+                                            if (selected) accentColor else shakeDlgDivider,
                                             RoundedCornerShape(12.dp)
                                         )
                                         .clickable { viewModel.setShakeActionMode(action.id) }
@@ -394,7 +400,7 @@ fun MeToolkitScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = if (isHindi) "शेक सेंसिटिविटी" else "Shake Sensitivity",
-                            color = Color.White.copy(alpha = 0.72f),
+                            color = shakeDlgMuted,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -411,9 +417,10 @@ fun MeToolkitScreen(
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
+                                        .minimumInteractiveComponentSize()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(if (selected) accentColor.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f))
-                                        .border(1.dp, if (selected) accentColor else Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                                        .background(if (selected) accentColor.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f))
+                                        .border(1.dp, if (selected) accentColor else shakeDlgDivider, RoundedCornerShape(12.dp))
                                         .clickable { viewModel.setShakeSensitivity(level) }
                                         .padding(vertical = 8.dp, horizontal = 4.dp),
                                     contentAlignment = Alignment.Center
@@ -428,7 +435,7 @@ fun MeToolkitScreen(
                                         )
                                         Text(
                                             text = subText,
-                                            color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
+                                            color = if (selected) Color.White else shakeDlgMuted,
                                             fontSize = 10.sp,
                                             maxLines = 1
                                         )
@@ -580,7 +587,7 @@ fun MeToolkitScreen(
                                             ).show()
                                         },
                                         colors = SwitchDefaults.colors(
-                                            checkedThumbColor = Color.Black,
+                                            checkedThumbColor = contrastContentColor(simpleAccent),
                                             checkedTrackColor = simpleAccent
                                         ),
                                         modifier = Modifier.testTag("me_top_simple_mode_switch")
@@ -718,7 +725,7 @@ fun MeToolkitScreen(
                                         checked = shakeToSkipEnabled,
                                         onCheckedChange = { viewModel.setDoubleShakeEnabled(it) },
                                         colors = SwitchDefaults.colors(
-                                            checkedThumbColor = Color.Black,
+                                            checkedThumbColor = contrastContentColor(simpleAccent),
                                             checkedTrackColor = simpleAccent
                                         )
                                     )
@@ -907,7 +914,7 @@ fun MeToolkitScreen(
                                         ).show()
                                     },
                                     colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.Black,
+                                        checkedThumbColor = contrastContentColor(Color(0xFF38BDF8)),
                                         checkedTrackColor = Color(0xFF38BDF8)
                                     ),
                                     modifier = Modifier.testTag("me_top_simple_mode_switch")
@@ -1109,7 +1116,7 @@ fun MeToolkitScreen(
                                         ) {
                                             Text(
                                                 text = if (isHindi) mode.labelHi else mode.labelEn,
-                                                color = if (isSelectedMode) Color.Black else Color.White,
+                                                color = if (isSelectedMode) contrastContentColor(mode.accentColor) else Color.White,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 fontSize = 10.sp
                                             )
@@ -1141,7 +1148,7 @@ fun MeToolkitScreen(
                                         ) {
                                             Text(
                                                 text = if (isHindi) effect.labelHi else effect.labelEn,
-                                                color = if (isSelectedAura) Color.Black else Color.White,
+                                                color = if (isSelectedAura) contrastContentColor(effect.primaryColor) else Color.White,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 fontSize = 10.sp
                                             )
@@ -2018,7 +2025,7 @@ fun MeToolkitScreen(
                             ) {
                                 Text(
                                     text = if (isHindi) mode.labelHi else mode.labelEn,
-                                    color = if (isSelectedMode) Color.Black else Color.White,
+                                    color = if (isSelectedMode) contrastContentColor(mode.accentColor) else Color.White,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 10.5.sp
                                 )
@@ -2105,7 +2112,7 @@ fun MeToolkitScreen(
                                             } else {
                                                 if (isHindi) "सेव और लागू करें" else "SAVE & APPLY"
                                             },
-                                            color = if (isSelected) Color.Black else Color.White,
+                                            color = if (isSelected) contrastContentColor(breed.headphoneAccent) else Color.White,
                                             fontWeight = FontWeight.Black,
                                             fontSize = 10.sp
                                         )
@@ -2370,7 +2377,7 @@ fun MeToolkitScreen(
                                             },
                                             colors = ButtonDefaults.buttonColors(
                                                 containerColor = accent,
-                                                contentColor = Color.Black
+                                                contentColor = contrastContentColor(accent)
                                             ),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                         ) {
@@ -2410,10 +2417,7 @@ fun MeToolkitScreen(
                                                         }
                                                     }
                                                 }
-                                            },
-                                            modifier = Modifier
-                                                .minimumInteractiveComponentSize()
-                                                .size(38.dp)
+                                            }
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.DeleteForever,
@@ -2597,7 +2601,7 @@ fun MeToolkitScreen(
                                         },
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = accent,
-                                            contentColor = Color.Black
+                                            contentColor = contrastContentColor(accent)
                                         ),
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier
@@ -2631,16 +2635,15 @@ fun MeToolkitScreen(
                                 Surface(
                                     onClick = { streamCategory = cat },
                                     color = if (selected) accent else Color.White.copy(alpha = 0.08f),
-                                    shape = RoundedCornerShape(50),
-                                    modifier = Modifier.height(34.dp)
+                                    shape = RoundedCornerShape(50)
                                 ) {
                                     Box(
-                                        modifier = Modifier.padding(horizontal = 14.dp),
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
                                             text = cat,
-                                            color = if (selected) Color.Black else Color.White.copy(alpha = 0.85f),
+                                            color = if (selected) contrastContentColor(accent) else Color.White.copy(alpha = 0.85f),
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 12.sp
                                         )
@@ -3045,7 +3048,7 @@ private fun CompactGridBoxWithToggle(
                 onCheckedChange = onCheckedChange,
                 modifier = Modifier.scale(0.72f),
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.Black,
+                    checkedThumbColor = contrastContentColor(accentColor),
                     checkedTrackColor = accentColor
                 )
             )
@@ -3189,7 +3192,7 @@ private fun StackedFolderBoxWithToggle(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.Black,
+                    checkedThumbColor = contrastContentColor(accentColor),
                     checkedTrackColor = accentColor
                 )
             )

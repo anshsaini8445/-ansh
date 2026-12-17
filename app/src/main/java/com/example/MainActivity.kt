@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -472,7 +473,9 @@ class MainActivity : ComponentActivity() {
                                     containerColor = Color.Transparent,
                                     contentWindowInsets = WindowInsets.safeDrawing,
                                     bottomBar = {
-                                        if (!isPipMicroWindow) {
+                                        val isSearchImeOpen = selectedTab == MainBottomTab.SEARCH &&
+                                            WindowInsets.ime.getBottom(LocalDensity.current) > 0
+                                        if (!isPipMicroWindow && !isSearchImeOpen) {
                                             val liveSyncRole by com.example.helpers.HybridSyncMusicEngine.role.collectAsState()
                                             val liveSyncGuests by com.example.helpers.HybridSyncMusicEngine.connectedGuests.collectAsState()
                                             val liveSyncRtt by com.example.helpers.HybridSyncMusicEngine.guestRttMs.collectAsState()
@@ -974,6 +977,7 @@ class MainActivity : ComponentActivity() {
                                 ShareKaroTransferScreen(
                                     allMedia = allMedia,
                                     initialPreselectedItem = preselectedShareItem,
+                                    selectedLanguage = selectedLanguage,
                                     onBackClick = {
                                         preselectedShareItem = null
                                         navigationStack.removeAt(navigationStack.lastIndex)
@@ -1210,18 +1214,22 @@ class MainActivity : ComponentActivity() {
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         IconButton(
-                                            onClick = { showBgVideoFullScreen = false },
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .clip(CircleShape)
-                                                .background(Color.White.copy(alpha = 0.10f))
-                                                .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape)
+                                            onClick = { showBgVideoFullScreen = false }
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.KeyboardArrowDown,
-                                                contentDescription = "Minimize",
-                                                tint = Color.White
-                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.White.copy(alpha = 0.10f))
+                                                    .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                                    contentDescription = "Minimize",
+                                                    tint = Color.White
+                                                )
+                                            }
                                         }
                                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                             Row(
@@ -1248,37 +1256,45 @@ class MainActivity : ComponentActivity() {
                                                 maxLines = 1
                                             )
                                         }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                             IconButton(
-                                                onClick = { showBgVideoMoreMenu = true },
-                                                modifier = Modifier
-                                                    .size(40.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(0x26FF4081))
-                                                    .border(1.dp, Color(0xFFFF80AB), CircleShape)
+                                                onClick = { showBgVideoMoreMenu = true }
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Tune,
-                                                    contentDescription = "Audio Tools",
-                                                    tint = Color(0xFFFF80AB),
-                                                    modifier = Modifier.size(19.dp)
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0x26FF4081))
+                                                        .border(1.dp, Color(0xFFFF80AB), CircleShape),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Tune,
+                                                        contentDescription = "Audio Tools",
+                                                        tint = Color(0xFFFF80AB),
+                                                        modifier = Modifier.size(19.dp)
+                                                    )
+                                                }
                                             }
                                             IconButton(
                                                 onClick = {
                                                     showBgVideoFullScreen = false
                                                     viewModel.dismissBackgroundVideoAudio()
-                                                },
-                                                modifier = Modifier
-                                                    .size(40.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(0x33FF5252))
+                                                }
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Close,
-                                                    contentDescription = "Close",
-                                                    tint = Color(0xFFFF8A80)
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0x33FF5252)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Close,
+                                                        contentDescription = "Close",
+                                                        tint = Color(0xFFFF8A80)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -2408,19 +2424,22 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                                 vv.seekTo(next)
                                 currentPosMs = next.toLong()
                             }
-                        },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(seekCircle)
-                            .background(Color(0x9E070B14), androidx.compose.foundation.shape.CircleShape)
-                            .border(0.8.dp, Color.White.copy(alpha = 0.25f), androidx.compose.foundation.shape.CircleShape)
+                        }
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Replay10,
-                            contentDescription = "-10s",
-                            tint = Color.White,
-                            modifier = Modifier.size(if (isCompactMini) 15.dp else 18.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(seekCircle)
+                                .background(Color(0x9E070B14), androidx.compose.foundation.shape.CircleShape)
+                                .border(0.8.dp, Color.White.copy(alpha = 0.25f), androidx.compose.foundation.shape.CircleShape),
+                            contentAlignment = androidx.compose.ui.Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Replay10,
+                                contentDescription = "-10s",
+                                tint = Color.White,
+                                modifier = Modifier.size(if (isCompactMini) 15.dp else 18.dp)
+                            )
+                        }
                     }
 
                     IconButton(
@@ -2434,19 +2453,22 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                                     isMiniPlaying = true
                                 }
                             }
-                        },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(playCircle)
-                            .background(Color(0xBA090E18), androidx.compose.foundation.shape.CircleShape)
-                            .border(1.2.dp, Color.White.copy(alpha = 0.55f), androidx.compose.foundation.shape.CircleShape)
+                        }
                     ) {
-                        Icon(
-                            imageVector = if (isMiniPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Play/Pause",
-                            tint = Color.White,
-                            modifier = Modifier.size(if (isCompactMini) 19.dp else 22.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(playCircle)
+                                .background(Color(0xBA090E18), androidx.compose.foundation.shape.CircleShape)
+                                .border(1.2.dp, Color.White.copy(alpha = 0.55f), androidx.compose.foundation.shape.CircleShape),
+                            contentAlignment = androidx.compose.ui.Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isMiniPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = "Play/Pause",
+                                tint = Color.White,
+                                modifier = Modifier.size(if (isCompactMini) 19.dp else 22.dp)
+                            )
+                        }
                     }
 
                     IconButton(
@@ -2457,19 +2479,22 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                                 vv.seekTo(next)
                                 currentPosMs = next.toLong()
                             }
-                        },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(seekCircle)
-                            .background(Color(0x9E070B14), androidx.compose.foundation.shape.CircleShape)
-                            .border(0.8.dp, Color.White.copy(alpha = 0.25f), androidx.compose.foundation.shape.CircleShape)
+                        }
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Forward10,
-                            contentDescription = "+10s",
-                            tint = Color.White,
-                            modifier = Modifier.size(if (isCompactMini) 15.dp else 18.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(seekCircle)
+                                .background(Color(0x9E070B14), androidx.compose.foundation.shape.CircleShape)
+                                .border(0.8.dp, Color.White.copy(alpha = 0.25f), androidx.compose.foundation.shape.CircleShape),
+                            contentAlignment = androidx.compose.ui.Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Forward10,
+                                contentDescription = "+10s",
+                                tint = Color.White,
+                                modifier = Modifier.size(if (isCompactMini) 15.dp else 18.dp)
+                            )
+                        }
                     }
                 }
             }

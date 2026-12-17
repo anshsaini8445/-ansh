@@ -76,6 +76,7 @@ import com.example.ui.i18n.WorldLanguageEngine
 import com.example.ui.theme.HybridCyan
 import com.example.ui.theme.HybridEmerald
 import com.example.ui.theme.HybridGold
+import com.example.ui.theme.contrastContentColor
 import com.example.viewmodel.PlayerViewModel
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -281,6 +282,11 @@ fun SyncMusicPartyScreen(
         if (finishedKey == "SYNC_BLUETOOTH_NEARBY" || hasBtPermission) {
             ensureBluetoothRadioOnIfPermitted()
         }
+        if (!showSequentialPermWizard) {
+            val pending = pendingActionAfterPerm
+            pendingActionAfterPerm = null
+            pending?.invoke()
+        }
     }
 
     val cameraOnlyLauncher = rememberLauncherForActivityResult(
@@ -483,8 +489,7 @@ fun SyncMusicPartyScreen(
         ) {
             if (isSimpleMode) {
                 IconButton(
-                    onClick = { handleSyncBackNavigation() },
-                    modifier = Modifier.size(44.dp)
+                    onClick = { handleSyncBackNavigation() }
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -513,10 +518,11 @@ fun SyncMusicPartyScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            // Show QR+ & END controls ONLY during an active connected Host party session
+            // Show QR+ during active connected Host session (< max guests) & always show END/Leave for active Host/Guest
             if (role == SyncPartyRole.HOST && connectedGuests.isNotEmpty() && connectedGuests.size < HybridSyncMusicEngine.MAX_GUEST_DEVICES) {
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(50))
                         .background(HybridEmerald.copy(alpha = 0.20f))
                         .border(1.dp, HybridEmerald, RoundedCornerShape(50))
@@ -536,19 +542,25 @@ fun SyncMusicPartyScreen(
                 }
                 Spacer(modifier = Modifier.width(6.dp))
             }
-            if (role == SyncPartyRole.HOST && connectedGuests.isNotEmpty()) {
+            if (role == SyncPartyRole.HOST || role == SyncPartyRole.GUEST) {
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(50))
                         .background(Color(0xFFFF5252).copy(alpha = 0.22f))
                         .border(1.dp, Color(0xFFFF5252), RoundedCornerShape(50))
                         .clickable {
+                            val wasGuest = role == SyncPartyRole.GUEST
                             HybridSyncMusicEngine.stopParty()
                             showJoinPanel = false
                             showSuccessConnectBanner = false
                             Toast.makeText(
                                 context,
-                                if (isHindi) "पार्टी बंद हो गई" else "Sync Party ended",
+                                if (wasGuest) {
+                                    if (isHindi) "पार्टी छोड़ दी गई" else "Left Sync Party"
+                                } else {
+                                    if (isHindi) "पार्टी बंद हो गई" else "Sync Party ended"
+                                },
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
@@ -556,7 +568,11 @@ fun SyncMusicPartyScreen(
                         .testTag("sync_party_stop_btn")
                 ) {
                     Text(
-                        text = if (isHindi) "बंद करें" else "END",
+                        text = if (role == SyncPartyRole.GUEST) {
+                            if (isHindi) "बाहर निकलें" else "Leave"
+                        } else {
+                            if (isHindi) "बंद करें" else "END"
+                        },
                         color = Color(0xFFFF8A80),
                         fontWeight = FontWeight.Black,
                         fontSize = 11.sp
@@ -630,6 +646,12 @@ fun SyncMusicPartyScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+        }
+
+        val hostDeviceName by produceState(initialValue = HybridSyncMusicEngine.getLocalDeviceName(), context, hasBtPermission) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                HybridSyncMusicEngine.getLocalBluetoothName(context)
             }
         }
 
@@ -753,7 +775,7 @@ fun SyncMusicPartyScreen(
                                         },
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = gateAccent,
-                                            contentColor = Color.Black
+                                            contentColor = contrastContentColor(gateAccent)
                                         ),
                                         shape = RoundedCornerShape(16.dp),
                                         modifier = Modifier
@@ -810,8 +832,6 @@ fun SyncMusicPartyScreen(
                 //   Auto-transitions straight to Live Connected DJ Deck & Direct Audio/Video Library!
                 // =============================================================
                 role == SyncPartyRole.HOST -> {
-                    val hostDeviceName = HybridSyncMusicEngine.getLocalBluetoothName(context)
-
                     if (showHostQrExpanded || connectedGuests.isEmpty()) {
                         // 1. BIG CRISP SQUARE LIVE QR CODE + DEVICE NAME ONLY
                         item(key = "host_qr_card") {
@@ -894,11 +914,12 @@ fun SyncMusicPartyScreen(
                                     }
 
                                     if (connectedGuests.isNotEmpty()) {
+                                        val deckBtnColor = if (isSimpleMode) simpleAccent else HybridEmerald
                                         Button(
                                             onClick = { showHostQrExpanded = false },
                                             colors = ButtonDefaults.buttonColors(
-                                                containerColor = HybridEmerald,
-                                                contentColor = Color.Black
+                                                containerColor = deckBtnColor,
+                                                contentColor = contrastContentColor(deckBtnColor)
                                             ),
                                             shape = RoundedCornerShape(14.dp),
                                             modifier = Modifier.fillMaxWidth()
@@ -1011,17 +1032,18 @@ fun SyncMusicPartyScreen(
                                             )
                                         }
                                         Spacer(modifier = Modifier.width(8.dp))
+                                        val pickBtnColor = if (isSimpleMode) simpleAccent else HybridCyan
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(14.dp))
-                                                .background(HybridCyan)
+                                                .background(pickBtnColor)
                                                 .clickable { showSongPickerSheet = true }
                                                 .padding(horizontal = 12.dp, vertical = 9.dp)
                                                 .testTag("sync_host_pick_song_btn")
                                         ) {
                                             Text(
                                                 text = if (isHindi) "गाना चुनें" else "Pick Song",
-                                                color = Color.Black,
+                                                color = contrastContentColor(pickBtnColor),
                                                 fontWeight = FontWeight.Black,
                                                 fontSize = 11.5.sp
                                             )
@@ -1077,11 +1099,17 @@ fun SyncMusicPartyScreen(
                                         IconButton(onClick = { viewModel.playPrevious() }) {
                                             Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = Color.White, modifier = Modifier.size(30.dp))
                                         }
+                                        val hostOrbBg = if (isSimpleMode) {
+                                            Brush.linearGradient(listOf(simpleAccent, simpleAccent.copy(alpha = 0.85f)))
+                                        } else {
+                                            Brush.linearGradient(listOf(HybridEmerald, HybridCyan))
+                                        }
+                                        val hostOrbFg = contrastContentColor(if (isSimpleMode) simpleAccent else HybridEmerald)
                                         Box(
                                             modifier = Modifier
                                                 .size(56.dp)
                                                 .clip(CircleShape)
-                                                .background(Brush.linearGradient(listOf(HybridEmerald, HybridCyan)))
+                                                .background(hostOrbBg)
                                                 .clickable {
                                                     if (nowPlaying == null && musicList.isNotEmpty()) {
                                                         viewModel.playMusic(musicList.first())
@@ -1094,7 +1122,7 @@ fun SyncMusicPartyScreen(
                                             Icon(
                                                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                                 contentDescription = "Play/Pause",
-                                                tint = Color.Black,
+                                                tint = hostOrbFg,
                                                 modifier = Modifier.size(32.dp)
                                             )
                                         }
@@ -1317,11 +1345,12 @@ fun SyncMusicPartyScreen(
                                         1 to (if (isHindi) "वीडियो (${videoList.size})" else "Video (${videoList.size})")
                                     ).forEach { (tabIdx, label) ->
                                         val selected = inlineMediaTab == tabIdx
+                                        val tabAccent = if (isSimpleMode) simpleAccent else HybridEmerald
                                         Row(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .clip(RoundedCornerShape(14.dp))
-                                                .background(if (selected) HybridEmerald else Color.White.copy(alpha = 0.08f))
+                                                .background(if (selected) tabAccent else Color.White.copy(alpha = 0.08f))
                                                 .border(
                                                     1.dp,
                                                     if (selected) Color.White else Color.White.copy(alpha = 0.16f),
@@ -1336,13 +1365,13 @@ fun SyncMusicPartyScreen(
                                             Icon(
                                                 imageVector = if (tabIdx == 0) Icons.Default.MusicNote else Icons.Default.Movie,
                                                 contentDescription = null,
-                                                tint = if (selected) Color.Black else Color.White,
+                                                tint = if (selected) contrastContentColor(tabAccent) else Color.White,
                                                 modifier = Modifier.size(16.dp)
                                             )
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
                                                 text = label,
-                                                color = if (selected) Color.Black else Color.White,
+                                                color = if (selected) contrastContentColor(tabAccent) else Color.White,
                                                 fontWeight = FontWeight.Black,
                                                 fontSize = 12.sp,
                                                 maxLines = 1
@@ -1997,18 +2026,19 @@ fun SyncMusicPartyScreen(
                             1 to (if (isHindi) "वीडियो गाने (${videoList.size})" else "Video Audio (${videoList.size})")
                         ).forEach { (tabIdx, label) ->
                             val selected = songPickerTab == tabIdx
+                            val pickerTabBg = if (isSimpleMode) simpleAccent else HybridCyan
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) HybridCyan else Color.White.copy(alpha = 0.08f))
+                                    .background(if (selected) pickerTabBg else Color.White.copy(alpha = 0.08f))
                                     .clickable { songPickerTab = tabIdx }
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = label,
-                                    color = if (selected) Color.Black else Color.White,
+                                    color = if (selected) contrastContentColor(pickerTabBg) else Color.White,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 11.5.sp,
                                     maxLines = 1
@@ -2118,14 +2148,21 @@ private fun SyncSpeakerChannelSelectorRow(
         ) {
             SyncSpeakerChannel.entries.forEach { ch ->
                 val isSelected = ch == selected
+                val isSimpleMode = SimpleModeUiState.isEnabled
+                val chipBg = when {
+                    isSelected -> if (isSimpleMode) SimpleModeUiState.accentColor() else accentColor
+                    isSimpleMode -> SimpleModeUiState.elevatedSurfaceColor()
+                    else -> Color.White.copy(alpha = 0.08f)
+                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (isSelected) accentColor else Color.White.copy(alpha = 0.08f))
+                        .background(chipBg)
                         .border(
                             1.dp,
-                            if (isSelected) Color.White else Color.White.copy(alpha = 0.16f),
+                            if (isSelected) Color.White else if (isSimpleMode) SimpleModeUiState.dividerColor() else Color.White.copy(alpha = 0.16f),
                             RoundedCornerShape(10.dp)
                         )
                         .clickable { onSelect(ch) }
@@ -2134,7 +2171,7 @@ private fun SyncSpeakerChannelSelectorRow(
                 ) {
                     Text(
                         text = ch.shortLabel,
-                        color = if (isSelected) Color.Black else Color.White,
+                        color = if (isSelected) contrastContentColor(chipBg) else Color.White,
                         fontWeight = FontWeight.Black,
                         fontSize = 11.sp,
                         maxLines = 1
@@ -2151,6 +2188,7 @@ private fun SyncPartyReactionBar(
     onSendReaction: (String) -> Unit
 ) {
     val reactions = remember { listOf("🔥", "🎵", "💃", "🔊", "❤️") }
+    val isSimpleMode = SimpleModeUiState.isEnabled
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(5.dp)
@@ -2169,9 +2207,14 @@ private fun SyncPartyReactionBar(
                 Box(
                     modifier = Modifier
                         .weight(1f)
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                        .background(if (isSimpleMode) SimpleModeUiState.elevatedSurfaceColor() else Color.White.copy(alpha = 0.08f))
+                        .border(
+                            1.dp,
+                            if (isSimpleMode) SimpleModeUiState.dividerColor() else Color.White.copy(alpha = 0.16f),
+                            RoundedCornerShape(12.dp)
+                        )
                         .clickable { onSendReaction(emoji) }
                         .padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center
@@ -2192,6 +2235,7 @@ private fun SyncRadioQuickChip(
 ) {
     Row(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(50))
             .background(tint.copy(alpha = 0.14f))
             .border(1.dp, tint.copy(alpha = 0.55f), RoundedCornerShape(50))
@@ -2211,13 +2255,18 @@ private fun DiscoveredPartyCard(
     isHindi: Boolean,
     onJoinClick: () -> Unit
 ) {
+    val isSimpleMode = SimpleModeUiState.isEnabled
     val isBt = party.bluetoothDevice != null || party.transport.contains("Bluetooth", ignoreCase = true)
-    val accent = if (isBt) Color(0xFF448AFF) else HybridCyan
+    val accent = when {
+        isSimpleMode -> SimpleModeUiState.accentColor()
+        isBt -> Color(0xFF448AFF)
+        else -> HybridCyan
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF0E1D2D))
+            .background(if (isSimpleMode) SimpleModeUiState.surfaceColor() else Color(0xFF0E1D2D))
             .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
             .clickable(onClick = onJoinClick)
             .padding(12.dp),
@@ -2249,22 +2298,23 @@ private fun DiscoveredPartyCard(
             )
             Text(
                 text = "${party.transport} • ♪ ${party.currentTrackTitle}",
-                color = HybridEmerald,
+                color = if (isSimpleMode) SimpleModeUiState.secondaryTextColor() else HybridEmerald,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
         Spacer(modifier = Modifier.width(8.dp))
+        val connectBg = if (isSimpleMode) SimpleModeUiState.accentColor() else HybridEmerald
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(50))
-                .background(HybridEmerald)
+                .background(connectBg)
                 .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
             Text(
                 text = if (isHindi) "कनेक्ट" else "CONNECT",
-                color = Color.Black,
+                color = contrastContentColor(connectBg),
                 fontWeight = FontWeight.Black,
                 fontSize = 11.sp
             )
@@ -2279,32 +2329,34 @@ private fun BluetoothHostDeviceCard(
     isHindi: Boolean,
     onConnectClick: () -> Unit
 ) {
+    val isSimpleMode = SimpleModeUiState.isEnabled
     val devName = remember(device) { runCatching { device.name }.getOrNull().orEmpty().ifBlank { "Bluetooth Device" } }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF0E1A2D))
-            .border(1.dp, Color(0xFF448AFF).copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+            .background(if (isSimpleMode) SimpleModeUiState.surfaceColor() else Color(0xFF0E1A2D))
+            .border(1.dp, (if (isSimpleMode) SimpleModeUiState.accentColor() else Color(0xFF448AFF)).copy(alpha = 0.45f), RoundedCornerShape(16.dp))
             .clickable(onClick = onConnectClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Default.BluetoothAudio, contentDescription = null, tint = Color(0xFF82B1FF), modifier = Modifier.size(24.dp))
+        Icon(Icons.Default.BluetoothAudio, contentDescription = null, tint = if (isSimpleMode) SimpleModeUiState.accentColor() else Color(0xFF82B1FF), modifier = Modifier.size(24.dp))
         Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(text = devName, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp, maxLines = 1)
             Text(text = device.address, color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp)
         }
+        val btBtnBg = if (isSimpleMode) SimpleModeUiState.accentColor() else Color(0xFF448AFF)
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(50))
-                .background(Color(0xFF448AFF))
+                .background(btBtnBg)
                 .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
             Text(
                 text = if (isHindi) "सिंक करें" else "BT SYNC",
-                color = Color.White,
+                color = contrastContentColor(btBtnBg),
                 fontWeight = FontWeight.Black,
                 fontSize = 11.sp
             )
@@ -2370,7 +2422,12 @@ private fun InteractiveSyncRadarSystem(
         label = "sync_radar_pulse"
     )
 
-    val radarAccent = if (isHostMode) HybridEmerald else HybridCyan
+    val isSimpleMode = SimpleModeUiState.isEnabled
+    val radarAccent = when {
+        isSimpleMode -> SimpleModeUiState.accentColor()
+        isHostMode -> HybridEmerald
+        else -> HybridCyan
+    }
     val nodeAnglesDeg = remember { floatArrayOf(35f, 145f, 225f, 310f, 90f) }
     val nodeRadiusFracs = remember { floatArrayOf(0.64f, 0.70f, 0.62f, 0.72f, 0.56f) }
 
@@ -2378,7 +2435,7 @@ private fun InteractiveSyncRadarSystem(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF0A1626))
+            .background(if (isSimpleMode) SimpleModeUiState.surfaceColor() else Color(0xFF0A1626))
             .border(1.dp, radarAccent.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
             .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2479,7 +2536,7 @@ private fun InteractiveSyncRadarSystem(
                     Icon(
                         imageVector = if (isHostMode) Icons.Default.Podcasts else Icons.Default.Smartphone,
                         contentDescription = "This Phone",
-                        tint = Color.Black,
+                        tint = contrastContentColor(HybridEmerald),
                         modifier = Modifier.size(10.dp)
                     )
                 }
@@ -2497,19 +2554,26 @@ private fun InteractiveSyncRadarSystem(
                     Box(
                         modifier = Modifier
                             .offset(x = offsetX, y = offsetY)
-                            .size(16.dp)
+                            .size(30.dp)
                             .clip(CircleShape)
-                            .background(blipColor)
-                            .border(1.dp, Color.White, CircleShape)
                             .clickable { onPartyTap(party) },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = if (isBt) Icons.Default.BluetoothAudio else Icons.Default.PhoneAndroid,
-                            contentDescription = party.hostName,
-                            tint = if (isBt) Color.White else Color.Black,
-                            modifier = Modifier.size(9.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(blipColor)
+                                .border(1.dp, Color.White, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isBt) Icons.Default.BluetoothAudio else Icons.Default.PhoneAndroid,
+                                contentDescription = party.hostName,
+                                tint = contrastContentColor(blipColor),
+                                modifier = Modifier.size(9.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -2562,6 +2626,7 @@ private fun InteractiveSyncRadarSystem(
 
             Box(
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(50))
                     .background(radarAccent.copy(alpha = 0.16f))
                     .border(1.dp, radarAccent.copy(alpha = 0.6f), RoundedCornerShape(50))
@@ -2603,13 +2668,25 @@ private fun SyncCameraQrScannerBox(
     discoveredCount: Int = 0,
     modifier: Modifier = Modifier,
     onQrPayloadDecoded: (String) -> Unit = {},
-    onOpticalBarcodeLocked: () -> Unit
+    @Suppress("UNUSED_PARAMETER")
+    onOpticalBarcodeLocked: () -> Unit = {}
 ) {
     val currentOnQrDecoded by rememberUpdatedState(onQrPayloadDecoded)
-    @Suppress("UNUSED_VARIABLE")
-    val currentOnLocked by rememberUpdatedState(onOpticalBarcodeLocked)
     var torchEnabled by remember { mutableStateOf(false) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+
+    DisposableEffect(lifecycleOwner) {
+        onDispose {
+            runCatching { cameraRef?.cameraControl?.enableTorch(false) }
+            runCatching { boundProvider?.unbindAll() }
+            runCatching { analysisExecutor.shutdownNow() }
+            boundProvider = null
+            cameraRef = null
+        }
+    }
+
     val scanAnim = rememberInfiniteTransition(label = "qr_laser")
     val laserPos by scanAnim.animateFloat(
         initialValue = 0.08f,
@@ -2633,11 +2710,11 @@ private fun SyncCameraQrScannerBox(
                     implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                     scaleType = PreviewView.ScaleType.FILL_CENTER
                 }
-                val executor = Executors.newSingleThreadExecutor()
                 val future = ProcessCameraProvider.getInstance(ctx)
                 future.addListener({
                     runCatching {
                         val cameraProvider = future.get()
+                        boundProvider = cameraProvider
                         val preview = Preview.Builder().build().also {
                             it.setSurfaceProvider(previewView.surfaceProvider)
                         }
@@ -2645,7 +2722,7 @@ private fun SyncCameraQrScannerBox(
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                             .build()
                         var lastTriggerMs = 0L
-                        analysis.setAnalyzer(executor) { imageProxy ->
+                        analysis.setAnalyzer(analysisExecutor) { imageProxy ->
                             try {
                                 val now = System.currentTimeMillis()
                                 val decodedText = QrBarcodeDecoderHelper.decodeImageProxy(imageProxy)
@@ -2772,12 +2849,14 @@ private fun SyncRadioPermQuickFixStrip(
     onOpenWifi: () -> Unit,
     onOpenHotspot: () -> Unit
 ) {
+    val isSimpleMode = SimpleModeUiState.isEnabled
+    val resolvedAccent = if (isSimpleMode) SimpleModeUiState.accentColor() else accentColor
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF121C2E))
-            .border(1.dp, accentColor.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
+            .background(if (isSimpleMode) SimpleModeUiState.surfaceColor() else Color(0xFF121C2E))
+            .border(1.dp, resolvedAccent.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
@@ -2788,7 +2867,7 @@ private fun SyncRadioPermQuickFixStrip(
         ) {
             Text(
                 text = if (isHindi) "Wi-Fi, हॉटस्पॉट, ब्लूटूथ और अनुमतियाँ:" else "Wi-Fi, Hotspot, Bluetooth & Permissions:",
-                color = accentColor,
+                color = resolvedAccent,
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 11.sp,
                 modifier = Modifier.weight(1f),
@@ -2811,13 +2890,13 @@ private fun SyncRadioPermQuickFixStrip(
             if (hasMissingPerms) {
                 Surface(
                     onClick = onGrantPerms,
-                    color = accentColor,
+                    color = resolvedAccent,
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.testTag("sync_quick_grant_perms_chip")
                 ) {
                     Text(
                         text = if (isHindi) "सभी अनुमतियाँ दें" else "Allow Permissions",
-                        color = Color.Black,
+                        color = contrastContentColor(resolvedAccent),
                         fontWeight = FontWeight.Black,
                         fontSize = 11.sp,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)

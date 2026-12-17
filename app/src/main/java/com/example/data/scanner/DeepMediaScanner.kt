@@ -99,15 +99,26 @@ object DeepMediaScanner {
     private var ramAudioCache: List<MediaItem> = emptyList()
 
     private val bitmapCache: LruCache<String, Bitmap> = object : LruCache<String, Bitmap>(160) {}
-    private val unextractablePaths = java.util.Collections.synchronizedSet(HashSet<String>())
+    // Stores (failCount, lastFailMs) so transient permission/busy failures retry automatically after a short cooldown
+    private val failedExtractCooldown = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
+    // Maps discovered local file paths back to their MediaStore content:// Uri for instant OS thumbnail cache lookups
+    private val pathToMediaStoreUri = java.util.concurrent.ConcurrentHashMap<String, Uri>()
 
-    // Limits concurrent heavy frame decodes so scrolling stays 120fps smooth
-    private val thumbnailDecodeSemaphore = Semaphore(permits = 2)
+    // Limits concurrent heavy MediaMetadataRetriever decodes so scrolling & thumbnails stay 120fps smooth
+    private val thumbnailDecodeSemaphore = Semaphore(permits = 3)
+    private val mediaProviderThumbSemaphore = Semaphore(permits = 4)
 
-    fun getCachedBitmap(path: String): Bitmap? = bitmapCache.get(path)
+    fun getCachedBitmap(path: String): Bitmap? = bitmapCache.get(path)?.takeIf { !it.isRecycled }
 
     fun putCachedBitmap(path: String, bitmap: Bitmap) {
-        bitmapCache.put(path, bitmap)
+        if (!bitmap.isRecycled) {
+            bitmapCache.put(path, bitmap)
+            failedExtractCooldown.remove(path)
+        }
+    }
+
+    fun clearFailedThumbnailCooldowns() {
+        failedExtractCooldown.clear()
     }
 
     fun configureForDevice(context: Context) {
@@ -120,11 +131,12 @@ object DeepMediaScanner {
 
     fun trimMemory(level: Int) {
         try {
-            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND || level >= 10) {
+            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
                 bitmapCache.evictAll()
-                unextractablePaths.clear()
-            } else {
-                bitmapCache.trimToSize((bitmapCache.maxSize() / 3).coerceAtLeast(16))
+                failedExtractCooldown.clear()
+            } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+                bitmapCache.trimToSize((bitmapCache.maxSize() / 2).coerceAtLeast(24))
+                failedExtractCooldown.clear()
             }
         } catch (_: Throwable) {
         }
@@ -133,158 +145,385 @@ object DeepMediaScanner {
     fun invalidateMemoryCache() {
         ramVideoCache = emptyList()
         ramAudioCache = emptyList()
+        failedExtractCooldown.clear()
     }
 
     private fun downscaleForSmoothUi(src: Bitmap?, isVideo: Boolean): Bitmap? {
-        if (src == null) return null
-        val maxW = if (isVideo) 240 else 180
-        val maxH = if (isVideo) 136 else 180
+        if (src == null || src.isRecycled) return null
+        val maxW = if (isVideo) 320 else 200
+        val maxH = if (isVideo) 180 else 200
         if (src.width <= 0 || src.height <= 0 || (src.width <= maxW && src.height <= maxH)) return src
         return try {
             val ratio = minOf(maxW.toFloat() / src.width.toFloat(), maxH.toFloat() / src.height.toFloat())
             val targetW = (src.width * ratio).toInt().coerceAtLeast(1)
             val targetH = (src.height * ratio).toInt().coerceAtLeast(1)
             val scaled = Bitmap.createScaledBitmap(src, targetW, targetH, true)
-            if (scaled !== src) src.recycle()
+            if (scaled !== src && !src.isRecycled) src.recycle()
             scaled
         } catch (_: Throwable) {
-            src
+            if (!src.isRecycled) src else null
         }
     }
 
-    suspend fun loadOrExtractBitmap(path: String, isVideo: Boolean, context: Context? = appContextRef): Bitmap? =
-        withContext(Dispatchers.IO) {
-            if (path.isBlank() || path.startsWith("http") || unextractablePaths.contains(path)) return@withContext null
-            bitmapCache.get(path)?.let { return@withContext it }
+    private fun resolveMediaStoreUri(context: Context, path: String, isVideo: Boolean, mediaId: String?): Uri? {
+        if (path.startsWith("content://", ignoreCase = true)) {
+            return try { Uri.parse(path) } catch (_: Throwable) { null }
+        }
+        pathToMediaStoreUri[path]?.let { return it }
 
-            thumbnailDecodeSemaphore.withPermit {
-                bitmapCache.get(path)?.let { return@withPermit it }
-                if (unextractablePaths.contains(path)) return@withPermit null
+        val prefix = if (isVideo) "vid_" else "aud_"
+        if (!mediaId.isNullOrBlank() && mediaId.startsWith(prefix)) {
+            val numericId = mediaId.removePrefix(prefix).toLongOrNull()
+            if (numericId != null && numericId > 0L) {
+                val baseUri = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                val built = ContentUris.withAppendedId(baseUri, numericId)
+                pathToMediaStoreUri[path] = built
+                return built
+            }
+        }
 
-                val ctx = context ?: appContextRef
-                var extracted: Bitmap? = null
+        // Fallback lookup in MediaStore by _DATA so even Snapshot / Direct-Scan items get fast OS thumbnails
+        try {
+            val tableUri = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            val proj = arrayOf(MediaStore.MediaColumns._ID)
+            context.contentResolver.query(
+                tableUri,
+                proj,
+                "${MediaStore.MediaColumns.DATA} = ?",
+                arrayOf(path),
+                null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val idCol = c.getColumnIndex(MediaStore.MediaColumns._ID)
+                    if (idCol >= 0) {
+                        val rowId = c.getLong(idCol)
+                        if (rowId > 0L) {
+                            val resolved = ContentUris.withAppendedId(tableUri, rowId)
+                            pathToMediaStoreUri[path] = resolved
+                            return resolved
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return null
+    }
 
-                if (ctx != null && path.startsWith("content://")) {
-                    val uri = Uri.parse(path)
+    /**
+     * Ultra-fast (<0.05ms) 6x6 pixel grid check to detect pure black or flat fade-in intro frames
+     * (common on 8K/4K/WebM YouTube & SnapTube downloads at t=0s).
+     */
+    private fun isLikelyBlackOrSolidFrame(bmp: Bitmap?): Boolean {
+        if (bmp == null || bmp.isRecycled || bmp.width <= 4 || bmp.height <= 4) return true
+        return try {
+            var maxLum = 0
+            var minLum = 255
+            var brightPixels = 0
+            val w = bmp.width
+            val h = bmp.height
+            for (gx in 1..6) {
+                val px = ((w * gx) / 7).coerceIn(0, w - 1)
+                for (gy in 1..6) {
+                    val py = ((h * gy) / 7).coerceIn(0, h - 1)
+                    val pixel = bmp.getPixel(px, py)
+                    val r = (pixel ushr 16) and 0xFF
+                    val g = (pixel ushr 8) and 0xFF
+                    val b = pixel and 0xFF
+                    val lum = (r * 299 + g * 587 + b * 114) / 1000
+                    if (lum > maxLum) maxLum = lum
+                    if (lum < minLum) minLum = lum
+                    if (lum > 18) brightPixels++
+                }
+            }
+            maxLum <= 16 || (brightPixels <= 2 && (maxLum - minLum) <= 14)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun extractVideoFrameViaRetriever(retriever: MediaMetadataRetriever): Bitmap? {
+        val durationMs = try {
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Throwable) {
+            0L
+        }
+        val durUs = if (durationMs > 0L) durationMs * 1000L else 0L
+        val candidateTimesUs = buildList {
+            if (durUs > 8_000_000L) {
+                add((durUs * 18L / 100L).coerceIn(2_000_000L, 18_000_000L))
+                add(6_000_000L)
+                add(3_000_000L)
+                add(1_500_000L)
+                add((durUs * 35L / 100L).coerceAtMost(35_000_000L))
+            } else if (durUs > 0L) {
+                if (durUs > 3_500_000L) add(3_000_000L)
+                if (durUs > 1_800_000L) add(1_500_000L)
+                add((durUs / 2L).coerceAtLeast(250_000L))
+            } else {
+                add(3_000_000L)
+                add(6_000_000L)
+                add(1_500_000L)
+            }
+            add(500_000L)
+            add(0L)
+            add(-1L)
+        }.distinct()
+
+        var darkFallback: Bitmap? = null
+
+        fun acceptOrHoldDark(candidate: Bitmap?): Bitmap? {
+            if (candidate == null || candidate.isRecycled || candidate.width <= 0 || candidate.height <= 0) {
+                return null
+            }
+            if (!isLikelyBlackOrSolidFrame(candidate)) {
+                if (darkFallback != null && darkFallback !== candidate && !darkFallback!!.isRecycled) {
+                    try { darkFallback?.recycle() } catch (_: Throwable) {}
+                }
+                return candidate
+            }
+            if (darkFallback == null) {
+                darkFallback = candidate
+            } else if (candidate !== darkFallback && !candidate.isRecycled) {
+                try { candidate.recycle() } catch (_: Throwable) {}
+            }
+            return null
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            for (tUs in candidateTimesUs) {
+                try {
+                    val scaled = retriever.getScaledFrameAtTime(
+                        tUs,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        320,
+                        180
+                    )
+                    acceptOrHoldDark(scaled)?.let { return it }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        // Some OEM MediaTek / Snapdragon / ColorOS decoders fail getScaledFrameAtTime on 4K WebM / 8K HDR MP4
+        // while unscaled getFrameAtTime succeeds cleanly.
+        for (tUs in candidateTimesUs) {
+            try {
+                val frame = if (tUs < 0L) {
+                    retriever.getFrameAtTime()
+                } else {
+                    retriever.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }
+                acceptOrHoldDark(frame)?.let { return it }
+            } catch (_: Throwable) {
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val probeIndices = intArrayOf(30, 15, 5, 0)
+            for (idx in probeIndices) {
+                try {
+                    val frameAt = retriever.getFrameAtIndex(idx)
+                    acceptOrHoldDark(frameAt)?.let { return it }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        return darkFallback
+    }
+
+    suspend fun loadOrExtractBitmap(
+        path: String,
+        isVideo: Boolean,
+        context: Context? = appContextRef,
+        mediaId: String? = null
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        if (path.isBlank() || path.startsWith("http")) return@withContext null
+        bitmapCache.get(path)?.takeIf { !it.isRecycled }?.let { cached ->
+            if (!isVideo || !isLikelyBlackOrSolidFrame(cached)) {
+                return@withContext cached
+            }
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val prevFail = failedExtractCooldown[path]
+        if (prevFail != null) {
+            val (fails, lastFailMs) = prevFail
+            if (fails >= 3 && (nowMs - lastFailMs) < 30_000L) return@withContext null
+            if (fails in 1..2 && (nowMs - lastFailMs) < 3_000L) return@withContext null
+        }
+
+        val ctx = context ?: appContextRef
+        val resolvedUri = if (ctx != null) resolveMediaStoreUri(ctx, path, isVideo, mediaId) else null
+        var fallbackDarkBitmap: Bitmap? = null
+
+        // Stage 1: Fast OS MediaProvider thumbnail lookup (instant cached frame for 8K/4K/WebM/MP4 on Android 6-17)
+        if (ctx != null && resolvedUri != null) {
+            val fastThumb = mediaProviderThumbSemaphore.withPermit {
+                bitmapCache.get(path)?.takeIf { !it.isRecycled && (!isVideo || !isLikelyBlackOrSolidFrame(it)) }
+                    ?.let { return@withPermit it }
+                kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                    var loaded: Bitmap? = null
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         try {
-                            extracted = ctx.contentResolver.loadThumbnail(
-                                uri,
-                                if (isVideo) Size(240, 136) else Size(180, 180),
+                            loaded = ctx.contentResolver.loadThumbnail(
+                                resolvedUri,
+                                if (isVideo) Size(320, 180) else Size(200, 200),
                                 null
                             )
                         } catch (_: Throwable) {
                         }
-                    }
-                    if (extracted == null) {
-                        val retriever = MediaMetadataRetriever()
+                    } else if (isVideo) {
                         try {
-                            retriever.setDataSource(ctx, uri)
-                            if (isVideo) {
-                                extracted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                                    retriever.getScaledFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 240, 136)
-                                } else {
-                                    retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                                }
-                            } else {
-                                val pic = retriever.embeddedPicture
-                                if (pic != null && pic.isNotEmpty()) {
-                                    val opts = BitmapFactory.Options().apply {
-                                        inSampleSize = 2
-                                        inPreferredConfig = Bitmap.Config.RGB_565
-                                    }
-                                    extracted = BitmapFactory.decodeByteArray(pic, 0, pic.size, opts)
-                                }
+                            val rowId = ContentUris.parseId(resolvedUri)
+                            if (rowId > 0L) {
+                                @Suppress("DEPRECATION")
+                                loaded = MediaStore.Video.Thumbnails.getThumbnail(
+                                    ctx.contentResolver,
+                                    rowId,
+                                    MediaStore.Video.Thumbnails.MINI_KIND,
+                                    null
+                                )
                             }
                         } catch (_: Throwable) {
-                        } finally {
-                            try {
-                                retriever.release()
-                            } catch (_: Throwable) {
-                            }
                         }
                     }
+                    downscaleForSmoothUi(loaded, isVideo)
+                }
+            }
+            if (fastThumb != null && !fastThumb.isRecycled) {
+                if (!isVideo || !isLikelyBlackOrSolidFrame(fastThumb)) {
+                    bitmapCache.put(path, fastThumb)
+                    failedExtractCooldown.remove(path)
+                    return@withContext fastThumb
                 } else {
-                    val file = File(path)
-                    if (file.exists() && file.length() > 256L) {
-                        if (isVideo) {
-                            try {
-                                @Suppress("DEPRECATION")
-                                extracted = ThumbnailUtils.createVideoThumbnail(
-                                    file.absolutePath,
-                                    MediaStore.Images.Thumbnails.MINI_KIND
-                                )
-                            } catch (_: Throwable) {
+                    fallbackDarkBitmap = fastThumb
+                }
+            }
+        }
+
+        // Stage 2 & 3: Direct File / FD / ContentResolver ThumbnailUtils + Multi-Timestamp MediaMetadataRetriever
+        thumbnailDecodeSemaphore.withPermit {
+            bitmapCache.get(path)?.takeIf { !it.isRecycled && (!isVideo || !isLikelyBlackOrSolidFrame(it)) }
+                ?.let {
+                    if (fallbackDarkBitmap != null && fallbackDarkBitmap !== it && !fallbackDarkBitmap!!.isRecycled) {
+                        try { fallbackDarkBitmap?.recycle() } catch (_: Throwable) {}
+                    }
+                    return@withPermit it
+                }
+
+            val decoded = kotlinx.coroutines.withTimeoutOrNull(5_500L) {
+                var extracted: Bitmap? = null
+                val file = if (!path.startsWith("content://", ignoreCase = true)) File(path) else null
+                val fileReadable = file != null && try { file.exists() && file.length() > 256L } catch (_: Throwable) { false }
+
+                if (isVideo && fileReadable) {
+                    try {
+                        val tu = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            ThumbnailUtils.createVideoThumbnail(file, Size(320, 180), null)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            ThumbnailUtils.createVideoThumbnail(file.absolutePath, MediaStore.Images.Thumbnails.MINI_KIND)
+                        }
+                        if (tu != null && !tu.isRecycled) {
+                            if (!isLikelyBlackOrSolidFrame(tu)) {
+                                extracted = tu
+                            } else if (fallbackDarkBitmap == null) {
+                                fallbackDarkBitmap = tu
+                            } else {
+                                try { tu.recycle() } catch (_: Throwable) {}
                             }
                         }
-                        if (extracted == null) {
-                            val retriever = MediaMetadataRetriever()
-                            try {
-                                try {
-                                    retriever.setDataSource(file.absolutePath)
-                                } catch (_: Throwable) {
-                                    java.io.FileInputStream(file).use { fis ->
-                                        retriever.setDataSource(fis.fd, 0L, file.length())
-                                    }
+                    } catch (_: Throwable) {
+                    }
+                }
+
+                // Helper to probe a single MediaMetadataRetriever data source cleanly
+                fun tryExtractWithSource(bindSource: (MediaMetadataRetriever) -> Unit): Bitmap? {
+                    val retriever = MediaMetadataRetriever()
+                    return try {
+                        bindSource(retriever)
+                        if (isVideo) {
+                            extractVideoFrameViaRetriever(retriever)
+                        } else {
+                            val pic = retriever.embeddedPicture
+                            if (pic != null && pic.isNotEmpty()) {
+                                val opts = BitmapFactory.Options().apply {
+                                    inSampleSize = 2
+                                    inPreferredConfig = Bitmap.Config.RGB_565
                                 }
-                                if (isVideo) {
-                                    extracted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                                        retriever.getScaledFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 240, 136)
-                                            ?: retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 240, 136)
-                                            ?: retriever.getFrameAtTime(0L)
-                                    } else {
-                                        retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                                            ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                                            ?: retriever.getFrameAtTime(0L)
-                                    }
-                                } else {
-                                    val pic = retriever.embeddedPicture
-                                    if (pic != null && pic.isNotEmpty()) {
-                                        val opts = BitmapFactory.Options().apply {
-                                            inSampleSize = 2
-                                            inPreferredConfig = Bitmap.Config.RGB_565
-                                        }
-                                        extracted = BitmapFactory.decodeByteArray(pic, 0, pic.size, opts)
-                                    }
-                                }
-                            } catch (_: Throwable) {
-                                // Final fallback via raw FileDescriptor if setDataSource(path) accepted path but failed during extract
-                                if (isVideo && extracted == null) {
-                                    val fdRetriever = MediaMetadataRetriever()
-                                    try {
-                                        java.io.FileInputStream(file).use { fis ->
-                                            fdRetriever.setDataSource(fis.fd, 0L, file.length())
-                                        }
-                                        extracted = fdRetriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                                            ?: fdRetriever.getFrameAtTime(0L)
-                                    } catch (_: Throwable) {
-                                    } finally {
-                                        try { fdRetriever.release() } catch (_: Throwable) {}
-                                    }
-                                }
-                            } finally {
-                                try {
-                                    retriever.release()
-                                } catch (_: Throwable) {
-                                }
+                                BitmapFactory.decodeByteArray(pic, 0, pic.size, opts)
+                            } else {
+                                null
                             }
+                        }
+                    } catch (_: Throwable) {
+                        null
+                    } finally {
+                        try { retriever.release() } catch (_: Throwable) {}
+                    }
+                }
+
+                // Try direct readable File first (fastest & avoids FUSE black frames on 4K/8K WebM/MP4),
+                // then FileDescriptor, then ContentResolver URI, then PFD.
+                if (extracted == null && fileReadable) {
+                    val candidate = tryExtractWithSource { it.setDataSource(file!!.absolutePath) }
+                        ?: tryExtractWithSource {
+                            java.io.FileInputStream(file!!).use { fis ->
+                                it.setDataSource(fis.fd, 0L, file.length())
+                            }
+                        }
+                    if (candidate != null && !candidate.isRecycled) {
+                        if (!isVideo || !isLikelyBlackOrSolidFrame(candidate)) {
+                            extracted = candidate
+                        } else if (fallbackDarkBitmap == null) {
+                            fallbackDarkBitmap = candidate
+                        } else {
+                            try { candidate.recycle() } catch (_: Throwable) {}
                         }
                     }
                 }
 
-                val scaled = downscaleForSmoothUi(extracted, isVideo)
-                if (scaled != null) {
-                    try {
-                        bitmapCache.put(path, scaled)
-                    } catch (_: Throwable) {
+                if (extracted == null && ctx != null && resolvedUri != null) {
+                    val candidate = tryExtractWithSource { it.setDataSource(ctx, resolvedUri) }
+                        ?: tryExtractWithSource { r ->
+                            ctx.contentResolver.openFileDescriptor(resolvedUri, "r")?.use { pfd ->
+                                r.setDataSource(pfd.fileDescriptor)
+                            } ?: throw IllegalStateException("No PFD")
+                        }
+                    if (candidate != null && !candidate.isRecycled) {
+                        if (!isVideo || !isLikelyBlackOrSolidFrame(candidate)) {
+                            extracted = candidate
+                        } else if (fallbackDarkBitmap == null) {
+                            fallbackDarkBitmap = candidate
+                        } else {
+                            try { candidate.recycle() } catch (_: Throwable) {}
+                        }
                     }
-                } else {
-                    if (unextractablePaths.size > 500) unextractablePaths.clear()
-                    unextractablePaths.add(path)
                 }
-                scaled
+
+                if (extracted != null && !extracted!!.isRecycled) {
+                    if (fallbackDarkBitmap != null && fallbackDarkBitmap !== extracted && !fallbackDarkBitmap!!.isRecycled) {
+                        try { fallbackDarkBitmap?.recycle() } catch (_: Throwable) {}
+                    }
+                    downscaleForSmoothUi(extracted, isVideo)
+                } else {
+                    downscaleForSmoothUi(fallbackDarkBitmap, isVideo)
+                }
             }
+
+            if (decoded != null && !decoded.isRecycled) {
+                try {
+                    bitmapCache.put(path, decoded)
+                    failedExtractCooldown.remove(path)
+                } catch (_: Throwable) {
+                }
+            } else {
+                val prevCount = failedExtractCooldown[path]?.first ?: 0
+                if (failedExtractCooldown.size > 600) failedExtractCooldown.clear()
+                failedExtractCooldown[path] = (prevCount + 1) to System.currentTimeMillis()
+            }
+            decoded
         }
+    }
 
     private fun purgeLegacyDummySnapshot(context: Context) {
         try {
@@ -485,6 +724,7 @@ object DeepMediaScanner {
     suspend fun scanFastMediaStoreFirst(context: Context, isVideo: Boolean): List<MediaItem> = withContext(Dispatchers.IO) {
         appContextRef = context.applicationContext
         purgeLegacyDummySnapshot(context)
+        failedExtractCooldown.clear()
 
         val discoveredMap = LinkedHashMap<String, MediaItem>()
         val mediaStoreList = queryMediaStore(context, isVideo)
@@ -523,6 +763,7 @@ object DeepMediaScanner {
     suspend fun scanAndSyncMedia(context: Context, isVideo: Boolean): List<MediaItem> = withContext(Dispatchers.IO) {
         appContextRef = context.applicationContext
         purgeLegacyDummySnapshot(context)
+        failedExtractCooldown.clear()
 
         val discoveredMap = LinkedHashMap<String, MediaItem>()
         val indexedCanonicalPaths = HashSet<String>()
@@ -1265,6 +1506,7 @@ object DeepMediaScanner {
                         } else {
                             contentUri.toString()
                         }
+                        pathToMediaStoreUri[playablePath] = contentUri
 
                         val displayName = (if (displayCol >= 0) c.getString(displayCol) else null) ?: ""
                         val duration = if (durCol >= 0) c.getLong(durCol).coerceAtLeast(0L) else 0L

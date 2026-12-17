@@ -467,6 +467,32 @@ object WifiDirectTransferEngine {
         }
     }
 
+    fun clearBluetoothDiscoveryCache() {
+        discoveredBtCache.clear()
+        discoveredBleSharePsmCache.clear()
+        discoveredBleShareNameCache.clear()
+        discoveredBleShareRoleCache.clear()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun isLikelyPhoneBtShareDevice(device: BluetoothDevice): Boolean {
+        val addr = runCatching { device.address }.getOrNull().orEmpty()
+        if (addr.isNotBlank() && discoveredBleShareNameCache.containsKey(addr)) return true
+        val lowerName = runCatching { device.name }.getOrNull().orEmpty().trim().lowercase()
+        val peripheralKeywords = listOf(
+            "watch", "band", "buds", "airpods", "earbud", "earphone", "headphone", "headset",
+            "tws", "speaker", "soundbar", "homepod", "tv", "bravia", "firetv", "carplay",
+            "car ", "car_", "mouse", "keyboard", "laptop", "macbook", "desktop", "printer"
+        )
+        if (lowerName.isNotBlank() && peripheralKeywords.any { lowerName.contains(it) }) {
+            return false
+        }
+        val major = runCatching { device.bluetoothClass?.majorDeviceClass }.getOrNull() ?: return true
+        return major == android.bluetooth.BluetoothClass.Device.Major.PHONE ||
+            major == android.bluetooth.BluetoothClass.Device.Major.UNCATEGORIZED ||
+            major == android.bluetooth.BluetoothClass.Device.Major.MISC
+    }
+
     @SuppressLint("MissingPermission")
     suspend fun scanBluetoothDevicesForRadar(
         context: Context,
@@ -476,9 +502,10 @@ object WifiDirectTransferEngine {
         val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         val adapter = bm?.adapter ?: return@withContext
 
-        // 1. Immediately surface paired Bluetooth phones
+        // 1. Immediately surface paired Bluetooth phones (filtering out earbuds/watches/PCs)
         runCatching {
             adapter.bondedDevices?.forEach { dev ->
+                if (!isLikelyPhoneBtShareDevice(dev)) return@forEach
                 val addr = dev.address.orEmpty()
                 val name = runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Phone ($addr)" }
                 if (addr.isNotBlank()) {
@@ -500,6 +527,7 @@ object WifiDirectTransferEngine {
 
         // 2. Also surface any cached ACTION_FOUND nearby Bluetooth phones
         discoveredBtCache.values.forEach { dev ->
+            if (!isLikelyPhoneBtShareDevice(dev)) return@forEach
             val addr = dev.address.orEmpty()
             val name = runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Phone ($addr)" }
             if (addr.isNotBlank()) {
@@ -582,6 +610,7 @@ object WifiDirectTransferEngine {
             repeat(6) {
                 delay(450L)
                 discoveredBtCache.values.forEach { dev ->
+                    if (!isLikelyPhoneBtShareDevice(dev)) return@forEach
                     val addr = dev.address.orEmpty()
                     val name = discoveredBleShareNameCache[addr]
                         ?: runCatching { dev.name }.getOrNull().orEmpty().ifBlank { "Phone ($addr)" }
@@ -793,17 +822,18 @@ object WifiDirectTransferEngine {
             }
         }
 
-        // 2. HTTP Share URL payload: http://192.168.x.x:49220?peer=Name&tcp=49218
+        // 2. HTTP Share URL payload: http://192.168.x.x:49220?peer=Name&tcp=49218&ble=128
         if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
             return try {
                 val uri = Uri.parse(trimmed)
                 val host = uri.host ?: return null
-                if (host in ownIps) return null
+                val blePsm = uri.getQueryParameter("ble")?.toIntOrNull() ?: 0
+                if (host in ownIps && blePsm <= 0) return null
                 val peerName = uri.getQueryParameter("peer")?.let {
                     URLDecoder.decode(it, "UTF-8")
                 } ?: "Receiver ($host)"
                 val tcpPort = uri.getQueryParameter("tcp")?.toIntOrNull() ?: DEFAULT_PORT
-                DiscoveredPeerDevice(peerName, host, tcpPort, "QR URL")
+                DiscoveredPeerDevice(peerName, host, tcpPort, "QR URL", bleL2capPsm = blePsm)
             } catch (_: Exception) {
                 null
             }
@@ -1152,7 +1182,8 @@ object WifiDirectTransferEngine {
         val buffer = ByteArray(CHUNK_BUFFER_SIZE)
         for (i in 0 until count) {
             val rawName = input.readUTF()
-            val totalSize = input.readLong().coerceAtLeast(1L)
+            val totalSize = input.readLong()
+            if (totalSize <= 0L) continue
             val cleanLeaf = File(rawName.replace('\\', '/')).name
                 .replace(Regex("[\\r\\n\\t:*?\"<>|]"), "_")
                 .trim()
@@ -1373,7 +1404,9 @@ object WifiDirectTransferEngine {
                             } catch (_: Exception) {
                                 continue
                             } ?: continue
-                            handleBtShareSocket(l2capSock)
+                            launch(Dispatchers.IO) {
+                                handleBtShareSocket(l2capSock)
+                            }
                         }
                     }
 
@@ -1383,7 +1416,9 @@ object WifiDirectTransferEngine {
                         } catch (_: Exception) {
                             continue
                         } ?: continue
-                        handleBtShareSocket(btSocket)
+                        launch(Dispatchers.IO) {
+                            handleBtShareSocket(btSocket)
+                        }
                     }
                     l2capJob.cancel()
                 }
@@ -1413,7 +1448,7 @@ object WifiDirectTransferEngine {
         onFileProgress: (fileName: String, transferred: Long, total: Long, speedMbPerSec: Float) -> Unit,
         onFileSaved: (File) -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
-        // 1. If the user didn't explicitly tap a Bluetooth-only card, try fast parallel TCP first across QR IP + DHCP gateways
+        // 1. If the user didn't explicitly tap a Bluetooth-only card, probe all candidate IPs in parallel first (~300ms)
         val isExplicitBluetooth = senderPeer.bluetoothDevice != null || senderPeer.ipAddress.startsWith("bt://")
         if (!isExplicitBluetooth) {
             val allLocalIps = (getAllLocalLanIps(context) + localIp).toSet()
@@ -1424,11 +1459,19 @@ object WifiDirectTransferEngine {
             getPriorityDiscoveryTargets(context, localIp).take(6).forEach { gw ->
                 if (gw !in allLocalIps) candidateIps.add(gw)
             }
-            for (ip in candidateIps) {
+            val targetPort = senderPeer.port.takeIf { it > 0 } ?: port
+            val reachableIp = coroutineScope {
+                candidateIps.map { ip ->
+                    async(Dispatchers.IO) {
+                        if (probeSinglePeerViaTcp(ip, targetPort) != null) ip else null
+                    }
+                }.awaitAll().firstOrNull { it != null }
+            }
+            if (reachableIp != null) {
                 val tcpOk = tryPullStreamOverTcp(
                     context = context,
-                    targetIp = ip,
-                    port = senderPeer.port.takeIf { it > 0 } ?: port,
+                    targetIp = reachableIp,
+                    port = targetPort,
                     receiverDeviceName = receiverDeviceName,
                     fallbackSenderName = senderPeer.deviceName,
                     onClientConnected = onClientConnected,
@@ -1894,7 +1937,9 @@ object WifiDirectTransferEngine {
                             } catch (_: Exception) {
                                 continue
                             } ?: continue
-                            handleBtReceiveSocket(sock)
+                            launch(Dispatchers.IO) {
+                                handleBtReceiveSocket(sock)
+                            }
                         }
                     }
 
@@ -1904,7 +1949,9 @@ object WifiDirectTransferEngine {
                         } catch (_: Exception) {
                             continue
                         } ?: continue
-                        handleBtReceiveSocket(btSocket)
+                        launch(Dispatchers.IO) {
+                            handleBtReceiveSocket(btSocket)
+                        }
                     }
                     l2capJob.cancel()
                 }
@@ -1983,11 +2030,12 @@ object WifiDirectTransferEngine {
                     }.takeIf { it.exists() && it.canWrite() }
                         ?: (context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir)
 
-                    val count = input.readInt().coerceIn(1, 500)
+                    val count = input.readInt().coerceIn(0, 500)
                     val buffer = ByteArray(CHUNK_BUFFER_SIZE)
                     for (i in 0 until count) {
                         val rawName = input.readUTF()
-                        val totalSize = input.readLong().coerceAtLeast(1L)
+                        val totalSize = input.readLong()
+                        if (totalSize <= 0L) continue
                         // Sanitize incoming filename to prevent path traversal and auto-deduplicate collisions
                         val cleanLeaf = File(rawName.replace('\\', '/')).name
                             .replace(Regex("[\\r\\n\\t:*?\"<>|]"), "_")
@@ -2106,10 +2154,23 @@ object WifiDirectTransferEngine {
             val parts = requestLine.split(" ")
             val path = parts.getOrNull(1) ?: "/"
 
-            // Consume headers
+            // Consume headers & capture optional Range header
+            var rangeHeader: String? = null
             while (true) {
                 val line = reader.readLine()
                 if (line.isNullOrEmpty()) break
+                if (line.startsWith("Range:", ignoreCase = true)) {
+                    rangeHeader = line.substringAfter(":").trim()
+                }
+            }
+
+            fun escapeHtml(text: String): String {
+                return text
+                    .replace("&", "&amp;")
+                    .replace("<", "&lt;")
+                    .replace(">", "&gt;")
+                    .replace("\"", "&quot;")
+                    .replace("'", "&#39;")
             }
 
             val out = BufferedOutputStream(client.getOutputStream(), CHUNK_BUFFER_SIZE)
@@ -2130,27 +2191,63 @@ object WifiDirectTransferEngine {
                         else -> null
                     }
                     if (streamPair != null) {
-                        val (inputStream, contentLen) = streamPair
+                        val (inputStream, totalLen) = streamPair
                         withContext(Dispatchers.Main) {
                             onBrowserClientConnected(clientIp, media.cleanTitle)
                         }
                         val safeName = (directFile?.name ?: "${media.cleanTitle.replace(Regex("[^a-zA-Z0-9 _.-]"), "_")}.${if (media.isVideo) "mp4" else "mp3"}")
                             .replace("\"", "")
+
+                        var rangeStart = 0L
+                        var rangeEnd = if (totalLen > 0L) totalLen - 1L else -1L
+                        var isPartial = false
+                        if (rangeHeader != null && rangeHeader.startsWith("bytes=") && totalLen > 0L) {
+                            val spec = rangeHeader.removePrefix("bytes=").substringBefore(",").trim()
+                            val startParsed = spec.substringBefore("-").trim().toLongOrNull() ?: 0L
+                            val endParsed = spec.substringAfter("-", "").trim().toLongOrNull() ?: (totalLen - 1L)
+                            rangeStart = startParsed.coerceIn(0L, (totalLen - 1L).coerceAtLeast(0L))
+                            rangeEnd = endParsed.coerceIn(rangeStart, (totalLen - 1L).coerceAtLeast(rangeStart))
+                            isPartial = true
+                        }
+
                         val headers = buildString {
-                            append("HTTP/1.1 200 OK\r\n")
+                            if (isPartial && totalLen > 0L) {
+                                val sliceLen = (rangeEnd - rangeStart + 1L).coerceAtLeast(0L)
+                                append("HTTP/1.1 206 Partial Content\r\n")
+                                append("Content-Range: bytes $rangeStart-$rangeEnd/$totalLen\r\n")
+                                append("Content-Length: $sliceLen\r\n")
+                            } else {
+                                append("HTTP/1.1 200 OK\r\n")
+                                if (totalLen > 0L) append("Content-Length: $totalLen\r\n")
+                            }
                             append("Content-Type: $mime\r\n")
-                            if (contentLen > 0L) append("Content-Length: $contentLen\r\n")
+                            append("Accept-Ranges: bytes\r\n")
                             append("Content-Disposition: attachment; filename=\"$safeName\"\r\n")
                             append("Access-Control-Allow-Origin: *\r\n")
                             append("Connection: close\r\n\r\n")
                         }
                         out.write(headers.toByteArray(Charsets.UTF_8))
                         val buf = ByteArray(CHUNK_BUFFER_SIZE)
-                        inputStream.use { fis ->
-                            while (true) {
-                                val r = fis.read(buf)
+                        inputStream.use { rawFis ->
+                            if (rangeStart > 0L) {
+                                var skipped = 0L
+                                while (skipped < rangeStart) {
+                                    val s = rawFis.skip(rangeStart - skipped)
+                                    if (s <= 0L) {
+                                        if (rawFis.read() == -1) break
+                                        skipped++
+                                    } else {
+                                        skipped += s
+                                    }
+                                }
+                            }
+                            var remaining = if (totalLen > 0L) (rangeEnd - rangeStart + 1L) else Long.MAX_VALUE
+                            while (remaining > 0L) {
+                                val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                                val r = rawFis.read(buf, 0, toRead)
                                 if (r <= 0) break
                                 out.write(buf, 0, r)
+                                if (remaining != Long.MAX_VALUE) remaining -= r
                             }
                         }
                         out.flush()
@@ -2166,11 +2263,12 @@ object WifiDirectTransferEngine {
                 }
             }
 
+            val safeSender = escapeHtml(senderDeviceName)
             // Render sleek dark-glass HTML download portal for any phone scanning the QR code
             val html = buildString {
                 append("<!DOCTYPE html><html><head><meta charset='utf-8'>")
                 append("<meta name='viewport' content='width=device-width,initial-scale=1'>")
-                append("<title>Hybrid Share • $senderDeviceName</title>")
+                append("<title>Hybrid Share • $safeSender</title>")
                 append("<style>")
                 append("body{background:#070B14;color:#fff;font-family:system-ui,sans-serif;margin:0;padding:18px;}")
                 append(".hero{background:linear-gradient(135deg,#0D2821,#101B2D);border:1px solid #00E676;border-radius:18px;padding:18px;margin-bottom:16px;}")
@@ -2182,14 +2280,14 @@ object WifiDirectTransferEngine {
                 append(".btn{background:#00E676;color:#000;text-decoration:none;font-weight:800;padding:10px 16px;border-radius:10px;font-size:13px;white-space:nowrap;margin-left:12px;}")
                 append("</style></head><body>")
                 append("<div class='hero'><h1>⚡ Hybrid Share Portal</h1>")
-                append("<div class='sub'>Connected to <b>$senderDeviceName</b> • Direct High-Speed Wi-Fi Transfer</div></div>")
+                append("<div class='sub'>Connected to <b>$safeSender</b> • Direct High-Speed Wi-Fi Transfer</div></div>")
                 if (items.isEmpty()) {
                     append("<div class='card'><div class='title'>No files selected on Sender yet. Select videos or songs on Sender phone and refresh.</div></div>")
                 } else {
                     items.forEachIndexed { index, item ->
                         val badge = if (item.isVideo) "🎬 VIDEO" else "🎵 AUDIO"
                         append("<div class='card'><div>")
-                        append("<div class='title'>${item.cleanTitle}</div>")
+                        append("<div class='title'>${escapeHtml(item.cleanTitle)}</div>")
                         append("<div class='meta'>$badge • ${item.formattedSize} • ${item.formattedDuration}</div>")
                         append("</div><a class='btn' href='/download/$index'>⬇ Download</a></div>")
                     }
@@ -2314,7 +2412,14 @@ object WifiDirectTransferEngine {
                 val uri = resolveShareableUri(context, item)
                 if (uri != null) uris.add(uri)
             }
-            if (uris.isEmpty()) return
+            if (uris.isEmpty()) {
+                android.widget.Toast.makeText(
+                    context,
+                    "Unable to access selected file for sharing.",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
 
             val mimeType = if (items.all { it.isVideo }) "video/*" else if (items.none { it.isVideo }) "audio/*" else "*/*"
             val intent = if (uris.size == 1) {
@@ -2350,7 +2455,7 @@ object WifiDirectTransferEngine {
                             file
                         )
                     } catch (_: Exception) {
-                        Uri.fromFile(file)
+                        null
                     }
                 } else {
                     null

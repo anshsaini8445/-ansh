@@ -33,6 +33,26 @@ object QrBarcodeDecoderHelper {
     }
 
     private val threadLocalReader = ThreadLocal<MultiFormatReader>()
+    private val threadLocalRawBuffer = ThreadLocal<ByteArray>()
+    private val threadLocalDenseBuffer = ThreadLocal<ByteArray>()
+    private val threadLocalRotBuffer = ThreadLocal<ByteArray>()
+    private val threadLocalPixelBuffer = ThreadLocal<IntArray>()
+
+    private fun obtainByteBuffer(slot: ThreadLocal<ByteArray>, requiredSize: Int): ByteArray {
+        val current = slot.get()
+        if (current != null && current.size >= requiredSize) return current
+        val next = ByteArray(requiredSize)
+        slot.set(next)
+        return next
+    }
+
+    private fun obtainIntBuffer(requiredSize: Int): IntArray {
+        val current = threadLocalPixelBuffer.get()
+        if (current != null && current.size >= requiredSize) return current
+        val next = IntArray(requiredSize)
+        threadLocalPixelBuffer.set(next)
+        return next
+    }
 
     private fun getReader(): MultiFormatReader {
         var reader = threadLocalReader.get()
@@ -53,29 +73,29 @@ object QrBarcodeDecoderHelper {
         buffer.rewind()
         val remaining = buffer.remaining()
         if (remaining <= 0) return null
-        val rawBytes = ByteArray(remaining)
-        buffer.get(rawBytes)
+        val rawBytes = obtainByteBuffer(threadLocalRawBuffer, remaining)
+        buffer.get(rawBytes, 0, remaining)
 
         val rowStride = plane.rowStride
         val pixelStride = plane.pixelStride.coerceAtLeast(1)
 
         // Normalize to tightly-packed 1-byte-per-pixel Y luminance plane
-        val packedY: ByteArray = if (pixelStride == 1 && rowStride == width && rawBytes.size >= width * height) {
+        val packedY: ByteArray = if (pixelStride == 1 && rowStride == width && remaining >= width * height) {
             rawBytes
         } else {
-            val dense = ByteArray(width * height)
+            val dense = obtainByteBuffer(threadLocalDenseBuffer, width * height)
             for (y in 0 until height) {
                 val rowStart = y * rowStride
                 val dstRow = y * width
                 if (pixelStride == 1) {
-                    val copyLen = minOf(width, (rawBytes.size - rowStart).coerceAtLeast(0))
+                    val copyLen = minOf(width, (remaining - rowStart).coerceAtLeast(0))
                     if (copyLen > 0) {
                         System.arraycopy(rawBytes, rowStart, dense, dstRow, copyLen)
                     }
                 } else {
                     for (x in 0 until width) {
                         val srcIdx = rowStart + x * pixelStride
-                        if (srcIdx < rawBytes.size) {
+                        if (srcIdx < remaining) {
                             dense[dstRow + x] = rawBytes[srcIdx]
                         }
                     }
@@ -105,7 +125,7 @@ object QrBarcodeDecoderHelper {
         val packedY: ByteArray = if (rowStride == width && yBytes.size >= width * height) {
             yBytes
         } else {
-            val dense = ByteArray(width * height)
+            val dense = obtainByteBuffer(threadLocalDenseBuffer, width * height)
             val safeRowStride = rowStride.coerceAtLeast(width)
             for (y in 0 until height) {
                 val srcStart = y * safeRowStride
@@ -130,7 +150,7 @@ object QrBarcodeDecoderHelper {
 
         if (tryRotated90) {
             // Rotate 90 deg clockwise for portrait camera sensors
-            val rotated = ByteArray(width * height)
+            val rotated = obtainByteBuffer(threadLocalRotBuffer, width * height)
             for (y in 0 until height) {
                 val srcRow = y * width
                 val dstCol = height - 1 - y
@@ -196,7 +216,7 @@ object QrBarcodeDecoderHelper {
         val w = bitmap.width
         val h = bitmap.height
         if (w <= 8 || h <= 8) return null
-        val pixels = IntArray(w * h)
+        val pixels = obtainIntBuffer(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
         val reader = getReader()
         val source = RGBLuminanceSource(w, h, pixels)

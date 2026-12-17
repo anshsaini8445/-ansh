@@ -43,13 +43,18 @@ import androidx.media3.common.MediaItem as Media3MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import java.nio.ByteBuffer
 import com.example.data.database.AppDatabase
 import com.example.data.model.MediaItem
 import com.example.data.model.PlaylistEntity
@@ -247,6 +252,7 @@ class PlayerViewModel(application: Application) :
     // --- Audio Player Engine & Zero-Blink Background Audio (MediaPlayer + Media3 ExoPlayer for 4K/WEBM/MKV) ---
     private var mediaPlayer: MediaPlayer? = null
     private var bgExoPlayer: ExoPlayer? = null
+    private var bgExoStereoProcessor: StereoChannelAudioProcessor? = null
     @Volatile
     private var isMediaPlayerPrepared: Boolean = false
     private var loudnessEnhancer: LoudnessEnhancer? = null
@@ -1680,12 +1686,57 @@ class PlayerViewModel(application: Application) :
         } catch (_: Exception) {
         }
         bgExoPlayer = null
+        bgExoStereoProcessor = null
+    }
+
+    @OptIn(UnstableApi::class)
+    private class StereoChannelAudioProcessor : BaseAudioProcessor() {
+        @Volatile var leftGain: Float = 1.0f
+        @Volatile var rightGain: Float = 1.0f
+
+        override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+            if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT && inputAudioFormat.channelCount == 2) {
+                return inputAudioFormat
+            }
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
+
+        override fun queueInput(inputBuffer: ByteBuffer) {
+            val remaining = inputBuffer.remaining()
+            if (remaining <= 0) return
+            val outBuffer = replaceOutputBuffer(remaining)
+            val lGain = leftGain
+            val rGain = rightGain
+            if (lGain >= 0.99f && rGain >= 0.99f) {
+                outBuffer.put(inputBuffer)
+                outBuffer.flip()
+                return
+            }
+            while (inputBuffer.remaining() >= 4) {
+                val leftSample = (inputBuffer.short.toFloat() * lGain)
+                    .toInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    .toShort()
+                val rightSample = (inputBuffer.short.toFloat() * rGain)
+                    .toInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    .toShort()
+                outBuffer.putShort(leftSample)
+                outBuffer.putShort(rightSample)
+            }
+            if (inputBuffer.hasRemaining()) {
+                outBuffer.put(inputBuffer)
+            }
+            outBuffer.flip()
+        }
     }
 
     @OptIn(UnstableApi::class)
     private fun playWithBackgroundExoPlayer(item: MediaItem, initialSeekMs: Long, sessionGeneration: Int) {
         try {
             val app = getApplication<Application>()
+            val stereoProc = StereoChannelAudioProcessor()
+            bgExoStereoProcessor = stereoProc
             val httpFactory = DefaultHttpDataSource.Factory()
                 .setUserAgent("HybridPlayer/1.0")
                 .setAllowCrossProtocolRedirects(true)
@@ -1693,7 +1744,17 @@ class PlayerViewModel(application: Application) :
                 .setReadTimeoutMs(15_000)
             val dataSourceFactory = DefaultDataSource.Factory(app, httpFactory)
             val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
-            val renderersFactory = DefaultRenderersFactory(app)
+            val renderersFactory = object : DefaultRenderersFactory(app) {
+                override fun buildAudioSink(
+                    context: Context,
+                    enableFloatOutput: Boolean,
+                    enableAudioTrackPlaybackParams: Boolean
+                ): AudioSink {
+                    return DefaultAudioSink.Builder(context)
+                        .setAudioProcessors(arrayOf(stereoProc))
+                        .build()
+                }
+            }
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
                 .setEnableDecoderFallback(true)
             val loadControl = DefaultLoadControl.Builder()
@@ -1813,6 +1874,7 @@ class PlayerViewModel(application: Application) :
             _nowPlaying.value = item
             _isPlaying.value = true
             _isDjCrossfadingNow.value = false
+            applyChannelVolumeMultiplier(1.0f)
             syncMediaNotification()
         } catch (e: Throwable) {
             isMediaPlayerPrepared = false
@@ -1842,7 +1904,9 @@ class PlayerViewModel(application: Application) :
         }
         try {
             mediaPlayer?.setVolume(leftBase * clamped, rightBase * clamped)
-            bgExoPlayer?.volume = ((leftBase + rightBase) * 0.5f * clamped).coerceIn(0.05f, 1.0f)
+            bgExoStereoProcessor?.leftGain = leftBase * clamped
+            bgExoStereoProcessor?.rightGain = rightBase * clamped
+            bgExoPlayer?.volume = (maxOf(leftBase, rightBase) * clamped).coerceIn(0.05f, 1.0f)
             hardwareBassBoost?.let { bb ->
                 if (partyChannel == SyncSpeakerChannel.SUB_BASS) {
                     bb.enabled = true

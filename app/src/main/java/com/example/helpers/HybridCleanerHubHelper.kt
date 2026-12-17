@@ -244,7 +244,11 @@ fun CleanJunkHubScreen(
         label = "gauge_sweep"
     )
 
-    val cleanerBg = if (SimpleModeUiState.isEnabled) SimpleModeUiState.bgColor() else HybridDarkBg
+    val isSimpleCleaner = SimpleModeUiState.isEnabled
+    val cleanerBg = if (isSimpleCleaner) SimpleModeUiState.bgColor() else HybridDarkBg
+    val cleanerAccent = if (isSimpleCleaner) SimpleModeUiState.accentColor() else HybridEmerald
+    val cleanerActionAccent = if (isSimpleCleaner) SimpleModeUiState.accentColor() else HybridCoralRed
+    val cleanerMuted = if (isSimpleCleaner) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
 
     Scaffold(
         topBar = {
@@ -345,7 +349,7 @@ fun CleanJunkHubScreen(
                                 val isActiveTick = i < (stats.usedFraction * 48).toInt()
                                 drawLine(
                                     color = if (isActiveTick) {
-                                        if (isCleaned) HybridEmerald else HybridCoralRed
+                                        if (isCleaned) cleanerAccent else cleanerActionAccent
                                     } else Color(0x33FFFFFF),
                                     start = start,
                                     end = end,
@@ -367,7 +371,7 @@ fun CleanJunkHubScreen(
                             )
 
                             drawArc(
-                                color = if (isCleaned) HybridEmerald else HybridCoralRed,
+                                color = if (isCleaned) cleanerAccent else cleanerActionAccent,
                                 startAngle = 140f,
                                 sweepAngle = animatedSweep,
                                 useCenter = false,
@@ -380,7 +384,7 @@ fun CleanJunkHubScreen(
                             rotate(degrees = -28f, pivot = center) {
                                 // Broom handle
                                 drawRoundRect(
-                                    color = if (isCleaned) HybridEmerald else HybridCoralRed,
+                                    color = if (isCleaned) cleanerAccent else cleanerActionAccent,
                                     topLeft = Offset(center.x - 4.dp.toPx(), center.y - 42.dp.toPx()),
                                     size = Size(8.dp.toPx(), 42.dp.toPx()),
                                     cornerRadius = CornerRadius(4.dp.toPx())
@@ -402,12 +406,12 @@ fun CleanJunkHubScreen(
                                 }
                                 drawPath(
                                     path = bristlePath,
-                                    color = if (isCleaned) HybridEmerald else HybridCoralRed
+                                    color = if (isCleaned) cleanerAccent else cleanerActionAccent
                                 )
                             }
 
                             // Shining sparkles around broom
-                            val sparkleColor = if (isCleaned) HybridCyan else HybridGold
+                            val sparkleColor = if (isCleaned) cleanerAccent else if (isSimpleCleaner) cleanerMuted else HybridGold
                             drawCircle(sparkleColor, radius = 3.5.dp.toPx(), center = Offset(center.x + 38.dp.toPx(), center.y - 26.dp.toPx()))
                             drawCircle(Color.White, radius = 2.5.dp.toPx(), center = Offset(center.x - 40.dp.toPx(), center.y - 12.dp.toPx()))
                             drawCircle(sparkleColor, radius = 3.dp.toPx(), center = Offset(center.x + 28.dp.toPx(), center.y + 32.dp.toPx()))
@@ -417,7 +421,7 @@ fun CleanJunkHubScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "Occupied storage",
-                        color = HybridTextSecondary,
+                        color = cleanerMuted,
                         fontSize = 14.sp
                     )
                     Spacer(modifier = Modifier.height(4.dp))
@@ -457,7 +461,7 @@ fun CleanJunkHubScreen(
                         },
                         enabled = !isCleaningNow,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isCleaned) HybridEmerald else HybridCoralRed
+                            containerColor = if (isCleaned) cleanerAccent else cleanerActionAccent
                         ),
                         shape = RoundedCornerShape(28.dp),
                         modifier = Modifier
@@ -610,11 +614,16 @@ private fun CleanerToolCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val isSimpleCard = SimpleModeUiState.isEnabled
+    val cardBg = if (isSimpleCard) SimpleModeUiState.surfaceColor() else HybridCardBg
+    val cardBorder = if (isSimpleCard) SimpleModeUiState.dividerColor() else HybridCardBorder
+    val resolvedAccent = if (isSimpleCard) SimpleModeUiState.accentColor() else accent
+    val resolvedSubColor = if (isSimpleCard) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(HybridCardBg)
-            .border(1.dp, HybridCardBorder, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(if (isSimpleCard) 12.dp else 16.dp))
+            .background(cardBg)
+            .border(1.dp, cardBorder, RoundedCornerShape(if (isSimpleCard) 12.dp else 16.dp))
             .clickable(onClick = onClick)
             .padding(14.dp)
     ) {
@@ -622,10 +631,10 @@ private fun CleanerToolCard(
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .background(accent.copy(alpha = 0.16f)),
+                .background(resolvedAccent.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(imageVector = icon, contentDescription = title, tint = accent, modifier = Modifier.size(22.dp))
+            Icon(imageVector = icon, contentDescription = title, tint = resolvedAccent, modifier = Modifier.size(22.dp))
         }
         Spacer(modifier = Modifier.height(10.dp))
         Text(
@@ -639,7 +648,7 @@ private fun CleanerToolCard(
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = subtitle,
-            color = HybridTextSecondary,
+            color = resolvedSubColor,
             fontSize = 12.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -662,6 +671,11 @@ private fun CleanerSubToolView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val isSimple = SimpleModeUiState.isEnabled
+    val cardBg = if (isSimple) SimpleModeUiState.surfaceColor() else HybridCardBg
+    val cardBorder = if (isSimple) SimpleModeUiState.dividerColor() else HybridCardBorder
+    val emeraldOrSimple = if (isSimple) SimpleModeUiState.accentColor() else HybridEmerald
+    val mutedCol = if (isSimple) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
 
     if (toolName == "Recycle Bin") {
         if (recycledItems.isEmpty()) {
@@ -670,12 +684,12 @@ private fun CleanerSubToolView(
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,
                         contentDescription = "Empty Recycle Bin",
-                        tint = HybridEmerald,
+                        tint = emeraldOrSimple,
                         modifier = Modifier.size(64.dp)
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text("Recycle Bin is Empty", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text("Deleted videos stay safe here for 30 days", color = HybridTextSecondary, fontSize = 13.sp)
+                    Text("Deleted videos stay safe here for 30 days", color = mutedCol, fontSize = 13.sp)
                 }
             }
         } else {
@@ -690,8 +704,8 @@ private fun CleanerSubToolView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(HybridCardBg)
-                            .border(1.dp, HybridCardBorder, RoundedCornerShape(14.dp))
+                            .background(cardBg)
+                            .border(1.dp, cardBorder, RoundedCornerShape(14.dp))
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -705,12 +719,12 @@ private fun CleanerSubToolView(
                             )
                             Text(
                                 text = "${recycled.mediaItem.formattedSize} • ${recycled.daysRemaining} days left",
-                                color = HybridEmerald,
+                                color = emeraldOrSimple,
                                 fontSize = 12.sp
                             )
                         }
                         TextButton(onClick = { onRestoreFromTrash(recycled.mediaItem.id) }) {
-                            Text("Restore", color = HybridEmerald, fontWeight = FontWeight.Bold)
+                            Text("Restore", color = emeraldOrSimple, fontWeight = FontWeight.Bold)
                         }
                         TextButton(onClick = { onPermanentDelete(recycled.mediaItem) }) {
                             Text("Delete", color = HybridCoralRed)
@@ -744,13 +758,13 @@ private fun CleanerSubToolView(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(HybridCardBg)
-                        .border(1.dp, HybridCardBorder, RoundedCornerShape(16.dp))
+                        .background(cardBg)
+                        .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
                         .padding(16.dp)
                 ) {
                     Text(
                         text = "2-Step Safe Duplicate Scanner",
-                        color = HybridGold,
+                        color = if (isSimple) emeraldOrSimple else HybridGold,
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp
                     )
@@ -761,11 +775,12 @@ private fun CleanerSubToolView(
                         } else {
                             "Found ${filteredList.size} redundant copies. Original oldest copies are preserved."
                         },
-                        color = HybridTextSecondary,
+                        color = mutedCol,
                         fontSize = 13.sp
                     )
                     if (filteredList.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(12.dp))
+                        val dupBtnColor = if (duplicateConfirmStep == 1) HybridCoralRed else emeraldOrSimple
                         Button(
                             onClick = {
                                 if (duplicateConfirmStep == 0) {
@@ -782,13 +797,13 @@ private fun CleanerSubToolView(
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (duplicateConfirmStep == 1) HybridCoralRed else HybridEmerald
+                                containerColor = dupBtnColor
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = if (duplicateConfirmStep == 0) "Step 1: Verify ${filteredList.size} Duplicates" else "Step 2: Move Duplicates to Recycle Bin",
-                                color = Color.Black,
+                                color = contrastContentColor(dupBtnColor),
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -805,7 +820,7 @@ private fun CleanerSubToolView(
                         .padding(vertical = 48.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("No files in $toolName", color = HybridTextSecondary, fontSize = 15.sp)
+                    Text("No files in $toolName", color = mutedCol, fontSize = 15.sp)
                 }
             }
         } else {
@@ -814,8 +829,8 @@ private fun CleanerSubToolView(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(HybridCardBg)
-                        .border(1.dp, HybridCardBorder, RoundedCornerShape(14.dp))
+                        .background(cardBg)
+                        .border(1.dp, cardBorder, RoundedCornerShape(14.dp))
                         .clickable { onPlayVideo(video) }
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -830,7 +845,7 @@ private fun CleanerSubToolView(
                         )
                         Text(
                             text = "${video.resolution.uppercase()} | ${video.formattedSize} • ${video.folderName}",
-                            color = HybridTextSecondary,
+                            color = mutedCol,
                             fontSize = 12.sp
                         )
                     }

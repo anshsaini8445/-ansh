@@ -261,6 +261,7 @@ object HybridSyncMusicEngine {
     private var hostCurrentTrack: MediaItem? = null
     @Volatile
     private var hostCurrentToken: String = "0"
+    private val tokenToTrackMap = ConcurrentHashMap<String, MediaItem>()
     @Volatile
     private var hostIsPlaying: Boolean = false
     @Volatile
@@ -285,6 +286,7 @@ object HybridSyncMusicEngine {
     private var httpStreamServer: ServerSocket? = null
     private var btServerSocket: BluetoothServerSocket? = null
     private var btL2capServerSocket: BluetoothServerSocket? = null
+    private val isStartingBtHost = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile
     private var hostBleL2capPsm: Int = 0
     private val _hostBleL2capPsm = MutableStateFlow(0)
@@ -682,6 +684,13 @@ object HybridSyncMusicEngine {
                 "0"
             }
         }
+        if (track != null && hostCurrentToken != "0") {
+            tokenToTrackMap[hostCurrentToken] = track
+            if (tokenToTrackMap.size > 6) {
+                val keysToDrop = tokenToTrackMap.keys.filter { it != hostCurrentToken }.take(tokenToTrackMap.size - 6)
+                keysToDrop.forEach { tokenToTrackMap.remove(it) }
+            }
+        }
         hostIsPlaying = isPlaying
         hostPositionMs = positionMs.coerceAtLeast(0L)
         hostPositionUpdatedAtMs = System.currentTimeMillis()
@@ -805,7 +814,7 @@ object HybridSyncMusicEngine {
             val hello = reader.readLine() ?: return@withContext
             val parts = hello.split("|")
             if (parts.firstOrNull() == "PROBE") {
-                val hostName = getLocalDeviceName().replace("|", "")
+                val hostName = getLocalBluetoothName(appContext).replace("|", "")
                 val trackTitle = hostCurrentTrack?.cleanTitle?.replace("|", "") ?: "Ready to Play"
                 sendLine("PROBE_OK|$APP_SIGNATURE|$hostName|${_roomCode.value}|$SYNC_STREAM_PORT|$trackTitle|${activeHostClients.size}|$MAX_GUEST_DEVICES|$localNodeId")
                 runCatching { socket.close() }
@@ -828,7 +837,7 @@ object HybridSyncMusicEngine {
             val guestIp = socket.inetAddress?.hostAddress ?: "LAN"
             val guestId = "tcp_${guestIp}_${System.currentTimeMillis() % 10000}"
 
-            val hostName = getLocalDeviceName().replace("|", "")
+            val hostName = getLocalBluetoothName(appContext).replace("|", "")
             sendLine("WELCOME|$APP_SIGNATURE|$hostName|$SYNC_STREAM_PORT|${_roomCode.value}")
 
             val guestModel = SyncGuestDevice(
@@ -948,7 +957,13 @@ object HybridSyncMusicEngine {
             }
 
             val out = BufferedOutputStream(socket.getOutputStream(), 65536)
-            val track = hostCurrentTrack
+            val reqPath = requestLine.split(" ").getOrNull(1).orEmpty()
+            val reqToken = reqPath.substringAfter("/track/", "").substringBefore("?").trim()
+            val track = if (reqToken.isNotBlank()) {
+                tokenToTrackMap[reqToken] ?: hostCurrentTrack
+            } else {
+                hostCurrentTrack
+            }
             val ctx = appContext
             if (track == null || ctx == null) {
                 val body = "No track active".toByteArray()
@@ -1084,7 +1099,7 @@ object HybridSyncMusicEngine {
                 }
                 val ip = _hostIpAddress.value
                 if (ip.isNotBlank() && ip != "127.0.0.1") {
-                    val hostName = getLocalDeviceName().replace("|", "")
+                    val hostName = getLocalBluetoothName(context).replace("|", "")
                     val title = hostCurrentTrack?.cleanTitle?.replace("|", "") ?: "Ready to Play"
                     val msg = "HYBRID_PARTY_BEACON|$APP_SIGNATURE|${_roomCode.value}|$hostName|$ip|$SYNC_CTRL_PORT|$SYNC_STREAM_PORT|$title|${activeHostClients.size}|$MAX_GUEST_DEVICES|$localNodeId"
                     val bytes = msg.toByteArray(Charsets.UTF_8)
@@ -1131,6 +1146,7 @@ object HybridSyncMusicEngine {
             _isBluetoothHostActive.value = false
             return@withContext
         }
+        if (!isStartingBtHost.compareAndSet(false, true)) return@withContext
         try {
             val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
             val adapter = bm?.adapter ?: return@withContext
@@ -1180,6 +1196,7 @@ object HybridSyncMusicEngine {
         } catch (_: Exception) {
             _isBluetoothHostActive.value = false
         } finally {
+            isStartingBtHost.set(false)
             stopBlePartyAdvertising()
             runCatching { btL2capServerSocket?.close() }
             btL2capServerSocket = null
@@ -1222,7 +1239,7 @@ object HybridSyncMusicEngine {
             val guestAddr = btSocket.remoteDevice?.address ?: "BT"
             val guestId = "bt_${guestAddr}_${System.currentTimeMillis() % 10000}"
 
-            sendBtText("WELCOME|$APP_SIGNATURE|${getLocalDeviceName().replace("|", "")}|0|${_roomCode.value}")
+            sendBtText("WELCOME|$APP_SIGNATURE|${getLocalBluetoothName(appContext).replace("|", "")}|0|${_roomCode.value}")
 
             val guestModel = SyncGuestDevice(
                 id = guestId,
@@ -1515,10 +1532,19 @@ object HybridSyncMusicEngine {
 
     @SuppressLint("MissingPermission")
     private fun isLikelyPhoneOrAudioBtDevice(device: BluetoothDevice): Boolean {
+        val addr = runCatching { device.address }.getOrNull().orEmpty()
+        if (addr.isNotBlank() && liveBlePartyPeers.containsKey(addr)) return true
+        val lowerName = runCatching { device.name }.getOrNull().orEmpty().trim().lowercase()
+        val peripheralKeywords = listOf(
+            "watch", "band", "buds", "airpods", "earbud", "earphone", "headphone", "headset",
+            "tws", "speaker", "soundbar", "homepod", "tv", "bravia", "firetv", "carplay",
+            "car ", "car_", "mouse", "keyboard", "laptop", "macbook", "desktop", "printer"
+        )
+        if (lowerName.isNotBlank() && peripheralKeywords.any { lowerName.contains(it) }) {
+            return false
+        }
         val major = runCatching { device.bluetoothClass?.majorDeviceClass }.getOrNull() ?: return true
         return major == BluetoothClass.Device.Major.PHONE ||
-            major == BluetoothClass.Device.Major.COMPUTER ||
-            major == BluetoothClass.Device.Major.AUDIO_VIDEO ||
             major == BluetoothClass.Device.Major.UNCATEGORIZED ||
             major == BluetoothClass.Device.Major.MISC
     }
@@ -1594,7 +1620,7 @@ object HybridSyncMusicEngine {
                                         streamPort = 0,
                                         roomCode = bleInfo.roomCode.ifBlank { "BT" },
                                         currentTrackTitle = if (bleInfo.isHost) "Live Host • 1-Tap Sync" else "Ready to Join Party",
-                                        connectedCount = _connectedGuests.value.size,
+                                        connectedCount = if (bleInfo.isHost) 1 else 0,
                                         maxGuests = MAX_GUEST_DEVICES,
                                         lastSeenMs = bleInfo.lastSeenMs,
                                         bluetoothDevice = bleInfo.device,
@@ -1623,7 +1649,7 @@ object HybridSyncMusicEngine {
                                     streamPort = 0,
                                     roomCode = "BT",
                                     currentTrackTitle = "Bluetooth Direct Sync",
-                                    connectedCount = _connectedGuests.value.size,
+                                    connectedCount = 0,
                                     maxGuests = MAX_GUEST_DEVICES,
                                     lastSeenMs = System.currentTimeMillis(),
                                     bluetoothDevice = btDev,
@@ -2090,7 +2116,8 @@ object HybridSyncMusicEngine {
                             out.write(cmd.toByteArray(Charsets.UTF_8))
                             out.flush()
                         }
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        _statusMessage.value = "Invite failed (${party.hostName}): ${e.message ?: "Unreachable"}"
                     }
                 }
             }
@@ -2485,6 +2512,11 @@ object HybridSyncMusicEngine {
                         val ext = dataIn.readUTF().ifBlank { "mp3" }
                         val fileSize = dataIn.readLong()
                         _statusMessage.value = "Buffering Bluetooth Audio..."
+                        runCatching {
+                            context.cacheDir.listFiles { f ->
+                                f.name.startsWith("hybrid_bt_sync_") && !btCachedTracks.containsValue(f.absolutePath)
+                            }?.forEach { it.delete() }
+                        }
                         val cacheFile = File(context.cacheDir, "hybrid_bt_sync_$token.$ext")
                         FileOutputStream(cacheFile).use { fos ->
                             val buf = ByteArray(16384)
@@ -2802,6 +2834,10 @@ object HybridSyncMusicEngine {
 
         _guestConnectedHostName.value = ""
         _guestTransportMode.value = ""
+        tokenToTrackMap.clear()
+        runCatching {
+            appContext?.cacheDir?.listFiles { f -> f.name.startsWith("hybrid_bt_sync_") }?.forEach { it.delete() }
+        }
         _statusMessage.value = "Ready to Host or Join a Sync Music Party (Up to 5 Phones)"
     }
 

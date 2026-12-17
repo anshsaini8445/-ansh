@@ -126,7 +126,6 @@ fun VideoSectionScreen(
     var showSortDialog by remember { mutableStateOf(false) }
     var showThemeStudioDialog by remember { mutableStateOf(false) }
     var isHistoryCollapsed by remember { mutableStateOf(false) }
-    var quickVideoFilter by remember { mutableStateOf("All") }
     var actionTargetVideo by remember { mutableStateOf<MediaItem?>(null) }
 
     val galleryWallpaperLauncher = rememberLauncherForActivityResult(
@@ -239,9 +238,9 @@ fun VideoSectionScreen(
     var showMultiSelectMoreDialog by remember { mutableStateOf(false) }
     var showBatchPlaylistPickerDialog by remember { mutableStateOf(false) }
 
-    val favoriteVideos = remember(favorites, videos) {
+    val favoriteVideos = remember(favorites, videos, whatsAppStatuses) {
         val favIds = favorites.map { it.id }.toSet()
-        videos.filter { it.id in favIds }.distinctBy { it.id }
+        (videos + whatsAppStatuses).distinctBy { it.id }.filter { it.id in favIds }
     }
 
     // Real WhatsApp & WhatsApp Business statuses FIRST, followed by short videos <= 100s for Status Reels
@@ -253,34 +252,12 @@ fun VideoSectionScreen(
 
     // Sort videos while ALWAYS keeping Pending / Half-Downloaded videos at #1 VERY TOP!
     // Keep .Statuses clips cleanly inside the Status tab & Folder tab so Video tab stays clean and uncluttered.
-    val sortedVideos = remember(videos, favoriteVideos, sortCriteria, sortNewToOld, openedFolderName, isViewingFavouriteFolder, quickVideoFilter) {
-        val baseUnfiltered = when {
+    val sortedVideos = remember(videos, favoriteVideos, sortCriteria, sortNewToOld, openedFolderName, isViewingFavouriteFolder) {
+        val base = when {
             isViewingFavouriteFolder -> favoriteVideos
             openedFolderName != null -> videos.filter { it.folderName == openedFolderName }
             else -> videos.filterNot { !it.isPartialDownload && DeepMediaScanner.isWhatsAppStatusVideo(it) }
         }.distinctBy { it.path }.distinctBy { it.id }
-
-        val base = if (openedFolderName == null && !isViewingFavouriteFolder) {
-            when (quickVideoFilter) {
-                "HD / 4K" -> baseUnfiltered.filter {
-                    it.resolution.contains("8k", true) ||
-                        it.resolution.contains("4k", true) ||
-                        it.resolution.contains("2k", true) ||
-                        it.resolution.contains("1080", true)
-                }
-                "Short" -> baseUnfiltered.filter { it.duration in 1L..180_000L }
-                "Recent" -> {
-                    val weekAgoSec = (System.currentTimeMillis() / 1000L) - 7L * 24L * 3600L
-                    val weekAgoMs = System.currentTimeMillis() - 7L * 24L * 3600L * 1000L
-                    baseUnfiltered.filter {
-                        if (it.dateAdded > 10_000_000_000L) it.dateAdded >= weekAgoMs else it.dateAdded >= weekAgoSec
-                    }
-                }
-                else -> baseUnfiltered
-            }
-        } else {
-            baseUnfiltered
-        }
 
         val comparator = when (sortCriteria) {
             "Name" -> compareBy<MediaItem> { it.cleanTitle.lowercase() }
@@ -558,10 +535,7 @@ fun VideoSectionScreen(
                                     if (isHindi) "हिस्ट्री साफ़ की गई" else "Watch History Cleared",
                                     Toast.LENGTH_SHORT
                                 ).show()
-                            },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(28.dp)
+                            }
                         ) {
                             Icon(
                                 imageVector = Icons.Default.DeleteOutline,
@@ -615,7 +589,7 @@ fun VideoSectionScreen(
                                         ) {
                                             Text(
                                                 text = if (isHindi) "अभी देखा" else "LATEST",
-                                                color = Color.Black,
+                                                color = contrastContentColor(histAccent),
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.ExtraBold
                                             )
@@ -670,7 +644,7 @@ fun VideoSectionScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
+                    .heightIn(min = 48.dp)
                     .padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
@@ -785,56 +759,7 @@ fun VideoSectionScreen(
                 val pageTab = subTabKeys[page]
                 when (pageTab) {
                     "Video" -> {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                        if (openedFolderName == null && !isViewingFavouriteFolder && !isMultiSelectMode) {
-                            val filterOptions = listOf(
-                                "All" to (if (isHindi) "सभी" else "All"),
-                                "Recent" to (if (isHindi) "नए" else "New"),
-                                "HD / 4K" to "HD / 4K",
-                                "Short" to (if (isHindi) "शॉर्ट" else "Short")
-                            )
-                            val activeChipColor = if (isSimpleMode) simpleAccent else personaMode.primaryAccent
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 14.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                filterOptions.forEach { (key, label) ->
-                                    val selected = quickVideoFilter == key
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(
-                                                when {
-                                                    selected -> activeChipColor
-                                                    isSimpleMode -> SimpleModeUiState.surfaceColor()
-                                                    else -> Color(0xFF141C2B)
-                                                }
-                                            )
-                                            .border(
-                                                0.9.dp,
-                                                if (selected) activeChipColor else if (isSimpleMode) simpleDivider else Color.White.copy(alpha = 0.14f),
-                                                RoundedCornerShape(50)
-                                            )
-                                            .clickable { quickVideoFilter = key }
-                                            .padding(horizontal = 13.dp, vertical = 6.dp)
-                                            .testTag("video_quick_filter_${key.lowercase().replace(" ", "_").replace("/", "_")}")
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            color = if (selected) Color.Black else Color.White.copy(alpha = 0.86f),
-                                            fontSize = 11.5.sp,
-                                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        Box(modifier = Modifier.fillMaxSize()) {
                         if (sortedVideos.isEmpty()) {
                             Column(
                                 modifier = Modifier
@@ -960,7 +885,6 @@ fun VideoSectionScreen(
                             }
                         }
                         }
-                        }
                     }
 
                     "Folder" -> {
@@ -1018,18 +942,19 @@ fun VideoSectionScreen(
                             // 3. REMAINING DEVICE MEDIA FOLDERS
                             if (groupedFolders.isEmpty()) {
                                 item(key = "empty_video_folders_hint") {
+                                    val isSimpleHint = SimpleModeUiState.isEnabled
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(16.dp))
-                                            .background(HybridCardBg)
+                                            .background(if (isSimpleHint) SimpleModeUiState.surfaceColor() else HybridCardBg)
                                             .padding(16.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Text(
                                             text = if (isHindi) "कोई वीडियो फ़ोल्डर नहीं मिला" else "No device video folders found",
-                                            color = HybridTextSecondary,
+                                            color = if (isSimpleHint) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             modifier = Modifier.weight(1f)
@@ -1037,7 +962,7 @@ fun VideoSectionScreen(
                                         TextButton(onClick = { viewModel.loadMedia() }) {
                                             Text(
                                                 text = if (isHindi) "रिफ्रेश" else "Refresh",
-                                                color = HybridEmerald,
+                                                color = if (isSimpleHint) SimpleModeUiState.accentColor() else HybridEmerald,
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
@@ -1459,6 +1384,7 @@ fun VideoSectionScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val delBinBg = if (SimpleModeUiState.isEnabled) SimpleModeUiState.accentColor() else HybridEmerald
                     Button(
                         onClick = {
                             viewModel.moveBatchToRecycleBin(pendingDeleteItems)
@@ -1470,12 +1396,12 @@ fun VideoSectionScreen(
                                 Toast.LENGTH_SHORT
                             ).show()
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = HybridEmerald),
+                        colors = ButtonDefaults.buttonColors(containerColor = delBinBg),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = if (isHindi) "रीसायकल बिन में डालें" else "MOVE TO RECYCLE BIN",
-                            color = Color.Black,
+                            color = contrastContentColor(delBinBg),
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 12.sp
                         )
@@ -1949,15 +1875,16 @@ fun VideoSectionScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (newPlaylistName.isNotBlank()) {
+                        val createPlBg = if (SimpleModeUiState.isEnabled) SimpleModeUiState.accentColor() else HybridEmerald
                         Button(
                             onClick = {
                                 viewModel.addPlaylist(newPlaylistName.trim())
                                 newPlaylistName = ""
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = HybridEmerald),
+                            colors = ButtonDefaults.buttonColors(containerColor = createPlBg),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(if (isHindi) "+ नई प्लेलिस्ट बनाएं" else "+ Create Playlist", color = Color.Black, fontWeight = FontWeight.Bold)
+                            Text(if (isHindi) "+ नई प्लेलिस्ट बनाएं" else "+ Create Playlist", color = contrastContentColor(createPlBg), fontWeight = FontWeight.Bold)
                         }
                     }
                     playlists.forEach { pl ->
@@ -2111,10 +2038,13 @@ private fun StatusReelsVerticalPagerView(
             // --- STATUS GRID WALL VIEW ---
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
-                contentPadding = PaddingValues(top = 104.dp, start = 12.dp, end = 12.dp, bottom = 24.dp),
+                contentPadding = PaddingValues(top = 112.dp, start = 12.dp, end = 12.dp, bottom = 104.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
             ) {
                 itemsIndexed(displayReels, key = { _, it -> "status_grid_${it.id}" }) { idx, video ->
                     val isLiked = favorites.any { it.id == video.id }
@@ -2165,10 +2095,7 @@ private fun StatusReelsVerticalPagerView(
                         }
                         IconButton(
                             onClick = { onToggleLike(video) },
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .minimumInteractiveComponentSize()
-                                .size(36.dp)
+                            modifier = Modifier.align(Alignment.TopEnd)
                         ) {
                             Icon(
                                 imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -2192,7 +2119,7 @@ private fun StatusReelsVerticalPagerView(
                                 ) {
                                     Text(
                                         text = waSource,
-                                        color = Color.Black,
+                                        color = contrastContentColor(cardAccent),
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
@@ -2643,13 +2570,15 @@ private fun StatusReelsVerticalPagerView(
                         }
                     }
 
-                    // --- RIGHT SIDE SLEEK REELS CONTROLS (Compact 38dp Glass Orbs) ---
+                    // --- RIGHT SIDE SLEEK REELS CONTROLS (Compact 38dp Glass Orbs, Scroll-Safe) ---
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(end = 10.dp, bottom = 26.dp),
+                            .navigationBarsPadding()
+                            .padding(top = 116.dp, end = 8.dp, bottom = 22.dp)
+                            .verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         // 1. LIKE / HEART
                         Column(
@@ -2992,6 +2921,7 @@ private fun StatusReelsVerticalPagerView(
                         // 7. SPINNING REELS VINYL AUDIO DISC (Live smooth rotation while playing)
                         Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(38.dp)
                                 .graphicsLayer { rotationZ = vinylRotationDeg }
                                 .clip(CircleShape)
@@ -3025,6 +2955,7 @@ private fun StatusReelsVerticalPagerView(
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
+                            .navigationBarsPadding()
                             .padding(start = 14.dp, end = 66.dp, bottom = 14.dp)
                     ) {
                         val reelWaSource = remember(video.id, video.folderName, video.path) {
@@ -3130,7 +3061,8 @@ private fun StatusReelsVerticalPagerView(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .padding(top = 12.dp, start = 12.dp, end = 12.dp),
+                .statusBarsPadding()
+                .padding(top = 8.dp, start = 12.dp, end = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
@@ -3140,11 +3072,12 @@ private fun StatusReelsVerticalPagerView(
             ) {
                 Row(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(20.dp))
                         .background(Color(0xAA000000))
                         .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(20.dp))
                         .clickable { onClose() }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -3165,11 +3098,12 @@ private fun StatusReelsVerticalPagerView(
                 // Switcher between Vertical Reels Swipe and Status Grid Wall
                 Row(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(20.dp))
                         .background(Color(0xAA000000))
                         .border(1.dp, HybridEmerald.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
                         .clickable { isStatusGridWallMode = !isStatusGridWallMode }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -3208,6 +3142,7 @@ private fun StatusReelsVerticalPagerView(
                     val isSelected = statusSourceFilter == key
                     Box(
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(50))
                             .background(
                                 when {
@@ -3225,7 +3160,7 @@ private fun StatusReelsVerticalPagerView(
                             .clickable {
                                 statusSourceFilter = key
                             }
-                            .padding(horizontal = 11.dp, vertical = 5.dp)
+                            .padding(horizontal = 11.dp, vertical = 6.dp)
                     ) {
                         Text(
                             text = label,
@@ -3290,9 +3225,13 @@ private fun StatusReelsVerticalPagerView(
     if (showReelThreeDotSheetFor != null) {
         val target = showReelThreeDotSheetFor!!
         val isLiked = favorites.any { it.id == target.id }
+        val isSimpleReel = SimpleModeUiState.isEnabled
+        val reelDlgBg = if (isSimpleReel) SimpleModeUiState.elevatedSurfaceColor() else Color(0xFF101826)
+        val reelRowBg = if (isSimpleReel) SimpleModeUiState.surfaceColor() else Color(0xFF192436)
+        val reelAccent = if (isSimpleReel) SimpleModeUiState.accentColor() else HybridEmerald
         AlertDialog(
             onDismissRequest = { showReelThreeDotSheetFor = null },
-            containerColor = Color(0xFF101826),
+            containerColor = reelDlgBg,
             title = {
                 Text(
                     text = target.cleanTitle,
@@ -3310,7 +3249,7 @@ private fun StatusReelsVerticalPagerView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF192436))
+                            .background(reelRowBg)
                             .clickable {
                                 showReelThreeDotSheetFor = null
                                 onOpenInFullPlayer(target)
@@ -3318,7 +3257,7 @@ private fun StatusReelsVerticalPagerView(
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.SmartDisplay, contentDescription = null, tint = HybridEmerald)
+                        Icon(Icons.Default.SmartDisplay, contentDescription = null, tint = reelAccent)
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
                             text = if (isHindi) "पूरे वीडियो प्लेयर में चलाएं" else "Play in Full Video Player",
@@ -3333,7 +3272,7 @@ private fun StatusReelsVerticalPagerView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF192436))
+                            .background(reelRowBg)
                             .clickable {
                                 showReelThreeDotSheetFor = null
                                 onToggleLike(target)
@@ -3364,7 +3303,7 @@ private fun StatusReelsVerticalPagerView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF192436))
+                            .background(reelRowBg)
                             .clickable {
                                 showReelThreeDotSheetFor = null
                                 showReelDetailsDialogFor = target
@@ -3372,7 +3311,7 @@ private fun StatusReelsVerticalPagerView(
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Info, contentDescription = null, tint = HybridCyan)
+                        Icon(Icons.Default.Info, contentDescription = null, tint = if (isSimpleReel) reelAccent else HybridCyan)
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
                             text = if (isHindi) "फ़ाइल की जानकारी (Details)" else "Video File Details",
@@ -3387,7 +3326,7 @@ private fun StatusReelsVerticalPagerView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF192436))
+                            .background(reelRowBg)
                             .clickable {
                                 val v = target
                                 showReelThreeDotSheetFor = null
@@ -3409,7 +3348,7 @@ private fun StatusReelsVerticalPagerView(
             },
             confirmButton = {
                 TextButton(onClick = { showReelThreeDotSheetFor = null }) {
-                    Text(if (isHindi) "बंद करें" else "Close", color = HybridEmerald, fontWeight = FontWeight.Bold)
+                    Text(if (isHindi) "बंद करें" else "Close", color = reelAccent, fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -3417,9 +3356,13 @@ private fun StatusReelsVerticalPagerView(
 
     if (showReelDetailsDialogFor != null) {
         val v = showReelDetailsDialogFor!!
+        val isSimpleReel = SimpleModeUiState.isEnabled
+        val reelDlgBg = if (isSimpleReel) SimpleModeUiState.elevatedSurfaceColor() else Color(0xFF101826)
+        val reelMuted = if (isSimpleReel) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
+        val reelAccent = if (isSimpleReel) SimpleModeUiState.accentColor() else HybridEmerald
         AlertDialog(
             onDismissRequest = { showReelDetailsDialogFor = null },
-            containerColor = Color(0xFF101826),
+            containerColor = reelDlgBg,
             title = {
                 Text(
                     text = if (isHindi) "फ़ाइल की जानकारी" else "File Details",
@@ -3430,15 +3373,15 @@ private fun StatusReelsVerticalPagerView(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("${if (isHindi) "नाम" else "Name"}: ${v.cleanTitle}", color = Color.White, fontSize = 13.sp)
-                    Text("${if (isHindi) "लंबाई" else "Duration"}: ${v.formattedDuration}", color = HybridTextSecondary, fontSize = 13.sp)
-                    Text("${if (isHindi) "साइज़" else "Size"}: ${v.formattedSize}", color = HybridTextSecondary, fontSize = 13.sp)
-                    Text("${if (isHindi) "फ़ोल्डर" else "Folder"}: ${v.folderName}", color = HybridTextSecondary, fontSize = 13.sp)
-                    Text("${if (isHindi) "पाथ" else "Path"}: ${v.path}", color = HybridTextSecondary, fontSize = 11.sp)
+                    Text("${if (isHindi) "लंबाई" else "Duration"}: ${v.formattedDuration}", color = reelMuted, fontSize = 13.sp)
+                    Text("${if (isHindi) "साइज़" else "Size"}: ${v.formattedSize}", color = reelMuted, fontSize = 13.sp)
+                    Text("${if (isHindi) "फ़ोल्डर" else "Folder"}: ${v.folderName}", color = reelMuted, fontSize = 13.sp)
+                    Text("${if (isHindi) "पाथ" else "Path"}: ${v.path}", color = reelMuted, fontSize = 11.sp)
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showReelDetailsDialogFor = null }) {
-                    Text("OK", color = HybridEmerald, fontWeight = FontWeight.Bold)
+                    Text("OK", color = reelAccent, fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -3628,16 +3571,20 @@ fun GuaranteedVideoThumbnail(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var localBitmap by remember(video.path) {
+    var localBitmap by remember(video.path, video.id, video.size) {
         mutableStateOf<Bitmap?>(DeepMediaScanner.getCachedBitmap(video.path)?.takeIf { !it.isRecycled })
     }
 
-    LaunchedEffect(video.path) {
+    LaunchedEffect(video.path, video.id, video.size) {
         if ((localBitmap == null || localBitmap?.isRecycled == true) && !video.path.startsWith("http")) {
-            val settleMs = if (com.example.helpers.HybridPerformanceGuard.isLowRamDevice()) 105L else 70L
+            val settleMs = if (com.example.helpers.HybridPerformanceGuard.isLowRamDevice()) 80L else 45L
             kotlinx.coroutines.delay(settleMs) // Fast-scroll settle debounce for 120fps scrolling
-            localBitmap = DeepMediaScanner.loadOrExtractBitmap(video.path, isVideo = true, context = context)
-                ?.takeIf { !it.isRecycled }
+            localBitmap = DeepMediaScanner.loadOrExtractBitmap(
+                path = video.path,
+                isVideo = true,
+                context = context,
+                mediaId = video.id
+            )?.takeIf { !it.isRecycled }
         }
     }
 
@@ -3650,7 +3597,8 @@ fun GuaranteedVideoThumbnail(
     }
 
     Box(
-        modifier = modifier.background(Color(0xFF101827))
+        modifier = modifier.background(Color(0xFF101827)),
+        contentAlignment = Alignment.Center
     ) {
         if (rememberedImageBitmap != null) {
             Image(
@@ -3663,7 +3611,7 @@ fun GuaranteedVideoThumbnail(
             val coverRequest = remember(video.coverUrl, context) {
                 ImageRequest.Builder(context)
                     .data(video.coverUrl)
-                    .size(240, 240)
+                    .size(320, 180)
                     .diskCachePolicy(CachePolicy.ENABLED)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .crossfade(false)
@@ -3674,6 +3622,13 @@ fun GuaranteedVideoThumbnail(
                 contentDescription = video.cleanTitle,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Default.Movie,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.22f),
+                modifier = Modifier.size(24.dp)
             )
         }
     }
@@ -3721,16 +3676,21 @@ private fun VideoDetailedRowItem(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (isMultiSelectMode || isSelected) {
-                    Icon(
-                        imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                        contentDescription = if (isSelected) "Selected" else "Unselected",
-                        tint = if (isSelected) simpleAccent else simpleMuted,
+                    Box(
                         modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(22.dp)
-                            .clickable { onLongClick() }
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable { onLongClick() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                            contentDescription = if (isSelected) "Selected" else "Unselected",
+                            tint = if (isSelected) simpleAccent else simpleMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(2.dp))
                 }
 
                 // Clean 16:9 Hybrid Video Thumbnail
@@ -3805,10 +3765,7 @@ private fun VideoDetailedRowItem(
 
                 IconButton(
                     onClick = onMoreClick,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(44.dp)
-                        .testTag("video_row_more_button")
+                    modifier = Modifier.testTag("video_row_more_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.MoreVert,
@@ -3860,16 +3817,21 @@ private fun VideoDetailedRowItem(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (isMultiSelectMode || isSelected) {
-            Icon(
-                imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                contentDescription = if (isSelected) "Selected" else "Unselected",
-                tint = if (isSelected) HybridEmerald else HybridTextSecondary,
+            Box(
                 modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(22.dp)
-                    .clickable { onLongClick() }
-            )
-            Spacer(modifier = Modifier.width(8.dp))
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable { onLongClick() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                    contentDescription = if (isSelected) "Selected" else "Unselected",
+                    tint = if (isSelected) HybridEmerald else HybridTextSecondary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(2.dp))
         }
 
         // Thumbnail with Pending / Resolution Badge (NO "8K" text!) and Duration Pill
@@ -4099,20 +4061,25 @@ private fun VideoGridCard(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(6.dp)
                         .minimumInteractiveComponentSize()
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xAA000000))
-                        .clickable { onLongClick() },
+                        .clickable { onLongClick() }
+                        .padding(6.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                        contentDescription = if (isSelected) "Selected" else "Unselected",
-                        tint = if (isSelected) (if (simpleFlat) simpleAccent else HybridEmerald) else Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xAA000000)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                            contentDescription = if (isSelected) "Selected" else "Unselected",
+                            tint = if (isSelected) (if (simpleFlat) simpleAccent else HybridEmerald) else Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
@@ -4222,10 +4189,7 @@ private fun VideoGridCard(
             }
             IconButton(
                 onClick = onMoreClick,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(44.dp)
-                    .testTag("video_grid_more_button")
+                modifier = Modifier.testTag("video_grid_more_button")
             ) {
                 Icon(
                     imageVector = Icons.Default.MoreVert,

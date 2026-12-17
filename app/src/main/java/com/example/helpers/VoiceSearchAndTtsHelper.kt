@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import com.example.ui.theme.contrastContentColor
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -364,8 +365,8 @@ fun VoiceAndTtsSearchBarActions(
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.padding(end = 6.dp)
+        horizontalArrangement = Arrangement.spacedBy(0.dp),
+        modifier = Modifier.padding(end = 2.dp)
     ) {
         // A. Clear ('X') Button when query is not empty
         if (currentQuery.isNotEmpty()) {
@@ -374,10 +375,7 @@ fun VoiceAndTtsSearchBarActions(
                     onQueryChange("")
                     ttsEngine.playVoiceChime(isStartPrompt = false)
                 },
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(34.dp)
-                    .testTag("search_clear_btn")
+                modifier = Modifier.testTag("search_clear_btn")
             ) {
                 Icon(
                     imageVector = Icons.Default.Close,
@@ -392,21 +390,7 @@ fun VoiceAndTtsSearchBarActions(
         Box(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
-                .size(34.dp)
                 .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            Color(0xFF00E676).copy(alpha = 0.25f),
-                            Color(0xFF00B0FF).copy(alpha = 0.22f)
-                        )
-                    )
-                )
-                .border(
-                    1.dp,
-                    if (isSpeakingPulse) Color(0xFF00E676) else Color(0xFF00E676).copy(alpha = 0.65f),
-                    CircleShape
-                )
                 .clickable {
                     isSpeakingPulse = true
                     val speechMessage = when {
@@ -448,29 +432,39 @@ fun VoiceAndTtsSearchBarActions(
                 .testTag("search_google_tts_dhwani_btn"),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                contentDescription = "Google Text-to-Speech Dhwani",
-                tint = Color(0xFF00E676),
-                modifier = Modifier.size(17.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                Color(0xFF00E676).copy(alpha = 0.25f),
+                                Color(0xFF00B0FF).copy(alpha = 0.22f)
+                            )
+                        )
+                    )
+                    .border(
+                        1.dp,
+                        if (isSpeakingPulse) Color(0xFF00E676) else Color(0xFF00E676).copy(alpha = 0.65f),
+                        CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = "Google Text-to-Speech Dhwani",
+                    tint = Color(0xFF00E676),
+                    modifier = Modifier.size(17.dp)
+                )
+            }
         }
 
         // C. Right-Hand Side "Bolkar Search" (Voice Search Mic) Button
         Box(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
-                .size(34.dp)
                 .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            accentColor,
-                            Color(0xFF2979FF)
-                        )
-                    )
-                )
-                .border(1.2.dp, Color.White.copy(alpha = 0.75f * micGlowScale.coerceIn(0.8f, 1f)), CircleShape)
                 .clickable {
                     val hasMicPerm = ContextCompat.checkSelfPermission(
                         context,
@@ -486,12 +480,28 @@ fun VoiceAndTtsSearchBarActions(
                 .testTag("search_voice_mic_btn"),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Default.Mic,
-                contentDescription = "Bolkar Voice Search",
-                tint = Color.Black,
-                modifier = Modifier.size(18.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                accentColor,
+                                Color(0xFF2979FF)
+                            )
+                        )
+                    )
+                    .border(1.2.dp, Color.White.copy(alpha = 0.75f * micGlowScale.coerceIn(0.8f, 1f)), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Mic,
+                    contentDescription = "Bolkar Voice Search",
+                    tint = contrastContentColor(accentColor),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 
@@ -718,12 +728,7 @@ private fun LiveBolkarVoiceSearchDialog(
                             )
                         }
                     }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(30.dp)
-                    ) {
+                    IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White.copy(alpha = 0.7f))
                     }
                 }
@@ -781,7 +786,7 @@ private fun LiveBolkarVoiceSearchDialog(
                         Icon(
                             imageVector = Icons.Default.Mic,
                             contentDescription = "Tap to Speak",
-                            tint = Color.Black,
+                            tint = contrastContentColor(accentColor),
                             modifier = Modifier.size(28.dp)
                         )
                     }
@@ -860,7 +865,7 @@ private fun LiveBolkarVoiceSearchDialog(
                         onClick = onOpenSystemGooglePopup,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = accentColor,
-                            contentColor = Color.Black
+                            contentColor = contrastContentColor(accentColor)
                         ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)

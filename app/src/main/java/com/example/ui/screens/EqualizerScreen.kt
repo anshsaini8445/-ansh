@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.SimpleModeUiState
+import com.example.ui.theme.contrastContentColor
 import com.example.viewmodel.PlayerViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -317,8 +318,8 @@ fun EqualizerScreen(
                         } else null,
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = effectiveAccent,
-                            selectedLabelColor = Color.Black,
-                            selectedLeadingIconColor = Color.Black,
+                            selectedLabelColor = contrastContentColor(effectiveAccent),
+                            selectedLeadingIconColor = contrastContentColor(effectiveAccent),
                             containerColor = effectiveSurface,
                             labelColor = Color.White
                         ),
@@ -545,7 +546,7 @@ fun EqualizerScreen(
                             checked = bassBoostEnabled,
                             onCheckedChange = { viewModel.toggleBassBoost() },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.Black,
+                                checkedThumbColor = contrastContentColor(effectiveAccent),
                                 checkedTrackColor = effectiveAccent,
                                 uncheckedThumbColor = Color.Gray,
                                 uncheckedTrackColor = Color.White.copy(alpha = 0.1f)
@@ -601,7 +602,7 @@ fun EqualizerScreen(
                             checked = is200BoostEnabled,
                             onCheckedChange = { viewModel.toggle200VolumeBoost() },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.Black,
+                                checkedThumbColor = contrastContentColor(Color(0xFFFFB300)),
                                 checkedTrackColor = Color(0xFFFFB300),
                                 uncheckedThumbColor = Color.Gray,
                                 uncheckedTrackColor = Color.White.copy(alpha = 0.1f)
@@ -625,17 +626,19 @@ fun PresetChip(
     accentColor: Color,
     modifier: Modifier = Modifier
 ) {
+    val resolvedAccent = if (SimpleModeUiState.isEnabled) SimpleModeUiState.accentColor() else accentColor
+    val resolvedSurface = if (SimpleModeUiState.isEnabled) SimpleModeUiState.surfaceColor() else MaterialTheme.colorScheme.surface
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (isActive) accentColor else MaterialTheme.colorScheme.surface)
+            .background(if (isActive) resolvedAccent else resolvedSurface)
             .clickable { onClick() }
             .padding(vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = name,
-            color = if (isActive) Color.Black else Color.White,
+            color = if (isActive) contrastContentColor(resolvedAccent) else Color.White,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold
         )

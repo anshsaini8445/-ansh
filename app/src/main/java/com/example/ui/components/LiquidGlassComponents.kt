@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -440,56 +441,8 @@ fun LiquidGlassIconOrb(
     Box(
         modifier = modifier
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-            .size(size)
-            .then(
-                if (scale != 1f) {
-                    Modifier.graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                    }
-                } else Modifier
-            )
+            .minimumInteractiveComponentSize()
             .clip(CircleShape)
-            .drawBehind {
-                val r = this.size.minDimension / 2f
-                val center = Offset(this.size.width / 2f, this.size.height / 2f)
-
-                if (simpleMode) {
-                    if (isActive) {
-                        drawCircle(
-                            color = SimpleModeUiState.accentColor().copy(alpha = 0.18f),
-                            radius = r
-                        )
-                    }
-                } else {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = if (isActive) {
-                                listOf(
-                                    glowColor.copy(alpha = 0.45f),
-                                    secondaryColor.copy(alpha = 0.24f),
-                                    Color(0xE60D1524)
-                                )
-                            } else {
-                                listOf(
-                                    glowColor.copy(alpha = 0.20f),
-                                    Color(0xCC162238),
-                                    Color(0xE60B111E)
-                                )
-                            },
-                            center = Offset(center.x - r * 0.22f, center.y - r * 0.22f),
-                            radius = r * 1.2f
-                        ),
-                        radius = r
-                    )
-
-                    drawCircle(
-                        color = if (isActive) glowColor.copy(alpha = 0.88f) else glowColor.copy(alpha = 0.48f),
-                        radius = r - 1.dp.toPx(),
-                        style = Stroke(width = if (isActive) 1.5.dp.toPx() else 1.1.dp.toPx())
-                    )
-                }
-            }
             .clickable(
                 interactionSource = interactionSource,
                 indication = ripple(bounded = true, color = glowColor.copy(alpha = 0.28f)),
@@ -497,12 +450,67 @@ fun LiquidGlassIconOrb(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (isActive) (if (simpleMode) Color(0xFF38BDF8) else glowColor) else iconTint,
-            modifier = Modifier.size(iconSize)
-        )
+        Box(
+            modifier = Modifier
+                .size(size)
+                .then(
+                    if (scale != 1f) {
+                        Modifier.graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                    } else Modifier
+                )
+                .clip(CircleShape)
+                .drawBehind {
+                    val r = this.size.minDimension / 2f
+                    val center = Offset(this.size.width / 2f, this.size.height / 2f)
+
+                    if (simpleMode) {
+                        if (isActive) {
+                            drawCircle(
+                                color = SimpleModeUiState.accentColor().copy(alpha = 0.18f),
+                                radius = r
+                            )
+                        }
+                    } else {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = if (isActive) {
+                                    listOf(
+                                        glowColor.copy(alpha = 0.45f),
+                                        secondaryColor.copy(alpha = 0.24f),
+                                        Color(0xE60D1524)
+                                    )
+                                } else {
+                                    listOf(
+                                        glowColor.copy(alpha = 0.20f),
+                                        Color(0xCC162238),
+                                        Color(0xE60B111E)
+                                    )
+                                },
+                                center = Offset(center.x - r * 0.22f, center.y - r * 0.22f),
+                                radius = r * 1.2f
+                            ),
+                            radius = r
+                        )
+
+                        drawCircle(
+                            color = if (isActive) glowColor.copy(alpha = 0.88f) else glowColor.copy(alpha = 0.48f),
+                            radius = r - 1.dp.toPx(),
+                            style = Stroke(width = if (isActive) 1.5.dp.toPx() else 1.1.dp.toPx())
+                        )
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (isActive) (if (simpleMode) SimpleModeUiState.accentColor() else glowColor) else iconTint,
+                modifier = Modifier.size(iconSize)
+            )
+        }
     }
 }
 
