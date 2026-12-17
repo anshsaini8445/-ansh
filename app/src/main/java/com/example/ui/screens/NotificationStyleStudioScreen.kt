@@ -843,7 +843,7 @@ private fun NotificationWidgetPreviewCard(
                                 text = "${style.badgeTag} • 01:24 / 03:45",
                                 color = primary,
                                 fontWeight = FontWeight.Black,
-                                fontSize = 9.5.sp,
+                                fontSize = 10.sp,
                                 maxLines = 1
                             )
                             Icon(
@@ -936,7 +936,7 @@ private fun NotificationWidgetPreviewCard(
                                 text = "${style.badgeTag} • HYBRID",
                                 color = primary,
                                 fontWeight = FontWeight.Black,
-                                fontSize = 9.5.sp,
+                                fontSize = 10.sp,
                                 maxLines = 1
                             )
                             Text(

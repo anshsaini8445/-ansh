@@ -210,7 +210,7 @@ fun SmartSearchScreen(
                             text = when (categoryFilter) {
                                 SearchCategoryFilter.VIDEOS -> if (isHindi) "वीडियो खोजें..." else "Search videos..."
                                 SearchCategoryFilter.AUDIO -> if (isHindi) "गाने खोजें..." else "Search songs..."
-                                SearchCategoryFilter.ALL -> if (isHindi) "वीडियो या गाने खोजें..." else "Search videos & music..."
+                                SearchCategoryFilter.ALL -> if (isHindi) "वीडियो या गाने खोजें..." else "Search videos & songs..."
                             },
                             color = simpleMuted,
                             fontSize = 14.sp,
@@ -358,9 +358,9 @@ fun SmartSearchScreen(
                         placeholder = {
                             Text(
                                 text = when (categoryFilter) {
-                                    SearchCategoryFilter.VIDEOS -> if (isHindi) "वीडियो का नाम या फ़ोल्डर लिखें..." else "Search videos or folders..."
-                                    SearchCategoryFilter.AUDIO -> if (isHindi) "गाने या गायक का नाम लिखें..." else "Search songs or artists..."
-                                    SearchCategoryFilter.ALL -> if (isHindi) "वीडियो, गाना या फ़ोल्डर खोजें..." else "Search videos, songs, folders..."
+                                    SearchCategoryFilter.VIDEOS -> if (isHindi) "वीडियो या फ़ोल्डर खोजें..." else "Search videos or folders..."
+                                    SearchCategoryFilter.AUDIO -> if (isHindi) "गाने या गायक खोजें..." else "Search songs or artists..."
+                                    SearchCategoryFilter.ALL -> if (isHindi) "वीडियो या गाना खोजें..." else "Search videos & songs..."
                                 },
                                 color = HybridTextSecondary,
                                 fontSize = 13.sp,
@@ -525,6 +525,7 @@ fun SmartSearchScreen(
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable { viewModel.clearRecentSearches() }
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -590,6 +591,7 @@ fun SmartSearchScreen(
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
                                     query = ""
@@ -737,7 +739,7 @@ fun SmartSearchScreen(
                                             text = if (item.isVideo) item.resolution.ifBlank { "HD" } else "MP3",
                                             color = accent,
                                             fontWeight = FontWeight.Black,
-                                            fontSize = 8.sp
+                                            fontSize = 10.sp
                                         )
                                     }
                                 }

@@ -159,6 +159,7 @@ class MainActivity : ComponentActivity() {
         try {
             com.example.helpers.HybridPerformanceGuard.init(applicationContext)
             com.example.ui.components.AlbumArtBitmapCache.configureForDevice(applicationContext)
+            com.example.data.scanner.DeepMediaScanner.configureForDevice(applicationContext)
         } catch (_: Throwable) {
         }
         handleNotificationLaunchIntent(intent)
@@ -207,16 +208,7 @@ class MainActivity : ComponentActivity() {
             }
             val scenicBackdropPreset by viewModel.scenicBackdropPreset.collectAsState()
             val customWallpaperUri by viewModel.customWallpaperUri.collectAsState()
-            val companionEnabled by viewModel.companionEnabled.collectAsState()
-            val companionBreed by viewModel.companionBreed.collectAsState()
-            val companionSizeDp by viewModel.companionSizeDp.collectAsState()
-            val penguinsOnlyMode by viewModel.penguinsOnlyMode.collectAsState()
-            val companionDanceMode by viewModel.companionDanceMode.collectAsState()
-            val companionAuraEffect by viewModel.companionAuraEffect.collectAsState()
-            val companionAutoWalk by viewModel.companionAutoWalk.collectAsState()
-            val companionAnimSpeed by viewModel.companionAnimSpeed.collectAsState()
             val mascotInVideoPlayerEnabled by viewModel.mascotInVideoPlayerEnabled.collectAsState()
-            val mascotShakeSpinNonce by viewModel.mascotShakeSpinNonce.collectAsState()
             val isMusicPlaying by viewModel.isPlaying.collectAsState()
             val nowPlaying by viewModel.nowPlaying.collectAsState()
             val videos by viewModel.videoItems.collectAsState()
@@ -550,7 +542,7 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 }
                                             if (simpleModeEnabled) {
-                                                // Classic PLAYit / MX Player Full-Width Flat Docked Bottom Navigation Bar
+                                                // Classic Simple Mode Full-Width Flat Docked Bottom Navigation Bar
                                                 val simpleAccent = com.example.ui.components.SimpleModeUiState.accentColor()
                                                 val simpleMuted = com.example.ui.components.SimpleModeUiState.secondaryTextColor()
                                                 val isHindiNav = remember(selectedLanguage) {
@@ -1923,6 +1915,16 @@ class MainActivity : ComponentActivity() {
                         currentScreen == ActiveScreen.MusicPlayer ||
                         (currentScreen == ActiveScreen.VideoPlayer && mascotInVideoPlayerEnabled)
                     if (allowMascotOnScreen && !isPipMicroWindow && !hideMascotInSimple) {
+                        val companionEnabled by viewModel.companionEnabled.collectAsState()
+                        val companionBreed by viewModel.companionBreed.collectAsState()
+                        val companionSizeDp by viewModel.companionSizeDp.collectAsState()
+                        val penguinsOnlyMode by viewModel.penguinsOnlyMode.collectAsState()
+                        val companionDanceMode by viewModel.companionDanceMode.collectAsState()
+                        val companionAuraEffect by viewModel.companionAuraEffect.collectAsState()
+                        val companionAutoWalk by viewModel.companionAutoWalk.collectAsState()
+                        val companionAnimSpeed by viewModel.companionAnimSpeed.collectAsState()
+                        val mascotShakeSpinNonce by viewModel.mascotShakeSpinNonce.collectAsState()
+
                         RealisticCompanionOverlay(
                             enabled = companionEnabled && !hideMascotInSimple,
                             breedName = companionBreed,
@@ -2101,6 +2103,7 @@ class MainActivity : ComponentActivity() {
         super.onTrimMemory(level)
         try {
             com.example.ui.components.AlbumArtBitmapCache.trimMemory(level)
+            com.example.data.scanner.DeepMediaScanner.trimMemory(level)
         } catch (_: Throwable) {
         }
     }
@@ -2303,7 +2306,7 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                     Text(
                         text = video.cleanTitle,
                         color = Color.White,
-                        fontSize = if (isCompactMini) 9.sp else 10.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -2337,16 +2340,19 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                         Text(
                             text = sizeTag,
                             color = Color.White,
-                            fontSize = 9.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
 
                     Spacer(modifier = Modifier.width(2.dp))
 
-                    IconButton(
-                        onClick = { onEnterSystemPip(currentPosMs) },
-                        modifier = Modifier.size(26.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .clickable { onEnterSystemPip(currentPosMs) },
+                        contentAlignment = androidx.compose.ui.Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.PictureInPictureAlt,
@@ -2356,9 +2362,12 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                         )
                     }
 
-                    IconButton(
-                        onClick = { onExpandToFullScreen(currentPosMs) },
-                        modifier = Modifier.size(26.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .clickable { onExpandToFullScreen(currentPosMs) },
+                        contentAlignment = androidx.compose.ui.Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.OpenInFull,
@@ -2368,9 +2377,12 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                         )
                     }
 
-                    IconButton(
-                        onClick = { onCloseMiniPlayer(currentPosMs) },
-                        modifier = Modifier.size(26.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .clickable { onCloseMiniPlayer(currentPosMs) },
+                        contentAlignment = androidx.compose.ui.Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -2398,6 +2410,7 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                             }
                         },
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(seekCircle)
                             .background(Color(0x9E070B14), androidx.compose.foundation.shape.CircleShape)
                             .border(0.8.dp, Color.White.copy(alpha = 0.25f), androidx.compose.foundation.shape.CircleShape)
@@ -2423,6 +2436,7 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                             }
                         },
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(playCircle)
                             .background(Color(0xBA090E18), androidx.compose.foundation.shape.CircleShape)
                             .border(1.2.dp, Color.White.copy(alpha = 0.55f), androidx.compose.foundation.shape.CircleShape)
@@ -2445,6 +2459,7 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                             }
                         },
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(seekCircle)
                             .background(Color(0x9E070B14), androidx.compose.foundation.shape.CircleShape)
                             .border(0.8.dp, Color.White.copy(alpha = 0.25f), androidx.compose.foundation.shape.CircleShape)

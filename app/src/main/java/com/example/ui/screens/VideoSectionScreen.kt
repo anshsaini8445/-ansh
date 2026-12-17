@@ -378,14 +378,14 @@ fun VideoSectionScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(60.dp)
-                        .background(HybridCardBg)
+                        .background(if (isSimpleMode) SimpleModeUiState.surfaceColor() else HybridCardBg)
                         .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = if (isHindi) "${selectedIds.size} चुने गए" else "${selectedIds.size} Selected",
-                        color = HybridEmerald,
+                        color = if (isSimpleMode) simpleAccent else HybridEmerald,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 16.sp,
                         maxLines = 1
@@ -408,7 +408,7 @@ fun VideoSectionScreen(
                         TextButton(onClick = { selectedIds.clear() }) {
                             Text(
                                 text = if (isHindi) "पूर्ण" else "Done",
-                                color = HybridEmerald,
+                                color = if (isSimpleMode) simpleAccent else HybridEmerald,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -468,39 +468,42 @@ fun VideoSectionScreen(
                                 }
                             },
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(40.dp)
                                 .testTag("video_multi_select_btn")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Checklist,
                                 contentDescription = if (isHindi) "कई वीडियो चुनें" else "Multi-Select Videos",
-                                tint = if (isMultiSelectMode) HybridCoralRed else HybridTextSecondary,
+                                tint = if (isMultiSelectMode) (if (isSimpleMode) simpleAccent else HybridCoralRed) else (if (isSimpleMode) simpleMuted else HybridTextSecondary),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
                         IconButton(
                             onClick = { showSortDialog = true },
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(40.dp)
                                 .testTag("video_sort_btn")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SwapVert,
                                 contentDescription = if (isHindi) "क्रमबद्ध करें" else "Sort by",
-                                tint = HybridTextSecondary,
+                                tint = if (isSimpleMode) simpleMuted else HybridTextSecondary,
                                 modifier = Modifier.size(21.dp)
                             )
                         }
                         IconButton(
                             onClick = { viewModel.toggleVideoViewMode() },
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(40.dp)
                                 .testTag("video_view_toggle_btn")
                         ) {
                             Icon(
                                 imageVector = if (isGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
                                 contentDescription = if (isHindi) "व्यू बदलें" else "Toggle View",
-                                tint = HybridTextSecondary,
+                                tint = if (isSimpleMode) simpleMuted else HybridTextSecondary,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -524,12 +527,14 @@ fun VideoSectionScreen(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.clickable { isHistoryCollapsed = !isHistoryCollapsed }
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { isHistoryCollapsed = !isHistoryCollapsed }
                         ) {
                             Icon(
                                 imageVector = Icons.Default.History,
                                 contentDescription = null,
-                                tint = personaMode.primaryAccent,
+                                tint = if (isSimpleMode) simpleAccent else personaMode.primaryAccent,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
@@ -540,8 +545,8 @@ fun VideoSectionScreen(
                             )
                             Icon(
                                 imageVector = if (isHistoryCollapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
-                                contentDescription = null,
-                                tint = HybridTextSecondary,
+                                contentDescription = if (isHistoryCollapsed) "Expand History" else "Collapse History",
+                                tint = if (isSimpleMode) simpleMuted else HybridTextSecondary,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -554,12 +559,14 @@ fun VideoSectionScreen(
                                     Toast.LENGTH_SHORT
                                 ).show()
                             },
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(28.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = null,
-                                tint = HybridTextSecondary,
+                                contentDescription = if (isHindi) "हिस्ट्री साफ़ करें" else "Clear Watch History",
+                                tint = if (isSimpleMode) simpleMuted else HybridTextSecondary,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -575,16 +582,21 @@ fun VideoSectionScreen(
                                 val progressFraction = if (video.duration > 0) {
                                     (posMs.toFloat() / video.duration.toFloat()).coerceIn(0.12f, 1f)
                                 } else 0.35f
+                                val histAccent = if (isSimpleMode) simpleAccent else HybridEmerald
 
                                 Box(
                                     modifier = Modifier
                                         .size(width = 132.dp, height = 70.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(HybridCardBg)
+                                        .clip(RoundedCornerShape(if (isSimpleMode) 8.dp else 10.dp))
+                                        .background(if (isSimpleMode) SimpleModeUiState.surfaceColor() else HybridCardBg)
                                         .border(
-                                            width = if (index == 0) 1.5.dp else 1.dp,
-                                            color = if (index == 0) HybridEmerald else HybridCardBorder,
-                                            shape = RoundedCornerShape(10.dp)
+                                            width = if (isSimpleMode) 0.8.dp else if (index == 0) 1.5.dp else 1.dp,
+                                            color = if (isSimpleMode) {
+                                                if (index == 0) simpleAccent.copy(alpha = 0.7f) else simpleDivider
+                                            } else {
+                                                if (index == 0) HybridEmerald else HybridCardBorder
+                                            },
+                                            shape = RoundedCornerShape(if (isSimpleMode) 8.dp else 10.dp)
                                         )
                                         .clickable { onPlayVideo(video) }
                                 ) {
@@ -598,13 +610,13 @@ fun VideoSectionScreen(
                                                 .align(Alignment.TopStart)
                                                 .padding(4.dp)
                                                 .clip(RoundedCornerShape(4.dp))
-                                                .background(HybridEmerald)
+                                                .background(histAccent)
                                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                                         ) {
                                             Text(
                                                 text = if (isHindi) "अभी देखा" else "LATEST",
                                                 color = Color.Black,
-                                                fontSize = 8.sp,
+                                                fontSize = 10.sp,
                                                 fontWeight = FontWeight.ExtraBold
                                             )
                                         }
@@ -629,7 +641,7 @@ fun VideoSectionScreen(
                                         Text(
                                             text = "▶ ${video.formattedDuration}",
                                             color = Color.White,
-                                            fontSize = 8.sp,
+                                            fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     }
@@ -644,7 +656,7 @@ fun VideoSectionScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth(progressFraction)
                                                 .fillMaxHeight()
-                                                .background(personaMode.primaryAccent)
+                                                .background(if (isSimpleMode) simpleAccent else personaMode.primaryAccent)
                                         )
                                     }
                                 }
@@ -737,7 +749,7 @@ fun VideoSectionScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 4.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(HybridCardBg)
+                        .background(if (isSimpleMode) SimpleModeUiState.surfaceColor() else HybridCardBg)
                         .clickable {
                             openedFolderName = null
                             isViewingFavouriteFolder = false
@@ -749,7 +761,7 @@ fun VideoSectionScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = if (isHindi) "वापस" else "Back",
-                        tint = HybridEmerald
+                        tint = if (isSimpleMode) simpleAccent else HybridEmerald
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -795,14 +807,20 @@ fun VideoSectionScreen(
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(50))
-                                            .background(if (selected) activeChipColor else Color(0xFF141C2B))
+                                            .background(
+                                                when {
+                                                    selected -> activeChipColor
+                                                    isSimpleMode -> SimpleModeUiState.surfaceColor()
+                                                    else -> Color(0xFF141C2B)
+                                                }
+                                            )
                                             .border(
                                                 0.9.dp,
-                                                if (selected) activeChipColor else Color.White.copy(alpha = 0.14f),
+                                                if (selected) activeChipColor else if (isSimpleMode) simpleDivider else Color.White.copy(alpha = 0.14f),
                                                 RoundedCornerShape(50)
                                             )
                                             .clickable { quickVideoFilter = key }
-                                            .padding(horizontal = 13.dp, vertical = 5.dp)
+                                            .padding(horizontal = 13.dp, vertical = 6.dp)
                                             .testTag("video_quick_filter_${key.lowercase().replace(" ", "_").replace("/", "_")}")
                                     ) {
                                         Text(
@@ -1188,8 +1206,12 @@ fun VideoSectionScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(HybridCardBg)
-                        .border(1.dp, HybridEmerald.copy(alpha = 0.35f), RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                        .background(if (isSimpleMode) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg)
+                        .border(
+                            1.dp,
+                            if (isSimpleMode) simpleDivider else HybridEmerald.copy(alpha = 0.35f),
+                            RoundedCornerShape(topStart = if (isSimpleMode) 12.dp else 18.dp, topEnd = if (isSimpleMode) 12.dp else 18.dp)
+                        )
                         .padding(horizontal = 8.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
@@ -1213,7 +1235,7 @@ fun VideoSectionScreen(
                             .padding(vertical = 6.dp)
                             .testTag("multiselect_hybrid_share_btn")
                     ) {
-                        Icon(Icons.Default.Bolt, contentDescription = "Hybrid Share", tint = HybridEmerald, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Default.Bolt, contentDescription = "Hybrid Share", tint = if (isSimpleMode) simpleAccent else HybridEmerald, modifier = Modifier.size(22.dp))
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = if (isHindi) "हाइब्रिड शेयर" else "Hybrid Share",
@@ -1259,7 +1281,7 @@ fun VideoSectionScreen(
                             .padding(vertical = 6.dp)
                             .testTag("multiselect_details_btn")
                     ) {
-                        Icon(Icons.Default.Info, contentDescription = "Details", tint = HybridCyan, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Default.Info, contentDescription = "Details", tint = if (isSimpleMode) simpleAccent else HybridCyan, modifier = Modifier.size(22.dp))
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = if (isHindi) "जानकारी (Details)" else "Details",
@@ -1282,7 +1304,7 @@ fun VideoSectionScreen(
                             .padding(vertical = 6.dp)
                             .testTag("multiselect_more_3dot_btn")
                     ) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "More Options", tint = Color(0xFFFFD54F), modifier = Modifier.size(22.dp))
+                        Icon(Icons.Default.MoreVert, contentDescription = "More Options", tint = if (isSimpleMode) simpleAccent else Color(0xFFFFD54F), modifier = Modifier.size(22.dp))
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = if (isHindi) "और विकल्प (⋮)" else "More (⋮)",
@@ -2145,6 +2167,7 @@ private fun StatusReelsVerticalPagerView(
                             onClick = { onToggleLike(video) },
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
+                                .minimumInteractiveComponentSize()
                                 .size(36.dp)
                         ) {
                             Icon(
@@ -2170,7 +2193,7 @@ private fun StatusReelsVerticalPagerView(
                                     Text(
                                         text = waSource,
                                         color = Color.Black,
-                                        fontSize = 9.5.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                 }
@@ -2631,7 +2654,9 @@ private fun StatusReelsVerticalPagerView(
                         // 1. LIKE / HEART
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clickable { onToggleLike(video) }
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { onToggleLike(video) }
                         ) {
                             Box(
                                 modifier = Modifier
@@ -2659,7 +2684,7 @@ private fun StatusReelsVerticalPagerView(
                             Text(
                                 text = if (isLiked) (if (isHindi) "सेव्ड" else "Saved") else (if (isHindi) "लाइक" else "Like"),
                                 color = Color.White,
-                                fontSize = 9.5.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -2667,7 +2692,9 @@ private fun StatusReelsVerticalPagerView(
                         // 2. MUTE / UNMUTE
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clickable { isMuted = !isMuted }
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { isMuted = !isMuted }
                         ) {
                             Box(
                                 modifier = Modifier
@@ -2688,7 +2715,7 @@ private fun StatusReelsVerticalPagerView(
                             Text(
                                 text = if (isMuted) (if (isHindi) "म्यूट" else "Muted") else (if (isHindi) "आवाज़" else "Sound"),
                                 color = Color.White,
-                                fontSize = 9.5.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -2696,13 +2723,15 @@ private fun StatusReelsVerticalPagerView(
                         // 3. SPEED PILL (1x -> 1.5x -> 2x)
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clickable {
-                                statusPlaybackSpeed = when (statusPlaybackSpeed) {
-                                    1.0f -> 1.5f
-                                    1.5f -> 2.0f
-                                    else -> 1.0f
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable {
+                                    statusPlaybackSpeed = when (statusPlaybackSpeed) {
+                                        1.0f -> 1.5f
+                                        1.5f -> 2.0f
+                                        else -> 1.0f
+                                    }
                                 }
-                            }
                         ) {
                             Box(
                                 modifier = Modifier
@@ -2723,7 +2752,7 @@ private fun StatusReelsVerticalPagerView(
                             Text(
                                 text = if (isHindi) "स्पीड" else "Speed",
                                 color = Color.White,
-                                fontSize = 9.5.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -2731,78 +2760,80 @@ private fun StatusReelsVerticalPagerView(
                         // 4. SAVE STATUS TO GALLERY (Async Dispatchers.IO + MediaStore API 29+ Compatible!)
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clickable {
-                                coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                    val savedOk = try {
-                                        val safeFileName = "${video.cleanTitle.replace(Regex("[^a-zA-Z0-9 _-]"), "").take(30).ifBlank { "Status" }}_${video.id.hashCode()}.mp4"
-                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                                            val values = android.content.ContentValues().apply {
-                                                put(android.provider.MediaStore.Video.Media.DISPLAY_NAME, safeFileName)
-                                                put(android.provider.MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                                                put(android.provider.MediaStore.Video.Media.RELATIVE_PATH, "${android.os.Environment.DIRECTORY_MOVIES}/HybridStatus")
-                                                put(android.provider.MediaStore.Video.Media.IS_PENDING, 1)
-                                            }
-                                            val uri = context.contentResolver.insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                                            if (uri != null) {
-                                                context.contentResolver.openOutputStream(uri)?.use { out ->
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable {
+                                    coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        val savedOk = try {
+                                            val safeFileName = "${video.cleanTitle.replace(Regex("[^a-zA-Z0-9 _-]"), "").take(30).ifBlank { "Status" }}_${video.id.hashCode()}.mp4"
+                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                                                val values = android.content.ContentValues().apply {
+                                                    put(android.provider.MediaStore.Video.Media.DISPLAY_NAME, safeFileName)
+                                                    put(android.provider.MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                                                    put(android.provider.MediaStore.Video.Media.RELATIVE_PATH, "${android.os.Environment.DIRECTORY_MOVIES}/HybridStatus")
+                                                    put(android.provider.MediaStore.Video.Media.IS_PENDING, 1)
+                                                }
+                                                val uri = context.contentResolver.insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                                                if (uri != null) {
+                                                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                                                        if (video.path.startsWith("content://")) {
+                                                            context.contentResolver.openInputStream(Uri.parse(video.path))?.use { it.copyTo(out) }
+                                                        } else {
+                                                            val src = File(video.path)
+                                                            if (src.exists()) src.inputStream().use { it.copyTo(out) }
+                                                        }
+                                                    }
+                                                    values.clear()
+                                                    values.put(android.provider.MediaStore.Video.Media.IS_PENDING, 0)
+                                                    context.contentResolver.update(uri, values, null, null)
+                                                    true
+                                                } else false
+                                            } else {
+                                                val moviesDir = android.os.Environment.getExternalStoragePublicDirectory(
+                                                    android.os.Environment.DIRECTORY_MOVIES
+                                                )
+                                                val statusSaveDir = File(moviesDir, "HybridStatus")
+                                                if (!statusSaveDir.exists()) statusSaveDir.mkdirs()
+                                                val dstFile = File(statusSaveDir, safeFileName)
+                                                if (!dstFile.exists()) {
                                                     if (video.path.startsWith("content://")) {
-                                                        context.contentResolver.openInputStream(Uri.parse(video.path))?.use { it.copyTo(out) }
+                                                        context.contentResolver.openInputStream(Uri.parse(video.path))?.use { input ->
+                                                            dstFile.outputStream().use { output -> input.copyTo(output) }
+                                                        }
                                                     } else {
                                                         val src = File(video.path)
-                                                        if (src.exists()) src.inputStream().use { it.copyTo(out) }
+                                                        if (src.exists()) src.copyTo(dstFile, overwrite = true)
                                                     }
+                                                    android.media.MediaScannerConnection.scanFile(
+                                                        context,
+                                                        arrayOf(dstFile.absolutePath),
+                                                        arrayOf("video/mp4"),
+                                                        null
+                                                    )
                                                 }
-                                                values.clear()
-                                                values.put(android.provider.MediaStore.Video.Media.IS_PENDING, 0)
-                                                context.contentResolver.update(uri, values, null, null)
-                                                true
-                                            } else false
-                                        } else {
-                                            val moviesDir = android.os.Environment.getExternalStoragePublicDirectory(
-                                                android.os.Environment.DIRECTORY_MOVIES
-                                            )
-                                            val statusSaveDir = File(moviesDir, "HybridStatus")
-                                            if (!statusSaveDir.exists()) statusSaveDir.mkdirs()
-                                            val dstFile = File(statusSaveDir, safeFileName)
-                                            if (!dstFile.exists()) {
-                                                if (video.path.startsWith("content://")) {
-                                                    context.contentResolver.openInputStream(Uri.parse(video.path))?.use { input ->
-                                                        dstFile.outputStream().use { output -> input.copyTo(output) }
-                                                    }
-                                                } else {
-                                                    val src = File(video.path)
-                                                    if (src.exists()) src.copyTo(dstFile, overwrite = true)
-                                                }
-                                                android.media.MediaScannerConnection.scanFile(
-                                                    context,
-                                                    arrayOf(dstFile.absolutePath),
-                                                    arrayOf("video/mp4"),
-                                                    null
-                                                )
+                                                dstFile.exists() && dstFile.length() > 0L
                                             }
-                                            dstFile.exists() && dstFile.length() > 0L
+                                        } catch (_: Exception) {
+                                            false
                                         }
-                                    } catch (_: Exception) {
-                                        false
-                                    }
-                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                        if (savedOk) {
-                                            if (!isLiked) onToggleLike(video)
-                                            Toast.makeText(
-                                                context,
-                                                if (isHindi) "💾 स्टेटस गैलरी और पसंदीदा में सेव हो गया!" else "💾 Status Saved to Gallery & Favourite!",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        } else {
-                                            Toast.makeText(
-                                                context,
-                                                if (isHindi) "स्टेटस सेव नहीं हो सका" else "Unable to save status file",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                            if (savedOk) {
+                                                if (!isLiked) onToggleLike(video)
+                                                Toast.makeText(
+                                                    context,
+                                                    if (isHindi) "💾 स्टेटस गैलरी और पसंदीदा में सेव हो गया!" else "💾 Status Saved to Gallery & Favourite!",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            } else {
+                                                Toast.makeText(
+                                                    context,
+                                                    if (isHindi) "स्टेटस सेव नहीं हो सका" else "Unable to save status file",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
                                         }
                                     }
                                 }
-                            }
                         ) {
                             Box(
                                 modifier = Modifier
@@ -2823,7 +2854,7 @@ private fun StatusReelsVerticalPagerView(
                             Text(
                                 text = if (isHindi) "सेव" else "Save",
                                 color = HybridEmerald,
-                                fontSize = 9.5.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -2831,7 +2862,9 @@ private fun StatusReelsVerticalPagerView(
                         // 5. SHARE & REPOST
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clickable { onShareVideo(video) }
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { onShareVideo(video) }
                         ) {
                             Box(
                                 modifier = Modifier
@@ -2852,7 +2885,7 @@ private fun StatusReelsVerticalPagerView(
                             Text(
                                 text = if (isHindi) "शेयर" else "Share",
                                 color = Color.White,
-                                fontSize = 9.5.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -2860,14 +2893,16 @@ private fun StatusReelsVerticalPagerView(
                         // 5B. REPOST TO STATUS / FEED
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clickable {
-                                onShareVideo(video)
-                                Toast.makeText(
-                                    context,
-                                    if (isHindi) "🔁 रीपोस्ट के लिए तैयार" else "🔁 Ready to Repost",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable {
+                                    onShareVideo(video)
+                                    Toast.makeText(
+                                        context,
+                                        if (isHindi) "🔁 रीपोस्ट के लिए तैयार" else "🔁 Ready to Repost",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                         ) {
                             Box(
                                 modifier = Modifier
@@ -2888,7 +2923,7 @@ private fun StatusReelsVerticalPagerView(
                             Text(
                                 text = if (isHindi) "रीपोस्ट" else "Repost",
                                 color = Color(0xFFFFD54F),
-                                fontSize = 9.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -2896,7 +2931,9 @@ private fun StatusReelsVerticalPagerView(
                         // 5. 3-DOT MORE
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clickable { showReelThreeDotSheetFor = video }
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { showReelThreeDotSheetFor = video }
                         ) {
                             Box(
                                 modifier = Modifier
@@ -2917,14 +2954,16 @@ private fun StatusReelsVerticalPagerView(
                             Text(
                                 text = if (isHindi) "विकल्प" else "More",
                                 color = Color.White,
-                                fontSize = 9.5.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                         // 6. FULL PLAYER EXPAND BUTTON
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clickable { onOpenInFullPlayer(video) }
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { onOpenInFullPlayer(video) }
                         ) {
                             Box(
                                 modifier = Modifier
@@ -2945,7 +2984,7 @@ private fun StatusReelsVerticalPagerView(
                             Text(
                                 text = if (isHindi) "फुल स्क्रीन" else "Full HD",
                                 color = HybridCyan,
-                                fontSize = 9.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -3561,7 +3600,7 @@ private fun SpecialFolderCard(
                             Text(
                                 text = previewVideo.formattedDuration,
                                 color = Color.White,
-                                fontSize = 8.sp
+                                fontSize = 10.sp
                             )
                         }
                     }
@@ -3595,7 +3634,8 @@ fun GuaranteedVideoThumbnail(
 
     LaunchedEffect(video.path) {
         if ((localBitmap == null || localBitmap?.isRecycled == true) && !video.path.startsWith("http")) {
-            kotlinx.coroutines.delay(35L) // Fast-scroll settle debounce for 120fps scrolling
+            val settleMs = if (com.example.helpers.HybridPerformanceGuard.isLowRamDevice()) 105L else 70L
+            kotlinx.coroutines.delay(settleMs) // Fast-scroll settle debounce for 120fps scrolling
             localBitmap = DeepMediaScanner.loadOrExtractBitmap(video.path, isVideo = true, context = context)
                 ?.takeIf { !it.isRecycled }
         }
@@ -3661,7 +3701,7 @@ private fun VideoDetailedRowItem(
     }
 
     if (isSimpleMode) {
-        // Classic MX Player / PLAYit Flat Video List Row (No card box, crisp thumbnail + metadata + hairline divider)
+        // Classic Simple Mode Flat Video List Row (No card box, crisp thumbnail + metadata + hairline divider)
         val simpleAccent = SimpleModeUiState.accentColor()
         val simpleMuted = SimpleModeUiState.secondaryTextColor()
         val cleanRes = if (video.resolution.contains("8K", ignoreCase = true)) "HD" else video.resolution
@@ -3686,13 +3726,14 @@ private fun VideoDetailedRowItem(
                         contentDescription = if (isSelected) "Selected" else "Unselected",
                         tint = if (isSelected) simpleAccent else simpleMuted,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(22.dp)
                             .clickable { onLongClick() }
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                 }
 
-                // Clean 16:9 MX Player / PLAYit Thumbnail
+                // Clean 16:9 Hybrid Video Thumbnail
                 Box(
                     modifier = Modifier
                         .size(width = 114.dp, height = 66.dp)
@@ -3765,6 +3806,7 @@ private fun VideoDetailedRowItem(
                 IconButton(
                     onClick = onMoreClick,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(44.dp)
                         .testTag("video_row_more_button")
                 ) {
@@ -3823,6 +3865,7 @@ private fun VideoDetailedRowItem(
                 contentDescription = if (isSelected) "Selected" else "Unselected",
                 tint = if (isSelected) HybridEmerald else HybridTextSecondary,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .size(22.dp)
                     .clickable { onLongClick() }
             )
@@ -3852,7 +3895,7 @@ private fun VideoDetailedRowItem(
                     Text(
                         text = if (isHindi) "पेंडिंग" else "Pending",
                         color = Color.Black,
-                        fontSize = 9.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
@@ -3868,7 +3911,7 @@ private fun VideoDetailedRowItem(
                     Text(
                         text = video.resolution,
                         color = HybridCyan,
-                        fontSize = 9.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
@@ -3885,7 +3928,7 @@ private fun VideoDetailedRowItem(
                 Text(
                     text = "▶ ${video.formattedDuration}",
                     color = Color.White,
-                    fontSize = 9.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -4004,7 +4047,10 @@ private fun VideoGridCard(
     onLongClick: () -> Unit,
     onMoreClick: () -> Unit
 ) {
-    val simpleFlat = SimpleModeUiState.isEnabled && SimpleModeUiState.compactRows
+    val simpleFlat = SimpleModeUiState.isEnabled
+    val simpleAccent = SimpleModeUiState.accentColor()
+    val simpleDivider = SimpleModeUiState.dividerColor()
+    val simpleMuted = SimpleModeUiState.secondaryTextColor()
     val displayTitle = if (video.isPartialDownload) {
         if (isHindi) "पेंडिंग • ${video.cleanTitle}" else "Pending • ${video.cleanTitle}"
     } else {
@@ -4014,23 +4060,23 @@ private fun VideoGridCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(if (simpleFlat) 12.dp else 14.dp))
+            .clip(RoundedCornerShape(if (simpleFlat) 10.dp else 14.dp))
             .background(
                 when {
-                    isSelected -> (if (simpleFlat) Color(0xFF1E293B) else HybridEmerald.copy(alpha = 0.20f))
-                    simpleFlat -> Color(0xFF151922)
+                    isSelected -> if (simpleFlat) simpleAccent.copy(alpha = 0.16f) else HybridEmerald.copy(alpha = 0.20f)
+                    simpleFlat -> SimpleModeUiState.surfaceColor()
                     else -> HybridCardBg
                 }
             )
             .border(
-                if (isSelected) 1.8.dp else 1.dp,
+                if (isSelected) 1.6.dp else if (simpleFlat) 0.7.dp else 1.dp,
                 when {
-                    isSelected -> if (simpleFlat) Color(0xFF38BDF8) else HybridEmerald
+                    isSelected -> if (simpleFlat) simpleAccent else HybridEmerald
                     video.isPartialDownload -> Color(0xFFFF9100)
-                    simpleFlat -> Color(0xFF28303F)
+                    simpleFlat -> simpleDivider
                     else -> HybridCardBorder
                 },
-                RoundedCornerShape(if (simpleFlat) 12.dp else 14.dp)
+                RoundedCornerShape(if (simpleFlat) 10.dp else 14.dp)
             )
             .mascotSongDropTarget(video)
             // 2-Second Hold selects the video and enters Multi-Select Mode; 4-Second Hold opens 3-Dot Menu
@@ -4045,7 +4091,7 @@ private fun VideoGridCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(104.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(if (simpleFlat) 7.dp else 10.dp))
         ) {
             GuaranteedVideoThumbnail(video = video, modifier = Modifier.fillMaxSize())
 
@@ -4054,6 +4100,7 @@ private fun VideoGridCard(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(6.dp)
+                        .minimumInteractiveComponentSize()
                         .size(24.dp)
                         .clip(CircleShape)
                         .background(Color(0xAA000000))
@@ -4063,7 +4110,7 @@ private fun VideoGridCard(
                     Icon(
                         imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                         contentDescription = if (isSelected) "Selected" else "Unselected",
-                        tint = if (isSelected) HybridEmerald else Color.White,
+                        tint = if (isSelected) (if (simpleFlat) simpleAccent else HybridEmerald) else Color.White,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -4081,7 +4128,7 @@ private fun VideoGridCard(
                     Text(
                         text = if (isHindi) "पेंडिंग" else "Pending",
                         color = Color.Black,
-                        fontSize = 9.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
@@ -4096,8 +4143,8 @@ private fun VideoGridCard(
                 ) {
                     Text(
                         text = video.resolution,
-                        color = HybridCyan,
-                        fontSize = 9.sp,
+                        color = if (simpleFlat) simpleAccent else HybridCyan,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
@@ -4114,7 +4161,7 @@ private fun VideoGridCard(
                 Text(
                     text = "▶ ${video.formattedDuration}",
                     color = Color.White,
-                    fontSize = 9.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -4131,7 +4178,7 @@ private fun VideoGridCard(
                         modifier = Modifier
                             .fillMaxWidth(progressFraction)
                             .fillMaxHeight()
-                            .background(HybridEmerald)
+                            .background(if (simpleFlat) simpleAccent else HybridEmerald)
                     )
                 }
             }
@@ -4162,7 +4209,7 @@ private fun VideoGridCard(
                 val gridSubColor = when (gridWaTag) {
                     "WhatsApp Business" -> Color(0xFF00BFA5)
                     "WhatsApp" -> Color(0xFF25D366)
-                    else -> if (video.isPartialDownload) Color(0xFFFFAB40) else HybridTextSecondary
+                    else -> if (video.isPartialDownload) Color(0xFFFFAB40) else if (simpleFlat) simpleMuted else HybridTextSecondary
                 }
                 Text(
                     text = gridSubLabel,
@@ -4176,13 +4223,14 @@ private fun VideoGridCard(
             IconButton(
                 onClick = onMoreClick,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .size(44.dp)
                     .testTag("video_grid_more_button")
             ) {
                 Icon(
                     imageVector = Icons.Default.MoreVert,
                     contentDescription = if (isHindi) "विकल्प" else "Video Options",
-                    tint = HybridTextSecondary,
+                    tint = if (simpleFlat) simpleMuted else HybridTextSecondary,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -4202,7 +4250,7 @@ private fun FolderFourThumbnailCard(
     onPlayDirectVideo: (MediaItem) -> Unit
 ) {
     if (SimpleModeUiState.isEnabled) {
-        // Classic MX Player / PLAYit Flat Folder Row
+        // Classic Simple Mode Flat Folder Row
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
@@ -4323,7 +4371,7 @@ private fun FolderFourThumbnailCard(
                         Text(
                             text = previewVideo.formattedDuration,
                             color = Color.White,
-                            fontSize = 8.sp
+                            fontSize = 10.sp
                         )
                     }
                 }

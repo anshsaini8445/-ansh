@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.SimpleModeUiState
 import com.example.viewmodel.PlayerViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -60,7 +61,14 @@ fun EqualizerScreen(
         "Heavy Metal"
     )
 
+    val isSimpleMode = SimpleModeUiState.isEnabled
+    val effectiveAccent = if (isSimpleMode) SimpleModeUiState.accentColor() else accentColor
+    val effectiveBg = if (isSimpleMode) SimpleModeUiState.bgColor() else MaterialTheme.colorScheme.background
+    val effectiveSurface = if (isSimpleMode) SimpleModeUiState.surfaceColor() else MaterialTheme.colorScheme.surface
+    val effectiveDivider = if (isSimpleMode) SimpleModeUiState.dividerColor() else Color.White.copy(alpha = 0.08f)
+
     Scaffold(
+        containerColor = effectiveBg,
         topBar = {
             TopAppBar(
                 title = {
@@ -68,7 +76,7 @@ fun EqualizerScreen(
                         Icon(
                             imageVector = Icons.Default.GraphicEq,
                             contentDescription = null,
-                            tint = accentColor,
+                            tint = effectiveAccent,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
@@ -81,7 +89,7 @@ fun EqualizerScreen(
                             )
                             Text(
                                 text = "5-Band Parametric Calibration • Active: $activePreset",
-                                color = accentColor,
+                                color = effectiveAccent,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -118,7 +126,7 @@ fun EqualizerScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = effectiveBg
                 )
             )
         }
@@ -126,7 +134,7 @@ fun EqualizerScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
+                .background(effectiveBg)
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 8.dp),
@@ -138,13 +146,13 @@ fun EqualizerScreen(
                     .fillMaxWidth()
                     .height(132.dp)
                     .border(
-                        1.dp,
-                        accentColor.copy(alpha = 0.28f),
-                        RoundedCornerShape(20.dp)
+                        if (isSimpleMode) 0.8.dp else 1.dp,
+                        if (isSimpleMode) effectiveDivider else effectiveAccent.copy(alpha = 0.28f),
+                        RoundedCornerShape(if (isSimpleMode) 14.dp else 20.dp)
                     ),
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(if (isSimpleMode) 14.dp else 20.dp),
                 colors = CardDefaults.elevatedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = effectiveSurface
                 )
             ) {
                 Box(
@@ -166,12 +174,12 @@ fun EqualizerScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Surface(
-                            color = accentColor.copy(alpha = 0.16f),
+                            color = effectiveAccent.copy(alpha = 0.16f),
                             shape = RoundedCornerShape(50)
                         ) {
                             Text(
                                 text = activePreset.uppercase(),
-                                color = accentColor,
+                                color = effectiveAccent,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
@@ -228,15 +236,15 @@ fun EqualizerScreen(
                                 path = fillPath,
                                 brush = Brush.verticalGradient(
                                     colors = listOf(
-                                        accentColor.copy(alpha = 0.42f),
-                                        accentColor.copy(alpha = 0.02f)
+                                        effectiveAccent.copy(alpha = 0.42f),
+                                        effectiveAccent.copy(alpha = 0.02f)
                                     )
                                 )
                             )
 
                             drawPath(
                                 path = linePath,
-                                color = accentColor,
+                                color = effectiveAccent,
                                 style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                             )
 
@@ -247,7 +255,7 @@ fun EqualizerScreen(
                                     center = pt
                                 )
                                 drawCircle(
-                                    color = accentColor,
+                                    color = effectiveAccent,
                                     radius = 4.dp.toPx(),
                                     center = pt
                                 )
@@ -308,17 +316,17 @@ fun EqualizerScreen(
                             }
                         } else null,
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = accentColor,
+                            selectedContainerColor = effectiveAccent,
                             selectedLabelColor = Color.Black,
                             selectedLeadingIconColor = Color.Black,
-                            containerColor = MaterialTheme.colorScheme.surface,
+                            containerColor = effectiveSurface,
                             labelColor = Color.White
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = selected,
-                            borderColor = Color.White.copy(alpha = 0.14f),
-                            selectedBorderColor = accentColor
+                            borderColor = effectiveDivider,
+                            selectedBorderColor = effectiveAccent
                         ),
                         modifier = Modifier.testTag("eq_preset_${preset.lowercase().replace(" ", "_")}")
                     )
@@ -333,13 +341,13 @@ fun EqualizerScreen(
                     .fillMaxWidth()
                     .height(310.dp)
                     .border(
-                        1.dp,
-                        Color.White.copy(alpha = 0.08f),
-                        RoundedCornerShape(22.dp)
+                        if (isSimpleMode) 0.8.dp else 1.dp,
+                        effectiveDivider,
+                        RoundedCornerShape(if (isSimpleMode) 14.dp else 22.dp)
                     ),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(if (isSimpleMode) 14.dp else 22.dp),
                 colors = CardDefaults.elevatedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = effectiveSurface
                 )
             ) {
                 Column(
@@ -391,12 +399,12 @@ fun EqualizerScreen(
                             ) {
                                 // dB Badge
                                 Surface(
-                                    color = if (dbVal != 0) accentColor.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f),
+                                    color = if (dbVal != 0) effectiveAccent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f),
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
                                     Text(
                                         text = dbText,
-                                        color = if (dbVal != 0) accentColor else Color.LightGray,
+                                        color = if (dbVal != 0) effectiveAccent else Color.LightGray,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
@@ -432,7 +440,7 @@ fun EqualizerScreen(
                                                     .background(
                                                         when {
                                                             isCenter -> Color.White.copy(alpha = 0.45f)
-                                                            isLit -> accentColor.copy(alpha = 0.45f)
+                                                            isLit -> effectiveAccent.copy(alpha = 0.45f)
                                                             else -> Color.White.copy(alpha = 0.08f)
                                                         }
                                                     )
@@ -447,8 +455,8 @@ fun EqualizerScreen(
                                         },
                                         valueRange = 0f..100f,
                                         colors = SliderDefaults.colors(
-                                            thumbColor = accentColor,
-                                            activeTrackColor = accentColor,
+                                            thumbColor = effectiveAccent,
+                                            activeTrackColor = effectiveAccent,
                                             inactiveTrackColor = Color.White.copy(alpha = 0.14f)
                                         ),
                                         modifier = Modifier
@@ -483,10 +491,15 @@ fun EqualizerScreen(
 
             // --- 4. Hardware Bass Boost & 200% Studio Loudness Enhancer ---
             ElevatedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isSimpleMode) Modifier.border(0.8.dp, effectiveDivider, RoundedCornerShape(14.dp))
+                        else Modifier
+                    ),
+                shape = RoundedCornerShape(if (isSimpleMode) 14.dp else 18.dp),
                 colors = CardDefaults.elevatedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = effectiveSurface
                 )
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -503,13 +516,13 @@ fun EqualizerScreen(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(accentColor.copy(alpha = 0.16f)),
+                                    .background(effectiveAccent.copy(alpha = 0.16f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.MusicNote,
                                     contentDescription = "Bass Booster",
-                                    tint = accentColor
+                                    tint = effectiveAccent
                                 )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
@@ -533,7 +546,7 @@ fun EqualizerScreen(
                             onCheckedChange = { viewModel.toggleBassBoost() },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.Black,
-                                checkedTrackColor = accentColor,
+                                checkedTrackColor = effectiveAccent,
                                 uncheckedThumbColor = Color.Gray,
                                 uncheckedTrackColor = Color.White.copy(alpha = 0.1f)
                             ),
@@ -543,7 +556,7 @@ fun EqualizerScreen(
 
                     HorizontalDivider(
                         modifier = Modifier.padding(vertical = 12.dp),
-                        color = Color.White.copy(alpha = 0.08f)
+                        color = effectiveDivider
                     )
 
                     Row(

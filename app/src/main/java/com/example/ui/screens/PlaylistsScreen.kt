@@ -28,6 +28,7 @@ import com.example.data.model.MediaItem
 import com.example.data.model.PlaylistEntity
 import com.example.helpers.MascotSongDropTargetRegistry
 import com.example.helpers.mascotSongDropTarget
+import com.example.ui.components.SimpleModeUiState
 import com.example.viewmodel.PlayerViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -72,7 +73,13 @@ fun PlaylistsScreen(
         }
     }
 
+    val isSimpleMode = SimpleModeUiState.isEnabled
+    val effectiveAccent = if (isSimpleMode) SimpleModeUiState.accentColor() else accentColor
+    val effectiveBg = if (isSimpleMode) SimpleModeUiState.bgColor() else MaterialTheme.colorScheme.background
+    val effectiveSurface = if (isSimpleMode) SimpleModeUiState.surfaceColor() else MaterialTheme.colorScheme.surface
+
     Scaffold(
+        containerColor = effectiveBg,
         topBar = {
             TopAppBar(
                 title = { 
@@ -95,7 +102,7 @@ fun PlaylistsScreen(
                 actions = {
                     if (selectedPlaylist != null) {
                         IconButton(onClick = { showAddSongsDialog = true }) {
-                            Icon(Icons.Default.Add, contentDescription = "Add Track", tint = accentColor)
+                            Icon(Icons.Default.Add, contentDescription = "Add Track", tint = effectiveAccent)
                         }
                         IconButton(onClick = {
                             viewModel.removePlaylist(selectedPlaylist!!.id)
@@ -106,7 +113,7 @@ fun PlaylistsScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = effectiveBg
                 )
             )
         },
@@ -114,7 +121,7 @@ fun PlaylistsScreen(
             if (selectedPlaylist == null) {
                 FloatingActionButton(
                     onClick = { showCreateDialog = true },
-                    containerColor = accentColor,
+                    containerColor = effectiveAccent,
                     contentColor = Color.Black
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "Add Playlist")
@@ -125,7 +132,7 @@ fun PlaylistsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
+                .background(effectiveBg)
                 .padding(innerPadding)
                 .padding(16.dp)
         ) {
@@ -151,14 +158,14 @@ fun PlaylistsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surface)
+                                    .background(effectiveSurface)
                                     .clickable { selectedPlaylist = playlist }
                                     .padding(16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = "Playlist", tint = accentColor, modifier = Modifier.size(28.dp))
+                                    Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = "Playlist", tint = effectiveAccent, modifier = Modifier.size(28.dp))
                                     Spacer(modifier = Modifier.width(16.dp))
                                     Text(
                                         text = playlist.name,
@@ -186,7 +193,7 @@ fun PlaylistsScreen(
                             Spacer(modifier = Modifier.height(8.dp))
                             Button(
                                 onClick = { showAddSongsDialog = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = accentColor)
+                                colors = ButtonDefaults.buttonColors(containerColor = effectiveAccent)
                             ) {
                                 Text("Add Songs", color = Color.Black)
                             }
@@ -202,7 +209,7 @@ fun PlaylistsScreen(
                                     .fillMaxWidth()
                                     .mascotSongDropTarget(song)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surface)
+                                    .background(effectiveSurface)
                                     .clickable { onPlayMusic(song) }
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -212,7 +219,7 @@ fun PlaylistsScreen(
                                     modifier = Modifier.weight(1f),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Default.MusicNote, contentDescription = "Song", tint = accentColor)
+                                    Icon(Icons.Default.MusicNote, contentDescription = "Song", tint = effectiveAccent)
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column {
                                         Text(

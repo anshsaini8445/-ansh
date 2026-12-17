@@ -276,7 +276,7 @@ fun MusicPlayerScreen(
         val simpleAccent = com.example.ui.components.SimpleModeUiState.accentColor()
         val simpleMuted = com.example.ui.components.SimpleModeUiState.secondaryTextColor()
 
-        // 1. In Simple Mode render a clean flat MX/PLAYit dark backdrop (zero 3D visualizer/scenic clutter).
+        // 1. In Simple Mode render a clean flat dark backdrop (zero 3D visualizer/scenic clutter).
         //    In Full Hybrid Mode render the 15-theme 3D Animated Visualizer OR Scenic Theme / Custom Wallpaper.
         if (isSimpleMode) {
             Box(
@@ -365,16 +365,25 @@ fun MusicPlayerScreen(
                         // 1-Tap Sync Music Party Shortcut
                         Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(38.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (isSyncLive) HybridEmerald.copy(alpha = 0.24f)
-                                    else if (isSimpleMode) com.example.ui.components.SimpleModeUiState.surfaceColor()
-                                    else Color.White.copy(alpha = 0.08f)
+                                    when {
+                                        isSyncLive && isSimpleMode -> simpleAccent.copy(alpha = 0.22f)
+                                        isSyncLive -> HybridEmerald.copy(alpha = 0.24f)
+                                        isSimpleMode -> com.example.ui.components.SimpleModeUiState.surfaceColor()
+                                        else -> Color.White.copy(alpha = 0.08f)
+                                    }
                                 )
                                 .border(
-                                    width = 1.dp,
-                                    color = if (isSyncLive) HybridEmerald else Color.White.copy(alpha = 0.16f),
+                                    width = if (isSimpleMode) 0.8.dp else 1.dp,
+                                    color = when {
+                                        isSyncLive && isSimpleMode -> simpleAccent
+                                        isSyncLive -> HybridEmerald
+                                        isSimpleMode -> com.example.ui.components.SimpleModeUiState.dividerColor()
+                                        else -> Color.White.copy(alpha = 0.16f)
+                                    },
                                     shape = CircleShape
                                 )
                                 .clickable(onClick = onOpenSyncMusicParty)
@@ -384,7 +393,11 @@ fun MusicPlayerScreen(
                             Icon(
                                 imageVector = Icons.Default.SpeakerGroup,
                                 contentDescription = "Sync Music Party",
-                                tint = if (isSyncLive) HybridEmerald else Color.White,
+                                tint = when {
+                                    isSyncLive && isSimpleMode -> simpleAccent
+                                    isSyncLive -> HybridEmerald
+                                    else -> Color.White
+                                },
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -463,7 +476,7 @@ fun MusicPlayerScreen(
                                 else -> if (isSimpleMode) 256.dp else 240.dp
                             }
                             if (isSimpleMode) {
-                                // Clean PLAYit / MX Player Flat Rounded-Square Album Art
+                                // Clean Simple Mode Flat Rounded-Square Album Art
                                 Box(
                                     modifier = Modifier
                                         .size(discSize)
@@ -593,14 +606,14 @@ fun MusicPlayerScreen(
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(50))
-                                            .background(Color(0x33FFD54F))
-                                            .border(1.dp, HybridGold, RoundedCornerShape(50))
+                                            .background(if (isSimpleMode) simpleAccent.copy(alpha = 0.16f) else Color(0x33FFD54F))
+                                            .border(1.dp, if (isSimpleMode) simpleAccent else HybridGold, RoundedCornerShape(50))
                                             .clickable { showSleepTimerSheet = true }
                                             .padding(horizontal = 10.dp, vertical = 3.dp)
                                     ) {
                                         Text(
                                             text = "⏱️ ${formatLiveSleepTimerMs(sleepTimerRemainingMs)}",
-                                            color = HybridGold,
+                                            color = if (isSimpleMode) simpleAccent else HybridGold,
                                             fontWeight = FontWeight.ExtraBold,
                                             fontSize = 11.sp
                                         )
@@ -610,13 +623,13 @@ fun MusicPlayerScreen(
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(50))
-                                            .background(Color(0x3300E5FF))
-                                            .border(1.dp, HybridCyan, RoundedCornerShape(50))
+                                            .background(if (isSimpleMode) simpleAccent.copy(alpha = 0.16f) else Color(0x3300E5FF))
+                                            .border(1.dp, if (isSimpleMode) simpleAccent else HybridCyan, RoundedCornerShape(50))
                                             .padding(horizontal = 10.dp, vertical = 3.dp)
                                     ) {
                                         Text(
                                             text = if (isHindi) "🎧 5s DJ क्रॉसफ़ेड मिक्स..." else "🎧 5s DJ Crossfade Mix...",
-                                            color = HybridCyan,
+                                            color = if (isSimpleMode) simpleAccent else HybridCyan,
                                             fontWeight = FontWeight.ExtraBold,
                                             fontSize = 11.sp
                                         )
@@ -697,7 +710,7 @@ fun MusicPlayerScreen(
                                             text = formatLiveSleepTimerMs(sleepTimerRemainingMs),
                                             color = Color.Black,
                                             fontWeight = FontWeight.Black,
-                                            fontSize = 8.sp
+                                            fontSize = 10.sp
                                         )
                                     }
                                 }
@@ -811,7 +824,7 @@ fun MusicPlayerScreen(
                                         text = "1→2",
                                         color = Color.White,
                                         fontWeight = FontWeight.Black,
-                                        fontSize = 8.sp
+                                        fontSize = 10.sp
                                     )
                                 }
                             }
@@ -1929,7 +1942,7 @@ fun MusicPlayerScreen(
                                         Text(
                                             text = subText,
                                             color = if (selected) Color.White else HybridTextSecondary,
-                                            fontSize = 9.5.sp,
+                                            fontSize = 10.sp,
                                             maxLines = 1
                                         )
                                     }
@@ -1965,9 +1978,11 @@ fun MusicPlayerScreen(
 
     // --- Up Next Queue Dialog with Shuffle, Repeat, Track Swap Up/Down & Real Album Art ---
     if (showUpNextQueueSheet) {
+        val queueSimpleMode = SimpleModeUiState.isEnabled
+        val queueAccent = if (queueSimpleMode) SimpleModeUiState.accentColor() else HybridEmerald
         AlertDialog(
             onDismissRequest = { showUpNextQueueSheet = false },
-            containerColor = HybridCardBg,
+            containerColor = if (queueSimpleMode) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
             title = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -1983,7 +1998,7 @@ fun MusicPlayerScreen(
                         )
                         Text(
                             text = "${currentTrackIndex + 1}/${activeQueue.size}",
-                            color = HybridEmerald,
+                            color = queueAccent,
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp
                         )
@@ -2121,7 +2136,9 @@ fun MusicPlayerScreen(
                                         if (idx > 0) viewModel.moveTrackInMusicQueue(idx, idx - 1)
                                     },
                                     enabled = idx > 0,
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(28.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.KeyboardArrowUp,
@@ -2135,7 +2152,9 @@ fun MusicPlayerScreen(
                                         if (idx < activeQueue.lastIndex) viewModel.moveTrackInMusicQueue(idx, idx + 1)
                                     },
                                     enabled = idx < activeQueue.lastIndex,
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(28.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.KeyboardArrowDown,

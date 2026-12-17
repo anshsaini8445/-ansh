@@ -534,7 +534,7 @@ class PlayerViewModel(application: Application) :
     val simpleModeStyle: StateFlow<String> = _simpleModeStyle.asStateFlow()
 
     private val _simpleHideMascot = MutableStateFlow(
-        prefs.getBoolean("saved_simple_hide_mascot_v1", true)
+        prefs.getBoolean("saved_simple_hide_mascot_v2", false)
     )
     val simpleHideMascot: StateFlow<Boolean> = _simpleHideMascot.asStateFlow()
 
@@ -574,7 +574,7 @@ class PlayerViewModel(application: Application) :
 
     fun setSimpleHideMascot(hide: Boolean) {
         _simpleHideMascot.value = hide
-        prefs.edit().putBoolean("saved_simple_hide_mascot_v1", hide).apply()
+        prefs.edit().putBoolean("saved_simple_hide_mascot_v2", hide).apply()
     }
 
     fun setSimpleHideHistory(hide: Boolean) {

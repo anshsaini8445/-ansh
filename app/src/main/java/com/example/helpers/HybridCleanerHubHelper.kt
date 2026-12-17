@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.MediaItem
 import com.example.data.model.RecycledMediaItem
+import com.example.ui.components.SimpleModeUiState
 import com.example.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -243,6 +244,8 @@ fun CleanJunkHubScreen(
         label = "gauge_sweep"
     )
 
+    val cleanerBg = if (SimpleModeUiState.isEnabled) SimpleModeUiState.bgColor() else HybridDarkBg
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -269,10 +272,10 @@ fun CleanJunkHubScreen(
                         )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = HybridDarkBg)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = cleanerBg)
             )
         },
-        containerColor = HybridDarkBg
+        containerColor = cleanerBg
     ) { innerPadding ->
         if (activeSubTool != null) {
             CleanerSubToolView(

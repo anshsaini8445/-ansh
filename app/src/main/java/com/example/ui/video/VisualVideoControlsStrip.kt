@@ -225,6 +225,7 @@ fun PureLiquidControlOrb(
 
     Row(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .height(30.dp)
             .clip(CircleShape)
             .background(bgCol)
@@ -244,7 +245,7 @@ fun PureLiquidControlOrb(
             Text(
                 text = badgeText,
                 color = if (active) Color.White else Color.White.copy(alpha = 0.96f),
-                fontSize = 9.5.sp,
+                fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1

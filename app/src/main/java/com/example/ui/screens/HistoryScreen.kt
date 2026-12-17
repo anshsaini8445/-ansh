@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.MediaItem
 import com.example.helpers.MascotSongDropTargetRegistry
 import com.example.helpers.mascotSongDropTarget
+import com.example.ui.components.SimpleModeUiState
 import com.example.viewmodel.PlayerViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -52,7 +53,13 @@ fun HistoryScreen(
         }
     }
 
+    val isSimpleMode = SimpleModeUiState.isEnabled
+    val effectiveAccent = if (isSimpleMode) SimpleModeUiState.accentColor() else accentColor
+    val effectiveBg = if (isSimpleMode) SimpleModeUiState.bgColor() else MaterialTheme.colorScheme.background
+    val effectiveSurface = if (isSimpleMode) SimpleModeUiState.surfaceColor() else MaterialTheme.colorScheme.surface
+
     Scaffold(
+        containerColor = effectiveBg,
         topBar = {
             TopAppBar(
                 title = { Text("Playback History & Resume", color = Color.White) },
@@ -69,7 +76,7 @@ fun HistoryScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = effectiveBg
                 )
             )
         }
@@ -77,7 +84,7 @@ fun HistoryScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
+                .background(effectiveBg)
                 .padding(innerPadding)
                 .padding(16.dp)
         ) {
@@ -110,7 +117,7 @@ fun HistoryScreen(
                                 .fillMaxWidth()
                                 .mascotSongDropTarget(item)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surface)
+                                .background(effectiveSurface)
                                 .clickable {
                                     if (item.isVideo) {
                                         onPlayVideo(item)
@@ -126,10 +133,10 @@ fun HistoryScreen(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(accentColor.copy(alpha = 0.15f)),
+                                    .background(effectiveAccent.copy(alpha = 0.15f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = accentColor)
+                                Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = effectiveAccent)
                             }
 
                             Spacer(modifier = Modifier.width(16.dp))
@@ -156,7 +163,7 @@ fun HistoryScreen(
                                 ) {
                                     LinearProgressIndicator(
                                         progress = { progressPct },
-                                        color = accentColor,
+                                        color = effectiveAccent,
                                         trackColor = Color.White.copy(alpha = 0.1f),
                                         modifier = Modifier
                                             .weight(1f)

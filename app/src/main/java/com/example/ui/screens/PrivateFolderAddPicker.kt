@@ -455,7 +455,7 @@ internal fun PrivateFolderAddPickerScreen(
                                             Text(
                                                 text = media.formattedDuration,
                                                 color = Color.White,
-                                                fontSize = 9.sp,
+                                                fontSize = 10.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                         }

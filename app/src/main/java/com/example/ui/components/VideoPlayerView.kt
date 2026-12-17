@@ -675,7 +675,11 @@ fun VideoPlayerView(
     }
 
     val displayTitle = remember(videoTitle, videoPath) {
-        if (videoTitle.isNotBlank()) videoTitle else File(videoPath).nameWithoutExtension.ifEmpty { "Video Player" }
+        if (videoTitle.isNotBlank()) {
+            videoTitle
+        } else {
+            videoPath.substringAfterLast('/').substringBefore('?').substringBeforeLast('.').ifEmpty { "Video Player" }
+        }
     }
 
     fun applyBrightnessToWindow(newPct: Int) {
@@ -3034,7 +3038,9 @@ fun VideoPlayerView(
                 }
                 IconButton(
                     onClick = { upNextDismissedForVideo = true },
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(28.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -3296,6 +3302,7 @@ fun VideoPlayerView(
                                     onSelectVideo(allVideos[prevIdx])
                                 },
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .size(sideBtnSize)
                                     .clip(CircleShape)
                                     .background(Color(0x52070B13))
@@ -3319,6 +3326,7 @@ fun VideoPlayerView(
                                 gestureOverlayText = "-10s  →  ${formatVideoTime(target)}"
                             },
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(seekBtnSize)
                                 .clip(CircleShape)
                                 .background(Color(0x52070B13))
@@ -5183,6 +5191,7 @@ private fun CinemaHudCircleButton(
 ) {
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .size(hitSize)
             .clip(CircleShape)
             .clickable(onClick = onClick),

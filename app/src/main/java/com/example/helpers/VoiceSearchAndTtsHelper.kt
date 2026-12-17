@@ -21,6 +21,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -356,14 +357,8 @@ fun VoiceAndTtsSearchBarActions(
         }
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "voice_mic_glow")
-    val micGlowScale by infiniteTransition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
+    val micGlowScale by animateFloatAsState(
+        targetValue = if (isSpeakingPulse || showLiveVoiceSheet) 1.06f else 1.0f,
         label = "mic_pulse"
     )
 
@@ -380,7 +375,8 @@ fun VoiceAndTtsSearchBarActions(
                     ttsEngine.playVoiceChime(isStartPrompt = false)
                 },
                 modifier = Modifier
-                    .size(32.dp)
+                    .minimumInteractiveComponentSize()
+                    .size(34.dp)
                     .testTag("search_clear_btn")
             ) {
                 Icon(
@@ -395,7 +391,8 @@ fun VoiceAndTtsSearchBarActions(
         // B. Google Text-to-Speech "Dhwani" (Speak Aloud) Button
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .minimumInteractiveComponentSize()
+                .size(34.dp)
                 .clip(CircleShape)
                 .background(
                     Brush.linearGradient(
@@ -455,14 +452,15 @@ fun VoiceAndTtsSearchBarActions(
                 imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                 contentDescription = "Google Text-to-Speech Dhwani",
                 tint = Color(0xFF00E676),
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(17.dp)
             )
         }
 
         // C. Right-Hand Side "Bolkar Search" (Voice Search Mic) Button
         Box(
             modifier = Modifier
-                .size(38.dp)
+                .minimumInteractiveComponentSize()
+                .size(34.dp)
                 .clip(CircleShape)
                 .background(
                     Brush.linearGradient(
@@ -492,7 +490,7 @@ fun VoiceAndTtsSearchBarActions(
                 imageVector = Icons.Default.Mic,
                 contentDescription = "Bolkar Voice Search",
                 tint = Color.Black,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
     }
@@ -720,7 +718,12 @@ private fun LiveBolkarVoiceSearchDialog(
                             )
                         }
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(30.dp)
+                    ) {
                         Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White.copy(alpha = 0.7f))
                     }
                 }

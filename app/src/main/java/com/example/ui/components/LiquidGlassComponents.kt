@@ -258,31 +258,31 @@ object SimpleModeUiState {
 
     fun bgColor(): Color = when (stylePreset) {
         "AMOLED Pitch Black", "AMOLED Pure Black" -> Color(0xFF000000)
-        "Soft Slate", "MX Slate Blue" -> Color(0xFF0F172A)
+        "Soft Slate" -> Color(0xFF0F172A)
         else -> Color(0xFF12151B)
     }
 
     fun surfaceColor(): Color = when (stylePreset) {
         "AMOLED Pitch Black", "AMOLED Pure Black" -> Color(0xFF0E1015)
-        "Soft Slate", "MX Slate Blue" -> Color(0xFF172235)
+        "Soft Slate" -> Color(0xFF172235)
         else -> Color(0xFF1A1F28)
     }
 
     fun elevatedSurfaceColor(): Color = when (stylePreset) {
         "AMOLED Pitch Black", "AMOLED Pure Black" -> Color(0xFF171A22)
-        "Soft Slate", "MX Slate Blue" -> Color(0xFF1F2D45)
+        "Soft Slate" -> Color(0xFF1F2D45)
         else -> Color(0xFF232936)
     }
 
     fun navBarColor(): Color = when (stylePreset) {
         "AMOLED Pitch Black", "AMOLED Pure Black" -> Color(0xFF07080B)
-        "Soft Slate", "MX Slate Blue" -> Color(0xFF111A2B)
+        "Soft Slate" -> Color(0xFF111A2B)
         else -> Color(0xFF161A22)
     }
 
     fun dividerColor(): Color = Color(0x1CFFFFFF)
 
-    fun accentColor(): Color = Color(0xFF38BDF8) // Clean MX Player Blue
+    fun accentColor(): Color = Color(0xFF38BDF8) // Clean Hybrid Slate Blue
 
     fun folderIconTint(): Color = Color(0xFF38BDF8)
 

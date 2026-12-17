@@ -44,6 +44,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -314,11 +315,12 @@ fun AudioLibraryScreen(
         }
     }
 
+    val swipeThresholdPx = with(LocalDensity.current) { 78.dp.toPx() }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Transparent)
-            .pointerInput(activeTab, selectedFolderName, selectedPlaylistId, viewingFavoritesPlaylist) {
+            .pointerInput(activeTab, selectedFolderName, selectedPlaylistId, viewingFavoritesPlaylist, swipeThresholdPx) {
                 var totalHorizDrag = 0f
                 detectHorizontalDragGestures(
                     onDragStart = { totalHorizDrag = 0f },
@@ -329,9 +331,9 @@ fun AudioLibraryScreen(
                         if (selectedFolderName == null && selectedPlaylistId == null && !viewingFavoritesPlaylist) {
                             val tabs = AudioSubTab.entries
                             val curIdx = tabs.indexOf(activeTab)
-                            if (totalHorizDrag < -95f && curIdx < tabs.lastIndex) {
+                            if (totalHorizDrag < -swipeThresholdPx && curIdx < tabs.lastIndex) {
                                 activeTab = tabs[curIdx + 1]
-                            } else if (totalHorizDrag > 95f && curIdx > 0) {
+                            } else if (totalHorizDrag > swipeThresholdPx && curIdx > 0) {
                                 activeTab = tabs[curIdx - 1]
                             }
                         }
@@ -391,7 +393,7 @@ fun AudioLibraryScreen(
 
                 val isSyncPartyLive = syncPartyRole != com.example.helpers.SyncPartyRole.IDLE
                 if (isSimpleMode) {
-                    // Clean MX/PLAYit Top Toolbar Icons (All features 1-tap accessible)
+                    // Clean Simple Mode Top Toolbar Icons (All features 1-tap accessible)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -399,6 +401,7 @@ fun AudioLibraryScreen(
                         IconButton(
                             onClick = onOpenSyncMusicParty,
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(40.dp)
                                 .testTag("audio_sync_party_btn")
                         ) {
@@ -412,6 +415,7 @@ fun AudioLibraryScreen(
                         IconButton(
                             onClick = onOpenEqualizer,
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(40.dp)
                                 .testTag("audio_quick_eq_btn")
                         ) {
@@ -428,6 +432,7 @@ fun AudioLibraryScreen(
                                 if (!multiSelectMode) selectedTrackIds.clear()
                             },
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(40.dp)
                                 .testTag("audio_multiselect_btn")
                         ) {
@@ -441,6 +446,7 @@ fun AudioLibraryScreen(
                         IconButton(
                             onClick = { showSortDialog = true },
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(40.dp)
                                 .testTag("audio_sort_btn")
                         ) {
@@ -452,19 +458,38 @@ fun AudioLibraryScreen(
                             )
                         }
                     }
+                } else {
+                    // Hybrid Mode Top-Right Quick Actions: Sync Music Party + Equalizer (matching Simple Mode availability)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LiquidGlassIconOrb(
+                            icon = Icons.Default.SpeakerGroup,
+                            contentDescription = if (isHindi) "सिंक पार्टी" else "Sync Music Party",
+                            tintColor = if (isSyncPartyLive) HybridEmerald else HybridCyan,
+                            size = 38.dp,
+                            iconSize = 19.dp,
+                            isActive = isSyncPartyLive,
+                            testTag = "audio_sync_party_btn",
+                            onClick = onOpenSyncMusicParty
+                        )
+                        LiquidGlassIconOrb(
+                            icon = Icons.Default.Equalizer,
+                            contentDescription = if (isHindi) "इक्वलाइज़र" else "Equalizer",
+                            tintColor = HybridEmerald,
+                            size = 38.dp,
+                            iconSize = 19.dp,
+                            testTag = "audio_quick_eq_btn",
+                            onClick = onOpenEqualizer
+                        )
+                    }
                 }
             }
 
             // Multi-Select Action Bar (Select All + Permanent Batch Delete for 1 to 1000+ songs)
             if (multiSelectMode) {
-                LiquidGlassBox(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = if (isTablet) 20.dp else 12.dp, vertical = 4.dp),
-                    cornerRadius = 16.dp,
-                    tintColor = HybridCoralRed,
-                    glassAlpha = 0.28f
-                ) {
+                val multiBarContent: @Composable () -> Unit = {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -478,7 +503,9 @@ fun AudioLibraryScreen(
                                     multiSelectMode = false
                                     selectedTrackIds.clear()
                                 },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(32.dp)
                             ) {
                                 Icon(Icons.Default.Close, contentDescription = "Cancel", tint = Color.White)
                             }
@@ -512,7 +539,7 @@ fun AudioLibraryScreen(
                                     } else {
                                         if (isHindi) "सभी चुनें (${currentDisplayedTracks.size})" else "Select All (${currentDisplayedTracks.size})"
                                     },
-                                    color = HybridCyan,
+                                    color = if (isSimpleMode) simpleAccent else HybridCyan,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 12.sp
                                 )
@@ -542,6 +569,29 @@ fun AudioLibraryScreen(
                                 )
                             }
                         }
+                    }
+                }
+                if (isSimpleMode) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = if (isTablet) 20.dp else 12.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = com.example.ui.components.SimpleModeUiState.elevatedSurfaceColor(),
+                        border = androidx.compose.foundation.BorderStroke(0.8.dp, simpleDivider)
+                    ) {
+                        multiBarContent()
+                    }
+                } else {
+                    LiquidGlassBox(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = if (isTablet) 20.dp else 12.dp, vertical = 4.dp),
+                        cornerRadius = 16.dp,
+                        tintColor = HybridCoralRed,
+                        glassAlpha = 0.28f
+                    ) {
+                        multiBarContent()
                     }
                 }
             }
@@ -948,10 +998,13 @@ fun AudioLibraryScreen(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 8.dp),
-                shape = RoundedCornerShape(22.dp),
-                color = Color(0xF50B1220),
-                border = androidx.compose.foundation.BorderStroke(1.5.dp, HybridEmerald.copy(alpha = 0.70f)),
-                shadowElevation = 18.dp
+                shape = RoundedCornerShape(if (isSimpleMode) 14.dp else 22.dp),
+                color = if (isSimpleMode) com.example.ui.components.SimpleModeUiState.elevatedSurfaceColor() else Color(0xF50B1220),
+                border = androidx.compose.foundation.BorderStroke(
+                    width = if (isSimpleMode) 1.dp else 1.5.dp,
+                    color = if (isSimpleMode) simpleDivider else HybridEmerald.copy(alpha = 0.70f)
+                ),
+                shadowElevation = if (isSimpleMode) 6.dp else 18.dp
             ) {
                 Row(
                     modifier = Modifier
@@ -976,7 +1029,12 @@ fun AudioLibraryScreen(
                             .padding(horizontal = 12.dp, vertical = 4.dp)
                             .testTag("audio_multiselect_action_hybrid_share")
                     ) {
-                        Icon(Icons.Default.WifiTethering, contentDescription = "Hybrid Share", tint = HybridEmerald, modifier = Modifier.size(22.dp))
+                        Icon(
+                            Icons.Default.WifiTethering,
+                            contentDescription = "Hybrid Share",
+                            tint = if (isSimpleMode) simpleAccent else HybridEmerald,
+                            modifier = Modifier.size(22.dp)
+                        )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(if (isHindi) "हाइब्रिड शेयर" else "Hybrid Share", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
@@ -1006,7 +1064,12 @@ fun AudioLibraryScreen(
                             .padding(horizontal = 12.dp, vertical = 4.dp)
                             .testTag("audio_multiselect_action_details")
                     ) {
-                        Icon(Icons.Default.Info, contentDescription = "Details", tint = HybridCyan, modifier = Modifier.size(22.dp))
+                        Icon(
+                            Icons.Default.Info,
+                            contentDescription = "Details",
+                            tint = if (isSimpleMode) simpleMuted else HybridCyan,
+                            modifier = Modifier.size(22.dp)
+                        )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(if (isHindi) "विवरण" else "Details", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
@@ -1020,7 +1083,12 @@ fun AudioLibraryScreen(
                             .padding(horizontal = 12.dp, vertical = 4.dp)
                             .testTag("audio_multiselect_action_more")
                     ) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "More Options", tint = HybridGold, modifier = Modifier.size(22.dp))
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = "More Options",
+                            tint = if (isSimpleMode) simpleMuted else HybridGold,
+                            modifier = Modifier.size(22.dp)
+                        )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(if (isHindi) "और विकल्प" else "More", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
@@ -1030,7 +1098,7 @@ fun AudioLibraryScreen(
             val activeTrack = nowPlaying?.takeIf { !it.isVideo }
             if (activeTrack != null) {
                 if (isSimpleMode) {
-                    // Clean Full-Width Docked PLAYit / MX Mini-Player Bar
+                    // Clean Full-Width Docked Mini-Player Bar
                     Surface(
                         color = com.example.ui.components.SimpleModeUiState.surfaceColor(),
                         modifier = Modifier
@@ -1075,7 +1143,9 @@ fun AudioLibraryScreen(
                                 }
                                 IconButton(
                                     onClick = { viewModel.playPrevious() },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(36.dp)
                                 ) {
                                     Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = Color.White)
                                 }
@@ -1084,6 +1154,7 @@ fun AudioLibraryScreen(
                                         if (nowPlaying == null) viewModel.playMusic(activeTrack) else viewModel.togglePlayPause()
                                     },
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .size(38.dp)
                                         .clip(CircleShape)
                                         .background(simpleAccent)
@@ -1097,7 +1168,9 @@ fun AudioLibraryScreen(
                                 }
                                 IconButton(
                                     onClick = { viewModel.playNext() },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(36.dp)
                                 ) {
                                     Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = Color.White)
                                 }
@@ -1158,7 +1231,9 @@ fun AudioLibraryScreen(
 
                                 IconButton(
                                     onClick = { viewModel.playPrevious() },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(36.dp)
                                 ) {
                                     Icon(
                                         Icons.Default.SkipPrevious,
@@ -1176,6 +1251,7 @@ fun AudioLibraryScreen(
                                         }
                                     },
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .size(40.dp)
                                         .clip(CircleShape)
                                         .background(HybridEmerald)
@@ -1189,7 +1265,9 @@ fun AudioLibraryScreen(
 
                                 IconButton(
                                     onClick = { viewModel.playNext() },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(36.dp)
                                 ) {
                                     Icon(
                                         Icons.Default.SkipNext,
@@ -1200,7 +1278,9 @@ fun AudioLibraryScreen(
 
                                 IconButton(
                                     onClick = { sevenMenuTargetItem = activeTrack },
-                                    modifier = Modifier.size(34.dp)
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(34.dp)
                                 ) {
                                     Icon(
                                         Icons.Default.MoreVert,
@@ -1923,7 +2003,12 @@ private fun AudioFolderRowCard(
                     )
                 }
                 if (onDeletePlaylist != null) {
-                    IconButton(onClick = onDeletePlaylist, modifier = Modifier.size(36.dp)) {
+                    IconButton(
+                        onClick = onDeletePlaylist,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(36.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.Default.DeleteOutline,
                             contentDescription = "Delete Playlist",
@@ -1998,7 +2083,9 @@ private fun AudioFolderRowCard(
             if (onDeletePlaylist != null) {
                 IconButton(
                     onClick = onDeletePlaylist,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(36.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,
@@ -2144,6 +2231,7 @@ private fun CleanAudioTrackRow(
                 IconButton(
                     onClick = onOpenMenu,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(44.dp)
                         .testTag("audio_3dot_${track.id}")
                 ) {
@@ -2292,6 +2380,7 @@ private fun CleanAudioTrackRow(
             IconButton(
                 onClick = onOpenMenu,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .size(44.dp)
                     .testTag("audio_3dot_${track.id}")
             ) {

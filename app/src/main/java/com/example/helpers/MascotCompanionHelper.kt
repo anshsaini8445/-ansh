@@ -75,6 +75,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -4578,7 +4579,7 @@ fun FluffyMascot3DStudioPortrait(
 }
 
 /**
- * Next-Gen OpenGL ES 2.0 Chroma-Key Video Mascot Overlay ("Muso Music Player" + Pure-Code Magic):
+ * Next-Gen OpenGL ES 2.0 Chroma-Key Video Mascot Overlay ("Hybrid Player Studio" + Pure-Code Magic):
  * 1. Real-time green-screen MP4 rendering (`assets/mascots/Rabbit_dance.mp4`) with zero Canvas character drawing
  *    and UV edge border clipping that eliminates codec black vertical lines.
  * 2. Pure-Code Magic Engine: feet-anchored organic breathing, spontaneous 5–8s quirks (curious tilt, tiny hop,
@@ -4663,11 +4664,13 @@ fun RealisticCompanionOverlay(
     val mascotBoxWidthPx = with(density) { mascotBoxWidthDp.toPx() }
     val mascotBoxHeightPx = with(density) { mascotBoxHeightDp.toPx() }
     val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+    val isImeOpen = WindowInsets.ime.getBottom(density) > 0
+    if (isImeOpen && !showMascotFeatureHub) return
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val screenWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(mascotBoxWidthPx + 24f)
         val screenHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(mascotBoxHeightPx + 80f)
-        val topBoundY = max(with(density) { 20.dp.toPx() }, statusBarTopPx + with(density) { 6.dp.toPx() })
+        val topBoundY = max(with(density) { 28.dp.toPx() }, statusBarTopPx + with(density) { 22.dp.toPx() })
         val floorY = (screenHeightPx - mascotBoxHeightPx - with(density) { bottomClearanceDp.toPx() })
             .coerceAtLeast(topBoundY + 40f)
         val minBoundX = 6f
@@ -5752,7 +5755,7 @@ fun RealisticCompanionOverlay(
                         Text(
                             text = "Add Rabbit_dance.mp4\n(>10 KB) to assets",
                             color = Color.White,
-                            fontSize = 9.5.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center,
                             lineHeight = 12.sp

@@ -110,6 +110,26 @@ object DeepMediaScanner {
         bitmapCache.put(path, bitmap)
     }
 
+    fun configureForDevice(context: Context) {
+        try {
+            val targetEntries = com.example.helpers.HybridPerformanceGuard.thumbnailCacheEntries(context)
+            bitmapCache.resize(targetEntries.coerceAtLeast(36))
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun trimMemory(level: Int) {
+        try {
+            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND || level >= 10) {
+                bitmapCache.evictAll()
+                unextractablePaths.clear()
+            } else {
+                bitmapCache.trimToSize((bitmapCache.maxSize() / 3).coerceAtLeast(16))
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     fun invalidateMemoryCache() {
         ramVideoCache = emptyList()
         ramAudioCache = emptyList()

@@ -2525,7 +2525,7 @@ private fun LiveCameraQrBarcodeScannerView(
                 },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(4.dp)
+                    .padding(6.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -2548,10 +2548,10 @@ private fun LiveCameraQrBarcodeScannerView(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 6.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
                     .clip(RoundedCornerShape(50))
                     .background(Color.Black.copy(alpha = 0.72f))
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
             ) {
                 Text(
                     text = if (discoveredPeers.isNotEmpty()) {

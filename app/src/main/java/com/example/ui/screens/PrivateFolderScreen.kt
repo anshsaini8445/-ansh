@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.MediaItem
 import com.example.ui.components.GuaranteedAlbumArt
+import com.example.ui.components.SimpleModeUiState
 import com.example.ui.components.VideoPlayerView
 import com.example.ui.theme.*
 import com.example.viewmodel.PlayerViewModel
@@ -188,7 +189,7 @@ fun PrivateFolderScreen(
         return
     }
 
-    // Full-screen MX / PLAYit media picker for hiding files
+    // Full-screen media picker for hiding files
     if (isUnlocked && !isDecoyVault && showAddPicker) {
         PrivateFolderAddPickerScreen(
             publicMedia = allPublicMedia,
@@ -287,13 +288,20 @@ fun PrivateFolderScreen(
         selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
     }
 
+    val isSimpleMode = SimpleModeUiState.isEnabled
+    val effectiveAccent = if (isSimpleMode) SimpleModeUiState.accentColor() else accentColor
+    val effectiveBg = if (isSimpleMode) SimpleModeUiState.bgColor() else HybridDarkBg
+    val effectiveSurface = if (isSimpleMode) SimpleModeUiState.surfaceColor() else HybridSurfaceBg
+    val effectiveCardBg = if (isSimpleMode) SimpleModeUiState.surfaceColor() else HybridCardBg
+    val effectiveDivider = if (isSimpleMode) SimpleModeUiState.dividerColor() else HybridCardBorder
+
     Scaffold(
-        containerColor = HybridDarkBg,
+        containerColor = effectiveBg,
         topBar = {
             if (isUnlocked && isSelectionMode) {
                 val allVisibleSelected = visibleItems.isNotEmpty() && visibleItems.all { it.id in selectedIds }
                 TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = HybridSurfaceBg),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = effectiveSurface),
                     navigationIcon = {
                         IconButton(
                             onClick = { selectedIds = emptySet() },
@@ -327,7 +335,7 @@ fun PrivateFolderScreen(
                                 } else {
                                     if (isHindi) "सभी चुनें" else "Select All"
                                 },
-                                color = accentColor,
+                                color = effectiveAccent,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -335,7 +343,7 @@ fun PrivateFolderScreen(
                 )
             } else {
                 TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = HybridDarkBg),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = effectiveBg),
                     navigationIcon = {
                         IconButton(
                             onClick = {
@@ -717,7 +725,9 @@ fun PrivateFolderScreen(
                             )
                             IconButton(
                                 onClick = { dismissedRecoveryBanner = true },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(28.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
@@ -740,26 +750,26 @@ fun PrivateFolderScreen(
                             modifier = Modifier.weight(1f),
                             label = if (isHindi) "सभी (${allVaultItems.size})" else "All (${allVaultItems.size})",
                             selected = vaultCategoryTab == VaultCategoryTab.ALL,
-                            accent = accentColor,
+                            accent = effectiveAccent,
                             onClick = { vaultCategoryTab = VaultCategoryTab.ALL }
                         )
                         VaultCategoryChip(
                             modifier = Modifier.weight(1f),
                             label = if (isHindi) "वीडियो ($vaultVideosCount)" else "Videos ($vaultVideosCount)",
                             selected = vaultCategoryTab == VaultCategoryTab.VIDEOS,
-                            accent = HybridCyan,
+                            accent = if (isSimpleMode) effectiveAccent else HybridCyan,
                             onClick = { vaultCategoryTab = VaultCategoryTab.VIDEOS }
                         )
                         VaultCategoryChip(
                             modifier = Modifier.weight(1f),
                             label = if (isHindi) "गाने ($vaultAudiosCount)" else "Music ($vaultAudiosCount)",
                             selected = vaultCategoryTab == VaultCategoryTab.AUDIO,
-                            accent = HybridGold,
+                            accent = if (isSimpleMode) effectiveAccent else HybridGold,
                             onClick = { vaultCategoryTab = VaultCategoryTab.AUDIO }
                         )
                     }
 
-                    // MX-style Source Folder Chips when 2+ folders exist in Privacy Folder
+                    // Source Folder Chips when 2+ folders exist in Privacy Folder
                     if (availableFolders.size > 1) {
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
@@ -1036,17 +1046,29 @@ private fun VaultGridMediaCard(
     onShowInfo: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val itemAccent = if (item.isVideo) HybridCyan else HybridEmerald
+    val simpleMode = SimpleModeUiState.isEnabled
+    val cardAccent = if (simpleMode) SimpleModeUiState.accentColor() else accentColor
+    val itemAccent = if (simpleMode) SimpleModeUiState.accentColor() else if (item.isVideo) HybridCyan else HybridEmerald
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (isSelected) accentColor.copy(alpha = 0.16f) else HybridCardBg)
+            .clip(RoundedCornerShape(if (simpleMode) 12.dp else 16.dp))
+            .background(
+                when {
+                    isSelected -> cardAccent.copy(alpha = 0.16f)
+                    simpleMode -> SimpleModeUiState.surfaceColor()
+                    else -> HybridCardBg
+                }
+            )
             .border(
-                width = if (isSelected) 1.5.dp else 1.dp,
-                color = if (isSelected) accentColor else HybridCardBorder,
-                shape = RoundedCornerShape(16.dp)
+                width = if (isSelected) 1.5.dp else if (simpleMode) 0.8.dp else 1.dp,
+                color = when {
+                    isSelected -> cardAccent
+                    simpleMode -> SimpleModeUiState.dividerColor()
+                    else -> HybridCardBorder
+                },
+                shape = RoundedCornerShape(if (simpleMode) 12.dp else 16.dp)
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
@@ -1089,7 +1111,7 @@ private fun VaultGridMediaCard(
                 Text(
                     text = if (item.isVideo) item.resolution.uppercase() else item.format.uppercase(),
                     color = itemAccent,
-                    fontSize = 9.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
             }
@@ -1188,7 +1210,9 @@ private fun VaultGridMediaCard(
                 Box {
                     IconButton(
                         onClick = { menuExpanded = true },
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(34.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
@@ -1235,17 +1259,29 @@ private fun VaultListMediaCard(
     onShowInfo: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val itemAccent = if (item.isVideo) HybridCyan else HybridEmerald
+    val simpleMode = SimpleModeUiState.isEnabled
+    val cardAccent = if (simpleMode) SimpleModeUiState.accentColor() else accentColor
+    val itemAccent = if (simpleMode) SimpleModeUiState.accentColor() else if (item.isVideo) HybridCyan else HybridEmerald
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (isSelected) accentColor.copy(alpha = 0.16f) else HybridCardBg)
+            .clip(RoundedCornerShape(if (simpleMode) 12.dp else 16.dp))
+            .background(
+                when {
+                    isSelected -> cardAccent.copy(alpha = 0.16f)
+                    simpleMode -> SimpleModeUiState.surfaceColor()
+                    else -> HybridCardBg
+                }
+            )
             .border(
-                width = if (isSelected) 1.5.dp else 1.dp,
-                color = if (isSelected) accentColor else HybridCardBorder,
-                shape = RoundedCornerShape(16.dp)
+                width = if (isSelected) 1.5.dp else if (simpleMode) 0.8.dp else 1.dp,
+                color = when {
+                    isSelected -> cardAccent
+                    simpleMode -> SimpleModeUiState.dividerColor()
+                    else -> HybridCardBorder
+                },
+                shape = RoundedCornerShape(if (simpleMode) 12.dp else 16.dp)
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(10.dp),
@@ -1275,7 +1311,7 @@ private fun VaultListMediaCard(
                 Text(
                     text = item.formattedDuration,
                     color = Color.White,
-                    fontSize = 9.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
                 )
             }

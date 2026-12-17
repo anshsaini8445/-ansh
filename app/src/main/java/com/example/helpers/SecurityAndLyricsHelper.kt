@@ -966,7 +966,7 @@ fun VerticalVolumeBrightnessPillHud(
                     Text(
                         text = "BOOST",
                         color = HybridGold,
-                        fontSize = 8.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }

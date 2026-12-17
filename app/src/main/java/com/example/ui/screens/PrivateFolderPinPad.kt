@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.SimpleModeUiState
 import com.example.ui.theme.*
 
 @Composable
@@ -54,6 +55,8 @@ internal fun PrivateFolderPinPad(
 ) {
     val haptic = LocalHapticFeedback.current
     val shakeOffset = remember { Animatable(0f) }
+    val isSimpleMode = SimpleModeUiState.isEnabled
+    val effectiveAccent = if (isSimpleMode) SimpleModeUiState.accentColor() else accentColor
 
     LaunchedEffect(errorTrigger) {
         if (errorTrigger > 0) {
@@ -85,13 +88,16 @@ internal fun PrivateFolderPinPad(
     ) {
         if (stepBadge != null) {
             Surface(
-                color = accentColor.copy(alpha = 0.16f),
+                color = effectiveAccent.copy(alpha = 0.16f),
                 shape = RoundedCornerShape(999.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, accentColor.copy(alpha = 0.35f))
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (isSimpleMode) SimpleModeUiState.dividerColor() else effectiveAccent.copy(alpha = 0.35f)
+                )
             ) {
                 Text(
                     text = stepBadge,
-                    color = accentColor,
+                    color = effectiveAccent,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -100,22 +106,35 @@ internal fun PrivateFolderPinPad(
             Spacer(modifier = Modifier.height(14.dp))
         }
 
-        // MX / PLAYit clean glowing shield icon
+        // Clean shield badge icon
         Box(
             modifier = Modifier
                 .size(78.dp)
                 .clip(CircleShape)
                 .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            (if (isLockedOut) HybridCoralRed else accentColor).copy(alpha = 0.28f),
-                            (if (isLockedOut) HybridCoralRed else accentColor).copy(alpha = 0.05f)
+                    if (isSimpleMode) {
+                        Brush.radialGradient(
+                            colors = listOf(
+                                SimpleModeUiState.surfaceColor(),
+                                SimpleModeUiState.surfaceColor()
+                            )
                         )
-                    )
+                    } else {
+                        Brush.radialGradient(
+                            colors = listOf(
+                                (if (isLockedOut) HybridCoralRed else effectiveAccent).copy(alpha = 0.28f),
+                                (if (isLockedOut) HybridCoralRed else effectiveAccent).copy(alpha = 0.05f)
+                            )
+                        )
+                    }
                 )
                 .border(
-                    width = 1.5.dp,
-                    color = (if (isLockedOut) HybridCoralRed else accentColor).copy(alpha = 0.45f),
+                    width = if (isSimpleMode) 1.dp else 1.5.dp,
+                    color = when {
+                        isLockedOut -> HybridCoralRed.copy(alpha = 0.55f)
+                        isSimpleMode -> SimpleModeUiState.dividerColor()
+                        else -> effectiveAccent.copy(alpha = 0.45f)
+                    },
                     shape = CircleShape
                 ),
             contentAlignment = Alignment.Center
@@ -123,7 +142,7 @@ internal fun PrivateFolderPinPad(
             Icon(
                 imageVector = if (isLockedOut) Icons.Default.Lock else Icons.Default.Shield,
                 contentDescription = "Privacy Folder Lock",
-                tint = if (isLockedOut) HybridCoralRed else accentColor,
+                tint = if (isLockedOut) HybridCoralRed else effectiveAccent,
                 modifier = Modifier.size(36.dp)
             )
         }
@@ -172,13 +191,13 @@ internal fun PrivateFolderPinPad(
                 val dotColor = when {
                     isLockedOut -> HybridCoralRed.copy(alpha = 0.45f)
                     errorMessage != null && pinDigits.isEmpty() -> HybridCoralRed.copy(alpha = 0.35f)
-                    filled -> accentColor
+                    filled -> effectiveAccent
                     else -> Color.White.copy(alpha = 0.10f)
                 }
                 val borderColor = when {
                     isLockedOut -> HybridCoralRed
                     errorMessage != null && pinDigits.isEmpty() -> HybridCoralRed
-                    filled -> accentColor
+                    filled -> effectiveAccent
                     else -> Color.White.copy(alpha = 0.30f)
                 }
                 Box(
@@ -271,12 +290,19 @@ internal fun PrivateFolderPinPad(
                                         .size(72.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (isLockedOut) Color.White.copy(alpha = 0.03f)
-                                            else HybridCardBg.copy(alpha = 0.92f)
+                                            when {
+                                                isLockedOut -> Color.White.copy(alpha = 0.03f)
+                                                isSimpleMode -> SimpleModeUiState.surfaceColor()
+                                                else -> HybridCardBg.copy(alpha = 0.92f)
+                                            }
                                         )
                                         .border(
                                             width = 1.dp,
-                                            color = Color.White.copy(alpha = if (isLockedOut) 0.06f else 0.14f),
+                                            color = when {
+                                                isLockedOut -> Color.White.copy(alpha = 0.06f)
+                                                isSimpleMode -> SimpleModeUiState.dividerColor()
+                                                else -> Color.White.copy(alpha = 0.14f)
+                                            },
                                             shape = CircleShape
                                         )
                                         .clickable(enabled = !isLockedOut) {
@@ -298,7 +324,7 @@ internal fun PrivateFolderPinPad(
                                             Text(
                                                 text = letters,
                                                 color = HybridTextSecondary.copy(alpha = 0.72f),
-                                                fontSize = 9.sp,
+                                                fontSize = 10.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 letterSpacing = 1.sp
                                             )
@@ -320,7 +346,7 @@ internal fun PrivateFolderPinPad(
             ) {
                 Text(
                     text = if (isHindi) "पिन भूल गए?" else "Forgot PIN?",
-                    color = accentColor,
+                    color = effectiveAccent,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold
                 )

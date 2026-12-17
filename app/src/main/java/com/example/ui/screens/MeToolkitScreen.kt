@@ -429,7 +429,7 @@ fun MeToolkitScreen(
                                         Text(
                                             text = subText,
                                             color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
-                                            fontSize = 9.5.sp,
+                                            fontSize = 10.sp,
                                             maxLines = 1
                                         )
                                     }
@@ -589,7 +589,7 @@ fun MeToolkitScreen(
                             )
                         }
 
-                        // SECTION 1: MEDIA TOOLS (PLAYit / MX Player Core Tools)
+                        // SECTION 1: MEDIA TOOLS (Core Hybrid Player Tools)
                         item(key = "simple_sec_tools") {
                             SimpleMeSectionHeader(if (isHindi) "मीडिया टूल्स" else "Media Tools")
                         }
@@ -2411,7 +2411,9 @@ fun MeToolkitScreen(
                                                     }
                                                 }
                                             },
-                                            modifier = Modifier.size(38.dp)
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .size(38.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.DeleteForever,
@@ -3033,7 +3035,7 @@ private fun CompactGridBoxWithToggle(
                 Text(
                     text = subtitle,
                     color = if (checked) accentColor else Color.White.copy(alpha = 0.68f),
-                    fontSize = 9.5.sp,
+                    fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -3466,9 +3468,9 @@ private fun HybridPlayerFeatureShowcaseCard(
     var activePage by remember { mutableIntStateOf(0) }
     var showAllExpanded by remember { mutableStateOf(false) }
 
-    // Smooth lightweight bit-by-bit auto showcase (battery-safe 3.2s cadence, pauses when expanded)
-    LaunchedEffect(showAllExpanded, pages.size) {
-        if (!showAllExpanded && pages.size > 1) {
+    // Smooth lightweight bit-by-bit auto showcase (pauses when expanded or in Simple Mode)
+    LaunchedEffect(showAllExpanded, pages.size, simpleModeEnabled) {
+        if (!showAllExpanded && !simpleModeEnabled && pages.size > 1) {
             while (true) {
                 delay(3200L)
                 activePage = (activePage + 1) % pages.size
@@ -3529,6 +3531,7 @@ private fun HybridPlayerFeatureShowcaseCard(
                         Spacer(modifier = Modifier.width(6.dp))
                         Row(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(50))
                                 .background(HybridEmerald.copy(alpha = 0.20f))
                                 .border(1.dp, HybridEmerald.copy(alpha = 0.85f), RoundedCornerShape(50))
@@ -3636,6 +3639,7 @@ private fun HybridPlayerFeatureShowcaseCard(
                             val isSelected = idx == activePage
                             Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .height(7.dp)
                                     .width(if (isSelected) 22.dp else 7.dp)
                                     .clip(RoundedCornerShape(50))
@@ -3697,7 +3701,7 @@ private fun ShowcaseMiniTile(
                 text = feature.subtitle,
                 color = Color.White.copy(alpha = 0.72f),
                 fontWeight = FontWeight.Medium,
-                fontSize = 9.5.sp,
+                fontSize = 10.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
