@@ -43,14 +43,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -125,10 +128,14 @@ fun SyncMusicPartyScreen(
     val isBtHostActive by HybridSyncMusicEngine.isBluetoothHostActive.collectAsState()
     val hostBlePsm by HybridSyncMusicEngine.hostBleL2capPsmFlow.collectAsState()
     val isScanningParties by HybridSyncMusicEngine.isScanningParties.collectAsState()
+    val guestDriftMs by HybridSyncMusicEngine.guestEstimatedDriftMs.collectAsState()
+    val localHotspotSsid by HybridSyncMusicEngine.localHotspotSsid.collectAsState()
+    val localHotspotPass by HybridSyncMusicEngine.localHotspotPassword.collectAsState()
+    val isLocalHotspotActive by HybridSyncMusicEngine.isLocalHotspotActive.collectAsState()
+    val clipboardManager = LocalClipboardManager.current
 
     val nowPlaying by viewModel.nowPlaying.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
-    val playbackPos by viewModel.playbackPosition.collectAsState()
     val playbackSpeed by viewModel.playbackSpeed.collectAsState()
     val musicList by viewModel.musicItems.collectAsState()
     val videoList by viewModel.videoItems.collectAsState()
@@ -913,6 +920,130 @@ fun SyncMusicPartyScreen(
                                         )
                                     }
 
+                                    // 1-Tap Private Party Hotspot + Browser Party Link (for any friend / iPhone / Laptop!)
+                                    val browserPartyUrl = remember(hostIp) {
+                                        val effectiveIp = hostIp.ifBlank { "192.168.43.1" }
+                                        "http://$effectiveIp:${HybridSyncMusicEngine.SYNC_STREAM_PORT}"
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(
+                                                    if (isLocalHotspotActive) HybridEmerald.copy(alpha = 0.22f)
+                                                    else HybridCyan.copy(alpha = 0.14f)
+                                                )
+                                                .border(
+                                                    1.dp,
+                                                    if (isLocalHotspotActive) HybridEmerald else HybridCyan.copy(alpha = 0.55f),
+                                                    RoundedCornerShape(14.dp)
+                                                )
+                                                .clickable {
+                                                    if (isLocalHotspotActive) {
+                                                        HybridSyncMusicEngine.stopLocalPartyHotspot()
+                                                    } else {
+                                                        HybridSyncMusicEngine.startLocalPartyHotspot(context)
+                                                    }
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                                                .testTag("sync_host_local_hotspot_btn"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.WifiTethering,
+                                                contentDescription = "Party Hotspot",
+                                                tint = if (isLocalHotspotActive) HybridEmerald else HybridCyan,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (isLocalHotspotActive) {
+                                                    if (isHindi) "हॉटस्पॉट चालू ✓" else "Hotspot ON ✓"
+                                                } else {
+                                                    if (isHindi) "1-टैप हॉटस्पॉट" else "1-Tap Hotspot"
+                                                },
+                                                color = Color.White,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(HybridGold.copy(alpha = 0.14f))
+                                                .border(1.dp, HybridGold.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                                .clickable {
+                                                    clipboardManager.setText(AnnotatedString(browserPartyUrl))
+                                                    Toast.makeText(
+                                                        context,
+                                                        if (isHindi) "ब्राउज़र पार्टी लिंक कॉपी हुआ: $browserPartyUrl" else "Copied Party Link: $browserPartyUrl",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                                                .testTag("sync_host_copy_browser_link_btn"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.ContentCopy,
+                                                contentDescription = "Copy Browser Party Link",
+                                                tint = HybridGold,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (isHindi) "वेब लिंक कॉपी" else "Web Party Link",
+                                                color = Color.White,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    if (isLocalHotspotActive && localHotspotSsid.isNotBlank()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(HybridEmerald.copy(alpha = 0.15f))
+                                                .border(1.dp, HybridEmerald.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Wi-Fi: $localHotspotSsid",
+                                                color = HybridEmerald,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "Pass: $localHotspotPass",
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+
                                     if (connectedGuests.isNotEmpty()) {
                                         val deckBtnColor = if (isSimpleMode) simpleAccent else HybridEmerald
                                         Button(
@@ -980,14 +1111,6 @@ fun SyncMusicPartyScreen(
                         // CONNECTED HOST DJ DECK & DIRECT AUDIO/VIDEO LIBRARY
                         item(key = "host_dj_deck") {
                             val trackDurationMs = (nowPlaying?.duration?.takeIf { it > 0L } ?: 1L)
-                            var isSeekingHost by remember { mutableStateOf(false) }
-                            var hostSeekFraction by remember { mutableFloatStateOf(0f) }
-                            val liveFraction = if (isSeekingHost) {
-                                hostSeekFraction
-                            } else {
-                                (playbackPos.toFloat() / trackDurationMs.toFloat()).coerceIn(0f, 1f)
-                            }
-                            val displayPosMs = if (isSeekingHost) (hostSeekFraction * trackDurationMs).toLong() else playbackPos
 
                             LiquidGlassBox(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1035,6 +1158,7 @@ fun SyncMusicPartyScreen(
                                         val pickBtnColor = if (isSimpleMode) simpleAccent else HybridCyan
                                         Box(
                                             modifier = Modifier
+                                                .minimumInteractiveComponentSize()
                                                 .clip(RoundedCornerShape(14.dp))
                                                 .background(pickBtnColor)
                                                 .clickable { showSongPickerSheet = true }
@@ -1050,45 +1174,23 @@ fun SyncMusicPartyScreen(
                                         }
                                     }
 
-                                    // Live Synced Seekbar
-                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                        Slider(
-                                            value = liveFraction,
-                                            onValueChange = {
-                                                isSeekingHost = true
-                                                hostSeekFraction = it
-                                            },
-                                            onValueChangeFinished = {
-                                                val targetMs = (hostSeekFraction * trackDurationMs).toLong()
-                                                viewModel.seekTo(targetMs)
-                                                isSeekingHost = false
-                                            },
-                                            enabled = nowPlaying != null,
-                                            colors = SliderDefaults.colors(
-                                                thumbColor = HybridEmerald,
-                                                activeTrackColor = HybridEmerald,
-                                                inactiveTrackColor = Color.White.copy(alpha = 0.16f)
-                                            ),
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = formatSyncTimeMs(displayPosMs),
-                                                color = HybridCyan,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                text = formatSyncTimeMs(if (nowPlaying != null) trackDurationMs else 0L),
-                                                color = Color.White.copy(alpha = 0.65f),
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                    }
+                                    // Live 16-Band Beat-Reactive Party Visualizer (isolated recomposition scope)
+                                    SyncLiveBeatSpectrumHost(
+                                        viewModel = viewModel,
+                                        isPlaying = isPlaying,
+                                        primaryColor = if (isSimpleMode) simpleAccent else HybridEmerald,
+                                        secondaryColor = if (isSimpleMode) simpleAccent.copy(alpha = 0.7f) else HybridCyan,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(42.dp)
+                                    )
+
+                                    // Live Synced Seekbar (isolated recomposition scope)
+                                    SyncHostDeckSeekBar(
+                                        viewModel = viewModel,
+                                        hasActiveTrack = nowPlaying != null,
+                                        trackDurationMs = trackDurationMs
+                                    )
 
                                     // Transport Row
                                     Row(
@@ -1508,7 +1610,6 @@ fun SyncMusicPartyScreen(
                             SyncQualityLevel.RECONNECTING -> if (isHindi) "री-कनेक्ट हो रहा है..." else "RECONNECTING..."
                         }
                         val guestTrackDur = (nowPlaying?.duration?.takeIf { it > 0L } ?: 1L)
-                        val guestProgress = (playbackPos.toFloat() / guestTrackDur.toFloat()).coerceIn(0f, 1f)
 
                         LiquidGlassBox(
                             modifier = Modifier.fillMaxWidth(),
@@ -1523,45 +1624,62 @@ fun SyncMusicPartyScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                // Quality Badge Pill
+                                // Quality Badge Pill + Live Beat Drift Meter
                                 Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(qualityColor.copy(alpha = 0.2f))
-                                        .border(1.dp, qualityColor.copy(alpha = pulseAlpha), RoundedCornerShape(50))
-                                        .padding(horizontal = 12.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(qualityColor.copy(alpha = 0.2f))
+                                            .border(1.dp, qualityColor.copy(alpha = pulseAlpha), RoundedCornerShape(50))
+                                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(qualityColor.copy(alpha = pulseAlpha))
+                                        )
+                                        Text(
+                                            text = qualityLabel,
+                                            color = qualityColor,
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 11.5.sp
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    val driftAbs = kotlin.math.abs(guestDriftMs)
+                                    val driftTagColor = when {
+                                        driftAbs <= 20L -> HybridEmerald
+                                        driftAbs <= 90L -> HybridCyan
+                                        else -> HybridGold
+                                    }
                                     Box(
                                         modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(qualityColor.copy(alpha = pulseAlpha))
-                                    )
-                                    Text(
-                                        text = qualityLabel,
-                                        color = qualityColor,
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 11.5.sp
-                                    )
+                                            .clip(RoundedCornerShape(50))
+                                            .background(driftTagColor.copy(alpha = 0.16f))
+                                            .border(1.dp, driftTagColor.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = "Drift ${if (guestDriftMs >= 0) "+" else ""}${guestDriftMs}ms",
+                                            color = driftTagColor,
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
                                 }
 
-                                Box(
-                                    modifier = Modifier
-                                        .size(68.dp)
-                                        .clip(CircleShape)
-                                        .background(qualityColor.copy(alpha = 0.16f))
-                                        .border(2.5.dp, qualityColor.copy(alpha = pulseAlpha), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.SpeakerGroup,
-                                        contentDescription = null,
-                                        tint = qualityColor,
-                                        modifier = Modifier.size(34.dp)
-                                    )
-                                }
+                                SyncGuestSpeakerStageOrb(
+                                    viewModel = viewModel,
+                                    qualityColor = qualityColor,
+                                    pulseAlpha = pulseAlpha
+                                )
                                 Text(
                                     text = if (isHindi) "सफलतापूर्वक कनेक्टेड • $guestConnectedHost (1/${HybridSyncMusicEngine.MAX_GUEST_DEVICES})"
                                     else "SUCCESSFULLY CONNECTED • $guestConnectedHost (1/${HybridSyncMusicEngine.MAX_GUEST_DEVICES})",
@@ -1580,33 +1698,23 @@ fun SyncMusicPartyScreen(
                                     textAlign = TextAlign.Center
                                 )
 
-                                // Live Song Progress Bar on Guest
+                                SyncLiveBeatSpectrumHost(
+                                    viewModel = viewModel,
+                                    isPlaying = isPlaying,
+                                    primaryColor = qualityColor,
+                                    secondaryColor = HybridCyan,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                )
+
+                                // Live Song Progress Bar on Guest (isolated recomposition scope)
                                 if (nowPlaying != null) {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                        LinearProgressIndicator(
-                                            progress = { guestProgress },
-                                            color = HybridEmerald,
-                                            trackColor = Color.White.copy(alpha = 0.14f),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(5.dp)
-                                                .clip(RoundedCornerShape(50))
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(formatSyncTimeMs(playbackPos), color = HybridCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                            Text(
-                                                if (isPlaying) "▶ LIVE SYNC" else "⏸ PAUSED",
-                                                color = HybridEmerald,
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.Black
-                                            )
-                                            Text(formatSyncTimeMs(guestTrackDur), color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp)
-                                        }
-                                    }
+                                    SyncGuestLiveProgressBar(
+                                        viewModel = viewModel,
+                                        guestTrackDur = guestTrackDur,
+                                        isPlaying = isPlaying
+                                    )
                                 }
 
                                 // 1-Tap Snap to Beat Button
@@ -1888,7 +1996,7 @@ fun SyncMusicPartyScreen(
                                             context = context,
                                             initialTrack = activeTrack,
                                             isPlaying = isPlaying,
-                                            positionMs = playbackPos,
+                                            positionMs = viewModel.playbackPosition.value,
                                             speed = playbackSpeed
                                         )
                                         if (nowPlaying == null && activeTrack != null) {
@@ -1983,6 +2091,111 @@ fun SyncMusicPartyScreen(
                                         fontSize = 11.sp,
                                         textAlign = TextAlign.Center
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    // Pro Capabilities + Quick Room Code / Host IP Connect Card
+                    item(key = "sync_home_pro_connect_bar") {
+                        LiquidGlassBox(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 20.dp,
+                            tintColor = HybridCyan,
+                            glassAlpha = 0.16f
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        (if (isHindi) "5 फ़ोन एक साथ" else "Up to 5 Phones") to HybridEmerald,
+                                        (if (isHindi) "जीरो-ड्रिफ्ट बीट" else "Sub-20ms Lock") to HybridCyan,
+                                        (if (isHindi) "Wi-Fi • BT • वेब" else "Wi-Fi • BT • Web") to HybridGold
+                                    ).forEach { (badgeText, badgeColor) ->
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(badgeColor.copy(alpha = 0.14f))
+                                                .border(1.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = badgeText,
+                                                color = badgeColor,
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = manualCodeOrIp,
+                                        onValueChange = { manualCodeOrIp = it },
+                                        singleLine = true,
+                                        placeholder = {
+                                            Text(
+                                                text = if (isHindi) "रूम कोड (4 अंक) या होस्ट IP डालें..." else "Room Code (4-digit) or Host IP...",
+                                                fontSize = 12.sp
+                                            )
+                                        },
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = HybridCyan,
+                                            unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
+                                            focusedTextColor = Color.White,
+                                            unfocusedTextColor = Color.White
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("sync_manual_room_input")
+                                    )
+                                    val connectBg = if (isSimpleMode) simpleAccent else HybridCyan
+                                    Button(
+                                        onClick = {
+                                            val parsed = HybridSyncMusicEngine.parseQrOrManualInput(manualCodeOrIp)
+                                            if (parsed != null) {
+                                                runWithCorePartyPermissions(forJoin = true) {
+                                                    HybridSyncMusicEngine.joinPartyFromQrSmart(context, parsed)
+                                                }
+                                            } else {
+                                                Toast.makeText(
+                                                    context,
+                                                    if (isHindi) "सही 4-अंक कोड या IP डालें" else "Enter valid 4-digit Room Code or Host IP",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = connectBg,
+                                            contentColor = contrastContentColor(connectBg)
+                                        ),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .height(52.dp)
+                                            .testTag("sync_manual_join_btn")
+                                    ) {
+                                        Text(
+                                            text = if (isHindi) "जुड़ें" else "Join",
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 13.sp
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2123,6 +2336,211 @@ private fun formatSyncTimeMs(ms: Long): String {
     val min = totalSec / 60
     val sec = totalSec % 60
     return String.format(Locale.US, "%02d:%02d", min, sec)
+}
+
+@Composable
+private fun SyncLiveBeatSpectrumHost(
+    viewModel: PlayerViewModel,
+    isPlaying: Boolean,
+    primaryColor: Color,
+    secondaryColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val visualizerFreqs by viewModel.visualizerFrequencies.collectAsState()
+    val beatEnergy by viewModel.beatEnergy.collectAsState()
+    SyncLiveBeatSpectrumBar(
+        frequencies = visualizerFreqs,
+        beatEnergy = beatEnergy,
+        isPlaying = isPlaying,
+        primaryColor = primaryColor,
+        secondaryColor = secondaryColor,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun SyncHostDeckSeekBar(
+    viewModel: PlayerViewModel,
+    hasActiveTrack: Boolean,
+    trackDurationMs: Long
+) {
+    val playbackPos by viewModel.playbackPosition.collectAsState()
+    var isSeekingHost by remember { mutableStateOf(false) }
+    var hostSeekFraction by remember { mutableFloatStateOf(0f) }
+    val liveFraction = if (isSeekingHost) {
+        hostSeekFraction
+    } else {
+        (playbackPos.toFloat() / trackDurationMs.toFloat()).coerceIn(0f, 1f)
+    }
+    val displayPosMs = if (isSeekingHost) (hostSeekFraction * trackDurationMs).toLong() else playbackPos
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Slider(
+            value = liveFraction,
+            onValueChange = {
+                isSeekingHost = true
+                hostSeekFraction = it
+            },
+            onValueChangeFinished = {
+                val targetMs = (hostSeekFraction * trackDurationMs).toLong()
+                viewModel.seekTo(targetMs)
+                isSeekingHost = false
+            },
+            enabled = hasActiveTrack,
+            colors = SliderDefaults.colors(
+                thumbColor = HybridEmerald,
+                activeTrackColor = HybridEmerald,
+                inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = formatSyncTimeMs(displayPosMs),
+                color = HybridCyan,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = formatSyncTimeMs(if (hasActiveTrack) trackDurationMs else 0L),
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun SyncGuestSpeakerStageOrb(
+    viewModel: PlayerViewModel,
+    qualityColor: Color,
+    pulseAlpha: Float
+) {
+    val beatEnergy by viewModel.beatEnergy.collectAsState()
+    val guestStageGlow = (0.35f + beatEnergy * 0.65f).coerceIn(0.35f, 1f)
+    Box(
+        modifier = Modifier
+            .size(68.dp)
+            .clip(CircleShape)
+            .background(qualityColor.copy(alpha = 0.16f * guestStageGlow))
+            .border(2.5.dp, qualityColor.copy(alpha = pulseAlpha), CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.SpeakerGroup,
+            contentDescription = "Synced Speaker Stage",
+            tint = qualityColor,
+            modifier = Modifier.size(34.dp)
+        )
+    }
+}
+
+@Composable
+private fun SyncGuestLiveProgressBar(
+    viewModel: PlayerViewModel,
+    guestTrackDur: Long,
+    isPlaying: Boolean
+) {
+    val playbackPos by viewModel.playbackPosition.collectAsState()
+    val guestProgress = (playbackPos.toFloat() / guestTrackDur.toFloat()).coerceIn(0f, 1f)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        LinearProgressIndicator(
+            progress = { guestProgress },
+            color = HybridEmerald,
+            trackColor = Color.White.copy(alpha = 0.14f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(RoundedCornerShape(50))
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(formatSyncTimeMs(playbackPos), color = HybridCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text(
+                if (isPlaying) "▶ LIVE SYNC" else "⏸ PAUSED",
+                color = HybridEmerald,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Black
+            )
+            Text(formatSyncTimeMs(guestTrackDur), color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun SyncLiveBeatSpectrumBar(
+    frequencies: List<Float>,
+    beatEnergy: Float,
+    isPlaying: Boolean,
+    primaryColor: Color,
+    secondaryColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val phase = if (isPlaying) {
+        val anim = rememberInfiniteTransition(label = "sync_spectrum_idle")
+        val animPhase by anim.animateFloat(
+            initialValue = 0f,
+            targetValue = 6.283185f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1100, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "sync_spec_phase"
+        )
+        animPhase
+    } else {
+        0f
+    }
+
+    val primaryBrush = remember(primaryColor) {
+        Brush.verticalGradient(listOf(primaryColor, primaryColor.copy(alpha = 0.42f)))
+    }
+    val secondaryBrush = remember(secondaryColor) {
+        Brush.verticalGradient(listOf(secondaryColor, secondaryColor.copy(alpha = 0.42f)))
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.Black.copy(alpha = 0.30f))
+            .border(
+                1.dp,
+                primaryColor.copy(alpha = if (isPlaying) (0.28f + beatEnergy * 0.45f).coerceIn(0.28f, 0.75f) else 0.16f),
+                RoundedCornerShape(14.dp)
+            )
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val barCount = 16
+            val gap = 4.dp.toPx()
+            val barW = ((size.width - gap * (barCount - 1)) / barCount).coerceAtLeast(3f)
+            for (i in 0 until barCount) {
+                val raw = frequencies.getOrElse(i) { 0.15f }
+                val wave = if (isPlaying) {
+                    (raw.coerceIn(0.14f, 1.0f) * 0.75f + (0.25f * ((sin(phase + i * 0.55f) + 1f) * 0.5f)))
+                        .coerceIn(0.16f, 1.0f)
+                } else {
+                    0.16f
+                }
+                val barH = size.height * wave
+                val x = i * (barW + gap)
+                val y = size.height - barH
+                drawRoundRect(
+                    brush = if (i % 2 == 0) primaryBrush else secondaryBrush,
+                    topLeft = Offset(x, y),
+                    size = Size(barW, barH),
+                    cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                )
+            }
+        }
+    }
 }
 
 @Composable

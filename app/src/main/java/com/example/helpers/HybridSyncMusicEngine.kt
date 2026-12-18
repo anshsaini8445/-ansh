@@ -239,6 +239,18 @@ object HybridSyncMusicEngine {
     private val _isScanningParties = MutableStateFlow(false)
     val isScanningParties: StateFlow<Boolean> = _isScanningParties.asStateFlow()
 
+    private val _localHotspotSsid = MutableStateFlow("")
+    val localHotspotSsid: StateFlow<String> = _localHotspotSsid.asStateFlow()
+
+    private val _localHotspotPassword = MutableStateFlow("")
+    val localHotspotPassword: StateFlow<String> = _localHotspotPassword.asStateFlow()
+
+    private val _isLocalHotspotActive = MutableStateFlow(false)
+    val isLocalHotspotActive: StateFlow<Boolean> = _isLocalHotspotActive.asStateFlow()
+
+    @Volatile
+    private var localHotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
+
     @Volatile
     private var appContext: Context? = null
 
@@ -246,8 +258,9 @@ object HybridSyncMusicEngine {
     private var guestListener: GuestPlaybackListener? = null
 
     // NTP-style sliding window clock offset calibration for Guest (HostClock - GuestClock)
+    private data class ClockCalibrationSample(val rttMs: Long, val offsetMs: Long)
     private val rttSamples = ArrayDeque<Long>()
-    private val clockOffsetSamples = ArrayDeque<Long>()
+    private val clockOffsetSamples = ArrayDeque<ClockCalibrationSample>()
     @Volatile
     private var calibratedClockOffsetMs: Long = 0L
     @Volatile
@@ -395,15 +408,19 @@ object HybridSyncMusicEngine {
         val rtt = (receivedAtMs - sentAtMs).coerceIn(2L, 1200L)
         synchronized(rttSamples) {
             rttSamples.addLast(rtt)
-            while (rttSamples.size > 7) rttSamples.removeFirst()
-            _guestRttMs.value = computeMedianLong(rttSamples.toList())
+            while (rttSamples.size > 9) rttSamples.removeFirst()
+            // Favor the lower-percentile RTT so occasional spikes do not inflate beat estimation
+            val sortedRtt = rttSamples.sorted()
+            _guestRttMs.value = sortedRtt[(sortedRtt.size / 3).coerceAtMost(sortedRtt.lastIndex)]
         }
         if (hostTimeMs != null && hostTimeMs > 0L) {
             val (_, offset) = estimateClockOffsetMs(sentAtMs, hostTimeMs, receivedAtMs)
             synchronized(clockOffsetSamples) {
-                clockOffsetSamples.addLast(offset)
-                while (clockOffsetSamples.size > 7) clockOffsetSamples.removeFirst()
-                calibratedClockOffsetMs = computeMedianLong(clockOffsetSamples.toList())
+                clockOffsetSamples.addLast(ClockCalibrationSample(rtt, offset))
+                while (clockOffsetSamples.size > 10) clockOffsetSamples.removeFirst()
+                // Prefer the lowest-RTT samples where network queueing asymmetry is smallest
+                val bestOffsets = clockOffsetSamples.sortedBy { it.rttMs }.take(3).map { it.offsetMs }
+                calibratedClockOffsetMs = computeMedianLong(bestOffsets)
                 hasClockCalibration = true
             }
         }
@@ -632,17 +649,21 @@ object HybridSyncMusicEngine {
 
         // 5. Precision Heartbeat + IP Refresh + Auto-Start Bluetooth Server if Bluetooth was turned on after Host started
         hostJobs += engineScope.launch {
+            var tick = 0
             while (isActive && _role.value == SyncPartyRole.HOST) {
-                delay(1500L)
-                val latestIp = WifiDirectTransferEngine.getLocalWifiIpAddress(context.applicationContext)
-                if (latestIp.isNotBlank() && latestIp != _hostIpAddress.value) {
-                    _hostIpAddress.value = latestIp
-                }
-                if (!_isBluetoothHostActive.value &&
-                    WifiDirectTransferEngine.hasBluetoothPermissions(context.applicationContext) &&
-                    WifiDirectTransferEngine.isBluetoothRadioEnabled(context.applicationContext)
-                ) {
-                    hostJobs += engineScope.launch { runBluetoothHostServer(context.applicationContext) }
+                delay(750L)
+                tick++
+                if (tick % 2 == 0) {
+                    val latestIp = WifiDirectTransferEngine.getLocalWifiIpAddress(context.applicationContext)
+                    if (latestIp.isNotBlank() && latestIp != _hostIpAddress.value) {
+                        _hostIpAddress.value = latestIp
+                    }
+                    if (!_isBluetoothHostActive.value &&
+                        WifiDirectTransferEngine.hasBluetoothPermissions(context.applicationContext) &&
+                        WifiDirectTransferEngine.isBluetoothRadioEnabled(context.applicationContext)
+                    ) {
+                        hostJobs += engineScope.launch { runBluetoothHostServer(context.applicationContext) }
+                    }
                 }
                 if (activeHostClients.isNotEmpty() && hostCurrentTrack != null) {
                     broadcastCurrentStateToAllGuests(isHeartbeat = true)
@@ -957,14 +978,47 @@ object HybridSyncMusicEngine {
             }
 
             val out = BufferedOutputStream(socket.getOutputStream(), 65536)
-            val reqPath = requestLine.split(" ").getOrNull(1).orEmpty()
-            val reqToken = reqPath.substringAfter("/track/", "").substringBefore("?").trim()
-            val track = if (reqToken.isNotBlank()) {
+            val reqPath = requestLine.split(" ").getOrNull(1).orEmpty().substringBefore("?").trim()
+            val ctx = appContext
+
+            // Browser Party JSON Status endpoint (for iPhone / PC / Chrome Guest Web Player)
+            if (reqPath == "/now") {
+                val track = hostCurrentTrack
+                val livePos = computeLiveHostPositionMs()
+                val safeTitle = (track?.cleanTitle ?: "Waiting for Host Track...")
+                    .replace("\\", "\\\\").replace("\"", "\\\"")
+                val safeArtist = (track?.artist?.ifBlank { "Hybrid Sync Party" } ?: "Hybrid Player")
+                    .replace("\\", "\\\\").replace("\"", "\\\"")
+                val json = """{"title":"$safeTitle","artist":"$safeArtist","posMs":$livePos,"durationMs":${track?.duration ?: 0L},"playing":$hostIsPlaying,"speed":$hostSpeed,"token":"$hostCurrentToken","room":"${_roomCode.value}"}"""
+                val bytes = json.toByteArray(Charsets.UTF_8)
+                out.write(
+                    ("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
+                )
+                out.write(bytes)
+                out.flush()
+                return
+            }
+
+            // Browser Party Live Web Player (GET / or /party) — lets ANY phone/PC listen in sync via browser!
+            if (reqPath.isEmpty() || reqPath == "/" || reqPath == "/party") {
+                val htmlBytes = buildBrowserPartyHtml(
+                    hostName = getLocalBluetoothName(ctx),
+                    roomCode = _roomCode.value.ifBlank { "1001" }
+                ).toByteArray(Charsets.UTF_8)
+                out.write(
+                    ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${htmlBytes.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray(Charsets.UTF_8)
+                )
+                out.write(htmlBytes)
+                out.flush()
+                return
+            }
+
+            val reqToken = reqPath.substringAfter("/track/", "").trim()
+            val track = if (reqToken.isNotBlank() && reqToken != "current") {
                 tokenToTrackMap[reqToken] ?: hostCurrentTrack
             } else {
                 hostCurrentTrack
             }
-            val ctx = appContext
             if (track == null || ctx == null) {
                 val body = "No track active".toByteArray()
                 out.write("HTTP/1.1 404 Not Found\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
@@ -2460,8 +2514,13 @@ object HybridSyncMusicEngine {
         _statusMessage.value = "Successfully Connected • Bluetooth Synced with $realHostName!"
 
         val btPingJob = launch {
+            repeat(3) {
+                if (!isActive || _role.value != SyncPartyRole.GUEST) return@launch
+                runCatching { sendBtText("PING|${System.currentTimeMillis()}") }
+                delay(220L)
+            }
             while (isActive && _role.value == SyncPartyRole.GUEST) {
-                delay(3000L)
+                delay(2000L)
                 runCatching { sendBtText("PING|${System.currentTimeMillis()}") }
             }
         }
@@ -2623,13 +2682,13 @@ object HybridSyncMusicEngine {
                 _statusMessage.value = "Successfully Connected • Synced with $realHostName!"
 
                 val pingJob = launch {
-                    repeat(3) {
+                    repeat(5) {
                         if (!isActive || _role.value != SyncPartyRole.GUEST) return@launch
                         runCatching { sendLine("PING|${System.currentTimeMillis()}") }
-                        delay(280L)
+                        delay(140L)
                     }
                     while (isActive && _role.value == SyncPartyRole.GUEST) {
-                        delay(2200L)
+                        delay(1400L)
                         runCatching { sendLine("PING|${System.currentTimeMillis()}") }
                     }
                 }
@@ -2834,11 +2893,158 @@ object HybridSyncMusicEngine {
 
         _guestConnectedHostName.value = ""
         _guestTransportMode.value = ""
+        stopLocalPartyHotspot()
         tokenToTrackMap.clear()
         runCatching {
             appContext?.cacheDir?.listFiles { f -> f.name.startsWith("hybrid_bt_sync_") }?.forEach { it.delete() }
         }
         _statusMessage.value = "Ready to Host or Join a Sync Music Party (Up to 5 Phones)"
+    }
+
+    private fun buildBrowserPartyHtml(hostName: String, roomCode: String): String {
+        val safeHost = hostName.replace("<", "&lt;").replace(">", "&gt;")
+        return """
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+              <meta charset="utf-8"/>
+              <meta name="viewport" content="width=device-width,initial-scale=1"/>
+              <title>Hybrid Player • Live Sync Party</title>
+              <style>
+                body{margin:0;min-height:100vh;background:linear-gradient(160deg,#06101c,#0b1c2e,#060b12);color:#fff;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;padding:18px;}
+                .card{width:100%;max-width:420px;background:rgba(16,32,52,.86);border:1px solid rgba(0,229,255,.35);border-radius:24px;padding:22px;box-shadow:0 20px 50px rgba(0,0,0,.55);text-align:center;}
+                .pill{display:inline-block;padding:5px 12px;border-radius:999px;background:rgba(0,230,118,.16);border:1px solid #00e676;color:#00e676;font-size:11px;font-weight:800;letter-spacing:.7px;}
+                h2{margin:14px 0 4px;font-size:20px;line-height:1.25;}
+                .sub{margin:0 0 16px;color:#93c5fd;font-size:13px;}
+                audio{width:100%;margin:10px 0 14px;border-radius:12px;}
+                button{width:100%;padding:13px 16px;border:none;border-radius:14px;background:linear-gradient(90deg,#00e676,#00e5ff);color:#04131c;font-weight:900;font-size:14px;cursor:pointer;}
+                .meta{margin-top:12px;font-size:11px;color:rgba(255,255,255,.65);}
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <div class="pill">HYBRID PLAYER • ROOM $roomCode</div>
+                <h2 id="title">Connecting to $safeHost...</h2>
+                <p class="sub" id="artist">Tap Sync &amp; Play below</p>
+                <audio id="player" controls playsinline></audio>
+                <button onclick="snapSync(true)">⚡ Sync &amp; Play with Host</button>
+                <div class="meta" id="meta">Host: $safeHost</div>
+              </div>
+              <script>
+                let currentToken = "";
+                const audio = document.getElementById('player');
+                async function pollNow(forcePlay) {
+                  try {
+                    const t0 = Date.now();
+                    const res = await fetch('/now', { cache: 'no-store' });
+                    const d = await res.json();
+                    const halfRtt = (Date.now() - t0) / 2000;
+                    document.getElementById('title').textContent = d.title || 'Waiting for Track';
+                    document.getElementById('artist').textContent = d.artist || 'Hybrid Sync Party';
+                    const targetSec = Math.max(0, (d.posMs / 1000) + (d.playing ? halfRtt : 0));
+                    if (d.token && d.token !== '0' && d.token !== currentToken) {
+                      currentToken = d.token;
+                      audio.src = '/track/' + encodeURIComponent(d.token);
+                      audio.onloadedmetadata = () => {
+                        audio.currentTime = targetSec;
+                        if (d.playing && forcePlay) audio.play().catch(()=>{});
+                      };
+                    } else if (forcePlay || Math.abs(audio.currentTime - targetSec) > 0.35) {
+                      if (isFinite(targetSec)) audio.currentTime = targetSec;
+                    }
+                    audio.playbackRate = d.speed || 1.0;
+                    if (d.playing && forcePlay) audio.play().catch(()=>{});
+                    if (!d.playing && !audio.paused) audio.pause();
+                    document.getElementById('meta').textContent = (d.playing ? '▶ LIVE' : '⏸ PAUSED') + ' • Synced @ ' + targetSec.toFixed(1) + 's';
+                  } catch (e) {}
+                }
+                function snapSync(playNow) { pollNow(playNow); }
+                pollNow(false);
+                setInterval(() => pollNow(false), 1800);
+              </script>
+            </body>
+            </html>
+        """.trimIndent()
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startLocalPartyHotspot(context: Context) {
+        val appCtx = context.applicationContext
+        appContext = appCtx
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            _statusMessage.value = "Opening Phone Hotspot Settings..."
+            openHotspotSettings(appCtx)
+            return
+        }
+        val wifiMgr = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        if (wifiMgr == null) {
+            openHotspotSettings(appCtx)
+            return
+        }
+        if (localHotspotReservation != null && _isLocalHotspotActive.value) {
+            return
+        }
+        runCatching {
+            wifiMgr.startLocalOnlyHotspot(
+                object : WifiManager.LocalOnlyHotspotCallback() {
+                    override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation?) {
+                        localHotspotReservation = reservation
+                        val config = reservation?.softApConfiguration
+                        val ssid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            config?.ssid.orEmpty()
+                        } else {
+                            @Suppress("DEPRECATION")
+                            reservation?.wifiConfiguration?.SSID.orEmpty().trim('"')
+                        }
+                        val pass = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            config?.passphrase.orEmpty()
+                        } else {
+                            @Suppress("DEPRECATION")
+                            reservation?.wifiConfiguration?.preSharedKey.orEmpty().trim('"')
+                        }
+                        _localHotspotSsid.value = ssid
+                        _localHotspotPassword.value = pass
+                        _isLocalHotspotActive.value = true
+                        engineScope.launch {
+                            delay(450L)
+                            val ip = WifiDirectTransferEngine.getLocalWifiIpAddress(appCtx)
+                            if (ip.isNotBlank() && ip != "127.0.0.1") {
+                                _hostIpAddress.value = ip
+                            }
+                        }
+                        _statusMessage.value = if (ssid.isNotBlank()) {
+                            "Party Hotspot ON • $ssid (Pass: $pass)"
+                        } else {
+                            "Private Party Hotspot Active!"
+                        }
+                    }
+
+                    override fun onStopped() {
+                        localHotspotReservation = null
+                        _isLocalHotspotActive.value = false
+                        _localHotspotSsid.value = ""
+                        _localHotspotPassword.value = ""
+                    }
+
+                    override fun onFailed(reason: Int) {
+                        localHotspotReservation = null
+                        _isLocalHotspotActive.value = false
+                        openHotspotSettings(appCtx)
+                    }
+                },
+                null
+            )
+        }.onFailure {
+            openHotspotSettings(appCtx)
+        }
+    }
+
+    fun stopLocalPartyHotspot() {
+        runCatching { localHotspotReservation?.close() }
+        localHotspotReservation = null
+        _isLocalHotspotActive.value = false
+        _localHotspotSsid.value = ""
+        _localHotspotPassword.value = ""
     }
 
     // Quick System Settings Openers (Hotspot / Wi-Fi / Bluetooth)

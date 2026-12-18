@@ -216,7 +216,6 @@ class MainActivity : ComponentActivity() {
             val videos by viewModel.videoItems.collectAsState()
             val music by viewModel.musicItems.collectAsState()
             val allMedia by viewModel.allMediaItems.collectAsState()
-            val history by viewModel.historyItems.collectAsState()
             val globalFlagSecure by viewModel.globalFlagSecure.collectAsState()
 
             LaunchedEffect(globalFlagSecure) {
@@ -371,10 +370,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                }
-
-                val watchedVideoIds = remember(history) {
-                    history.map { it.first.id }.toSet()
                 }
 
                 // System Back Button Handler
@@ -955,6 +950,10 @@ class MainActivity : ComponentActivity() {
                             }
 
                             ActiveScreen.CleanerHub -> {
+                                val cleanerHistory by viewModel.historyItems.collectAsState()
+                                val watchedVideoIds = remember(cleanerHistory) {
+                                    cleanerHistory.map { it.first.id }.toSet()
+                                }
                                 CleanJunkHubScreen(
                                     allVideos = videos,
                                     watchedVideoIds = watchedVideoIds,
@@ -1921,7 +1920,6 @@ class MainActivity : ComponentActivity() {
                         isFloatingMiniVideoActive && activeVideoItem != null -> activeVideoItem?.cleanTitle ?: ""
                         else -> nowPlaying?.cleanTitle ?: ""
                     }
-                    val liveBeatEnergy by viewModel.beatEnergy.collectAsState()
                     val mascotStateSnapshot by viewModel.mascotState.collectAsState()
                     LaunchedEffect(isAnyAudioOrVideoPlaying) {
                         viewModel.dispatchMascotPlaybackEvent(
@@ -1954,7 +1952,7 @@ class MainActivity : ComponentActivity() {
                             auraEffectId = companionAuraEffect,
                             autoWalkEnabled = companionAutoWalk,
                             animSpeedMultiplier = companionAnimSpeed,
-                            beatEnergy = liveBeatEnergy,
+                            beatEnergyFlow = viewModel.beatEnergy,
                             tiltGravityEnabled = (currentScreen != ActiveScreen.VideoPlayer),
                             shakeSpinTriggerNonce = mascotShakeSpinNonce,
                             mascotStateSnapshot = mascotStateSnapshot,

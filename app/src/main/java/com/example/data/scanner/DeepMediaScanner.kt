@@ -103,6 +103,7 @@ object DeepMediaScanner {
     private val failedExtractCooldown = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
     // Maps discovered local file paths back to their MediaStore content:// Uri for instant OS thumbnail cache lookups
     private val pathToMediaStoreUri = java.util.concurrent.ConcurrentHashMap<String, Uri>()
+    private val failedMediaStoreUriCooldown = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     // Limits concurrent heavy MediaMetadataRetriever decodes so scrolling & thumbnails stay 120fps smooth
     private val thumbnailDecodeSemaphore = Semaphore(permits = 3)
@@ -119,6 +120,7 @@ object DeepMediaScanner {
 
     fun clearFailedThumbnailCooldowns() {
         failedExtractCooldown.clear()
+        failedMediaStoreUriCooldown.clear()
     }
 
     fun configureForDevice(context: Context) {
@@ -146,6 +148,7 @@ object DeepMediaScanner {
         ramVideoCache = emptyList()
         ramAudioCache = emptyList()
         failedExtractCooldown.clear()
+        failedMediaStoreUriCooldown.clear()
     }
 
     private fun downscaleForSmoothUi(src: Bitmap?, isVideo: Boolean): Bitmap? {
@@ -170,6 +173,9 @@ object DeepMediaScanner {
             return try { Uri.parse(path) } catch (_: Throwable) { null }
         }
         pathToMediaStoreUri[path]?.let { return it }
+        failedMediaStoreUriCooldown[path]?.let { lastFailMs ->
+            if (System.currentTimeMillis() - lastFailMs < 60_000L) return null
+        }
 
         val prefix = if (isVideo) "vid_" else "aud_"
         if (!mediaId.isNullOrBlank() && mediaId.startsWith(prefix)) {
@@ -178,6 +184,7 @@ object DeepMediaScanner {
                 val baseUri = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
                 val built = ContentUris.withAppendedId(baseUri, numericId)
                 pathToMediaStoreUri[path] = built
+                failedMediaStoreUriCooldown.remove(path)
                 return built
             }
         }
@@ -200,6 +207,7 @@ object DeepMediaScanner {
                         if (rowId > 0L) {
                             val resolved = ContentUris.withAppendedId(tableUri, rowId)
                             pathToMediaStoreUri[path] = resolved
+                            failedMediaStoreUriCooldown.remove(path)
                             return resolved
                         }
                     }
@@ -207,6 +215,7 @@ object DeepMediaScanner {
             }
         } catch (_: Throwable) {
         }
+        failedMediaStoreUriCooldown[path] = System.currentTimeMillis()
         return null
     }
 

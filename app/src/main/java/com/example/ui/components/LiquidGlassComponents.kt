@@ -462,44 +462,42 @@ fun LiquidGlassIconOrb(
                     } else Modifier
                 )
                 .clip(CircleShape)
-                .drawBehind {
+                .drawWithCache {
                     val r = this.size.minDimension / 2f
                     val center = Offset(this.size.width / 2f, this.size.height / 2f)
 
                     if (simpleMode) {
-                        if (isActive) {
-                            drawCircle(
-                                color = SimpleModeUiState.accentColor().copy(alpha = 0.18f),
-                                radius = r
-                            )
+                        val activeFill = SimpleModeUiState.accentColor().copy(alpha = 0.18f)
+                        onDrawBehind {
+                            if (isActive) {
+                                drawCircle(color = activeFill, radius = r)
+                            }
                         }
                     } else {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = if (isActive) {
-                                    listOf(
-                                        glowColor.copy(alpha = 0.45f),
-                                        secondaryColor.copy(alpha = 0.24f),
-                                        Color(0xE60D1524)
-                                    )
-                                } else {
-                                    listOf(
-                                        glowColor.copy(alpha = 0.20f),
-                                        Color(0xCC162238),
-                                        Color(0xE60B111E)
-                                    )
-                                },
-                                center = Offset(center.x - r * 0.22f, center.y - r * 0.22f),
-                                radius = r * 1.2f
-                            ),
-                            radius = r
+                        val bgBrush = Brush.radialGradient(
+                            colors = if (isActive) {
+                                listOf(
+                                    glowColor.copy(alpha = 0.45f),
+                                    secondaryColor.copy(alpha = 0.24f),
+                                    Color(0xE60D1524)
+                                )
+                            } else {
+                                listOf(
+                                    glowColor.copy(alpha = 0.20f),
+                                    Color(0xCC162238),
+                                    Color(0xE60B111E)
+                                )
+                            },
+                            center = Offset(center.x - r * 0.22f, center.y - r * 0.22f),
+                            radius = (r * 1.2f).coerceAtLeast(1f)
                         )
-
-                        drawCircle(
-                            color = if (isActive) glowColor.copy(alpha = 0.88f) else glowColor.copy(alpha = 0.48f),
-                            radius = r - 1.dp.toPx(),
-                            style = Stroke(width = if (isActive) 1.5.dp.toPx() else 1.1.dp.toPx())
-                        )
+                        val borderColor = if (isActive) glowColor.copy(alpha = 0.88f) else glowColor.copy(alpha = 0.48f)
+                        val borderRadius = (r - 1.dp.toPx()).coerceAtLeast(0f)
+                        val borderStroke = Stroke(width = if (isActive) 1.5.dp.toPx() else 1.1.dp.toPx())
+                        onDrawBehind {
+                            drawCircle(brush = bgBrush, radius = r)
+                            drawCircle(color = borderColor, radius = borderRadius, style = borderStroke)
+                        }
                     }
                 },
             contentAlignment = Alignment.Center

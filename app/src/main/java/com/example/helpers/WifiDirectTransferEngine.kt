@@ -110,7 +110,7 @@ object WifiDirectTransferEngine {
     val BT_SHARE_UUID: UUID = UUID.fromString("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")
     val BT_RECV_UUID: UUID = UUID.fromString("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6e")
     val BLE_SHARE_SERVICE_UUID: UUID = UUID.fromString("0000fd82-0000-1000-8000-00805f9b34fb")
-    private const val CHUNK_BUFFER_SIZE = 256 * 1024 // 256KB high-speed socket buffer
+    private const val CHUNK_BUFFER_SIZE = 512 * 1024 // 512KB turbo socket buffer for 4K/8K multi-GB videos
     private val discoveredBtCache = ConcurrentHashMap<String, BluetoothDevice>()
     private val discoveredBleSharePsmCache = ConcurrentHashMap<String, Int>()
     private val discoveredBleShareNameCache = ConcurrentHashMap<String, String>()
@@ -123,6 +123,18 @@ object WifiDirectTransferEngine {
         private set
     private var shareBleAdvertiser: BluetoothLeAdvertiser? = null
     private var shareBleAdvCallback: AdvertiseCallback? = null
+
+    private val _shareHotspotSsid = kotlinx.coroutines.flow.MutableStateFlow("")
+    val shareHotspotSsid: kotlinx.coroutines.flow.StateFlow<String> = _shareHotspotSsid
+
+    private val _shareHotspotPassword = kotlinx.coroutines.flow.MutableStateFlow("")
+    val shareHotspotPassword: kotlinx.coroutines.flow.StateFlow<String> = _shareHotspotPassword
+
+    private val _isShareHotspotActive = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val isShareHotspotActive: kotlinx.coroutines.flow.StateFlow<Boolean> = _isShareHotspotActive
+
+    @Volatile
+    private var shareHotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
 
     private fun isCellularOrTunnelInterface(name: String): Boolean {
         val lower = name.lowercase(Locale.US)
@@ -1279,6 +1291,8 @@ object WifiDirectTransferEngine {
                         }
                         header.startsWith("PULL_STREAM|") -> {
                             val recvName = header.substringAfter("PULL_STREAM|").ifBlank { "Receiver Phone" }
+                            client.soTimeout = 60_000
+                            client.keepAlive = true
                             out.writeUTF("PULL_STREAM_OK|$senderDeviceName")
                             out.flush()
                             val label = if (peerIp.isNotBlank()) "$recvName ($peerIp)" else recvName
@@ -1506,9 +1520,10 @@ object WifiDirectTransferEngine {
         try {
             Socket().use { socket ->
                 socket.tcpNoDelay = true
+                socket.keepAlive = true
                 socket.receiveBufferSize = CHUNK_BUFFER_SIZE
-                socket.soTimeout = 12000
-                socket.connect(InetSocketAddress(targetIp, port), 1150)
+                socket.soTimeout = 60_000
+                socket.connect(InetSocketAddress(targetIp, port), 1500)
                 val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
                 val input = DataInputStream(BufferedInputStream(socket.getInputStream(), CHUNK_BUFFER_SIZE))
                 out.writeUTF("PULL_STREAM|$receiverDeviceName")
@@ -1740,7 +1755,9 @@ object WifiDirectTransferEngine {
         try {
             Socket().use { socket ->
                 socket.tcpNoDelay = true
+                socket.keepAlive = true
                 socket.sendBufferSize = CHUNK_BUFFER_SIZE
+                socket.soTimeout = 60_000
                 socket.connect(InetSocketAddress(targetIp, port), 3500)
                 val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), CHUNK_BUFFER_SIZE))
                 val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
@@ -1994,7 +2011,9 @@ object WifiDirectTransferEngine {
                 }
                 try {
                     client.tcpNoDelay = true
+                    client.keepAlive = true
                     client.receiveBufferSize = CHUNK_BUFFER_SIZE
+                    client.soTimeout = 60_000
                     val peerIp = client.inetAddress?.hostAddress ?: "Connected Phone"
                     val input = DataInputStream(BufferedInputStream(client.getInputStream(), CHUNK_BUFFER_SIZE))
                     val out = DataOutputStream(BufferedOutputStream(client.getOutputStream()))
@@ -2264,7 +2283,9 @@ object WifiDirectTransferEngine {
             }
 
             val safeSender = escapeHtml(senderDeviceName)
-            // Render sleek dark-glass HTML download portal for any phone scanning the QR code
+            val totalBatchMb = items.sumOf { it.size.coerceAtLeast(0L) } / (1024.0 * 1024.0)
+            val totalBatchLabel = String.format(Locale.US, "%.1f MB", totalBatchMb)
+            // Render sleek dark-glass HTML download portal with Batch Download All for any phone/PC scanning the QR code
             val html = buildString {
                 append("<!DOCTYPE html><html><head><meta charset='utf-8'>")
                 append("<meta name='viewport' content='width=device-width,initial-scale=1'>")
@@ -2273,14 +2294,19 @@ object WifiDirectTransferEngine {
                 append("body{background:#070B14;color:#fff;font-family:system-ui,sans-serif;margin:0;padding:18px;}")
                 append(".hero{background:linear-gradient(135deg,#0D2821,#101B2D);border:1px solid #00E676;border-radius:18px;padding:18px;margin-bottom:16px;}")
                 append("h1{margin:0 0 6px 0;font-size:22px;color:#00E676;}")
-                append(".sub{color:#B0BEC5;font-size:13px;}")
+                append(".sub{color:#B0BEC5;font-size:13px;margin-bottom:12px;}")
+                append(".allbtn{display:inline-block;background:linear-gradient(90deg,#00E676,#00E5FF);color:#04131C;font-weight:900;border:none;padding:10px 16px;border-radius:12px;font-size:13px;cursor:pointer;}")
                 append(".card{background:#121B2A;border:1px solid rgba(255,255,255,0.12);border-radius:14px;padding:14px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;}")
                 append(".title{font-weight:700;font-size:15px;margin-bottom:4px;word-break:break-all;}")
                 append(".meta{color:#00E5FF;font-size:12px;}")
                 append(".btn{background:#00E676;color:#000;text-decoration:none;font-weight:800;padding:10px 16px;border-radius:10px;font-size:13px;white-space:nowrap;margin-left:12px;}")
                 append("</style></head><body>")
                 append("<div class='hero'><h1>⚡ Hybrid Share Portal</h1>")
-                append("<div class='sub'>Connected to <b>$safeSender</b> • Direct High-Speed Wi-Fi Transfer</div></div>")
+                append("<div class='sub'>Connected to <b>$safeSender</b> • ${items.size} Files ($totalBatchLabel)</div>")
+                if (items.size > 1) {
+                    append("<button class='allbtn' onclick='downloadAll()'>⬇ Download All (${items.size} Files)</button>")
+                }
+                append("</div>")
                 if (items.isEmpty()) {
                     append("<div class='card'><div class='title'>No files selected on Sender yet. Select videos or songs on Sender phone and refresh.</div></div>")
                 } else {
@@ -2292,6 +2318,7 @@ object WifiDirectTransferEngine {
                         append("</div><a class='btn' href='/download/$index'>⬇ Download</a></div>")
                     }
                 }
+                append("<script>function downloadAll(){const links=document.querySelectorAll('a.btn');links.forEach((a,i)=>{setTimeout(()=>{const f=document.createElement('a');f.href=a.href;f.download='';document.body.appendChild(f);f.click();f.remove();},i*450);});}</script>")
                 append("</body></html>")
             }
             val bodyBytes = html.toByteArray(Charsets.UTF_8)
@@ -2303,6 +2330,70 @@ object WifiDirectTransferEngine {
         } finally {
             runCatching { client.close() }
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startShareLocalHotspot(context: Context) {
+        val appCtx = context.applicationContext
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            openHotspotOrWifiSettings(appCtx)
+            return
+        }
+        val wifiMgr = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        if (wifiMgr == null) {
+            openHotspotOrWifiSettings(appCtx)
+            return
+        }
+        if (shareHotspotReservation != null && _isShareHotspotActive.value) return
+        runCatching {
+            wifiMgr.startLocalOnlyHotspot(
+                object : WifiManager.LocalOnlyHotspotCallback() {
+                    override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation?) {
+                        shareHotspotReservation = reservation
+                        val config = reservation?.softApConfiguration
+                        val ssid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            config?.ssid.orEmpty()
+                        } else {
+                            @Suppress("DEPRECATION")
+                            reservation?.wifiConfiguration?.SSID.orEmpty().trim('"')
+                        }
+                        val pass = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            config?.passphrase.orEmpty()
+                        } else {
+                            @Suppress("DEPRECATION")
+                            reservation?.wifiConfiguration?.preSharedKey.orEmpty().trim('"')
+                        }
+                        _shareHotspotSsid.value = ssid
+                        _shareHotspotPassword.value = pass
+                        _isShareHotspotActive.value = true
+                    }
+
+                    override fun onStopped() {
+                        shareHotspotReservation = null
+                        _isShareHotspotActive.value = false
+                        _shareHotspotSsid.value = ""
+                        _shareHotspotPassword.value = ""
+                    }
+
+                    override fun onFailed(reason: Int) {
+                        shareHotspotReservation = null
+                        _isShareHotspotActive.value = false
+                        openHotspotOrWifiSettings(appCtx)
+                    }
+                },
+                null
+            )
+        }.onFailure {
+            openHotspotOrWifiSettings(appCtx)
+        }
+    }
+
+    fun stopShareLocalHotspot() {
+        runCatching { shareHotspotReservation?.close() }
+        shareHotspotReservation = null
+        _isShareHotspotActive.value = false
+        _shareHotspotSsid.value = ""
+        _shareHotspotPassword.value = ""
     }
 
     /**

@@ -7,6 +7,7 @@ import com.example.helpers.ShakeSkipAction
 import com.example.helpers.VideoGestureHelper
 import com.example.helpers.VideoPlaybackRecoveryPolicy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -344,6 +345,53 @@ class CoreFeatureRegressionGuardTest {
         assertEquals(
             ShakeDetectionEvent.DOUBLE_SHAKE_TRIGGERED,
             fusionEngine.processSample(9.0f, 0f, 9.81f, 3250L, "Normal", doubleShakeEnabled = true, vaultPanicActive = false)
+        )
+    }
+
+    @Test
+    fun `ultraHdResolutionClassificationAndBufferSizingCover8kThrough480p`() {
+        assertEquals("8K UHD", com.example.helpers.HybridPerformanceGuard.classifyResolutionBadge(7680, 4320))
+        assertEquals("4K UHD", com.example.helpers.HybridPerformanceGuard.classifyResolutionBadge(3840, 2160))
+        assertEquals("2K QHD", com.example.helpers.HybridPerformanceGuard.classifyResolutionBadge(2560, 1440))
+        assertEquals("1080p FHD", com.example.helpers.HybridPerformanceGuard.classifyResolutionBadge(1920, 1080))
+        assertEquals("720p HD", com.example.helpers.HybridPerformanceGuard.classifyResolutionBadge(1280, 720))
+        assertEquals("480p SD", com.example.helpers.HybridPerformanceGuard.classifyResolutionBadge(854, 480))
+
+        assertTrue(com.example.helpers.HybridPerformanceGuard.isUltraHdResolution(7680, 4320))
+        assertTrue(com.example.helpers.HybridPerformanceGuard.isUltraHdResolution(3840, 2160))
+        assertFalse(com.example.helpers.HybridPerformanceGuard.isUltraHdResolution(1920, 1080))
+
+        val localBytes = com.example.helpers.HybridPerformanceGuard.videoTargetBufferBytesForSource(null, isNetworkStream = false)
+        val networkBytes = com.example.helpers.HybridPerformanceGuard.videoTargetBufferBytesForSource(null, isNetworkStream = true)
+        assertTrue("Local 4K/8K target buffer should exceed network buffer", localBytes > networkBytes)
+        assertTrue("Local 4K/8K buffer should be at least 24MB", localBytes >= 24 * 1024 * 1024)
+    }
+
+    @Test
+    fun `syncMusicClockCalibrationAndQualityClassificationRemainTight`() {
+        val (rtt, offset) = com.example.helpers.HybridSyncMusicEngine.estimateClockOffsetMs(
+            clientSentMs = 10_000L,
+            hostTimeMs = 10_510L,
+            clientRecvMs = 10_020L
+        )
+        assertEquals(20L, rtt)
+        assertEquals(500L, offset)
+
+        assertEquals(
+            com.example.helpers.SyncQualityLevel.LOCKED,
+            com.example.helpers.HybridSyncMusicEngine.computeSyncQuality(absDriftMs = 12L, rttMs = 24L, isReconnecting = false)
+        )
+        assertEquals(
+            com.example.helpers.SyncQualityLevel.GOOD,
+            com.example.helpers.HybridSyncMusicEngine.computeSyncQuality(absDriftMs = 60L, rttMs = 90L, isReconnecting = false)
+        )
+        assertEquals(
+            com.example.helpers.SyncQualityLevel.ADJUSTING,
+            com.example.helpers.HybridSyncMusicEngine.computeSyncQuality(absDriftMs = 160L, rttMs = 180L, isReconnecting = false)
+        )
+        assertEquals(
+            com.example.helpers.SyncQualityLevel.RECONNECTING,
+            com.example.helpers.HybridSyncMusicEngine.computeSyncQuality(absDriftMs = 10L, rttMs = 15L, isReconnecting = true)
         )
     }
 }

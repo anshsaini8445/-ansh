@@ -822,7 +822,7 @@ fun VideoSectionScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                items(sortedVideos, key = { it.id }) { video ->
+                                items(sortedVideos, key = { it.id }, contentType = { "video_grid_card" }) { video ->
                                     val isSelected = video.id in selectedIds
                                     VideoGridCard(
                                         video = video,
@@ -857,7 +857,7 @@ fun VideoSectionScreen(
                                 verticalArrangement = Arrangement.spacedBy(if (isSimpleMode) 0.dp else 10.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                items(sortedVideos, key = { it.id }) { video ->
+                                items(sortedVideos, key = { it.id }, contentType = { "video_list_row" }) { video ->
                                     val isSelected = video.id in selectedIds
                                     VideoDetailedRowItem(
                                         video = video,
@@ -890,6 +890,9 @@ fun VideoSectionScreen(
                     "Folder" -> {
                         val groupedFolders = remember(videos) {
                             videos.groupBy { it.folderName }
+                        }
+                        val groupedFolderEntries = remember(groupedFolders) {
+                            groupedFolders.entries.toList()
                         }
                         LazyColumn(
                             contentPadding = if (isSimpleMode) {
@@ -969,7 +972,7 @@ fun VideoSectionScreen(
                                     }
                                 }
                             } else {
-                                items(groupedFolders.entries.toList(), key = { "folder_${it.key}" }) { (folderName, folderVideos) ->
+                                items(groupedFolderEntries, key = { "folder_${it.key}" }, contentType = { "video_folder_card" }) { (folderName, folderVideos) ->
                                     FolderFourThumbnailCard(
                                         folderName = folderName,
                                         isHindi = isHindi,
@@ -1065,7 +1068,7 @@ fun VideoSectionScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                items(favoriteVideos, key = { "fav_grid_${it.id}" }) { video ->
+                                items(favoriteVideos, key = { "fav_grid_${it.id}" }, contentType = { "video_fav_grid" }) { video ->
                                     val isSelected = video.id in selectedIds
                                     VideoGridCard(
                                         video = video,
@@ -1098,7 +1101,7 @@ fun VideoSectionScreen(
                                 verticalArrangement = Arrangement.spacedBy(if (isSimpleMode) 0.dp else 10.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                items(favoriteVideos, key = { "fav_${it.id}" }) { video ->
+                                items(favoriteVideos, key = { "fav_${it.id}" }, contentType = { "video_fav_row" }) { video ->
                                     VideoDetailedRowItem(
                                         video = video,
                                         isHindi = isHindi,

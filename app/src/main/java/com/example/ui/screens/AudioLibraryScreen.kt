@@ -771,7 +771,7 @@ fun AudioLibraryScreen(
                                 )
                             }
                         } else {
-                            items(groupedAudioFolders, key = { it.key }) { (folderName, tracks) ->
+                            items(groupedAudioFolders, key = { it.key }, contentType = { "audio_folder_row" }) { (folderName, tracks) ->
                                 AudioFolderRowCard(
                                     folderTitle = folderName,
                                     subtitle = if (isHindi) "${tracks.size} गाने" else "${tracks.size} Songs",
@@ -827,7 +827,7 @@ fun AudioLibraryScreen(
                             )
                         }
 
-                        items(playlists, key = { it.id }) { pl ->
+                        items(playlists, key = { it.id }, contentType = { "audio_playlist_row" }) { pl ->
                             AudioFolderRowCard(
                                 folderTitle = pl.name,
                                 subtitle = if (isHindi) "कस्टम प्लेलिस्ट" else "Custom Playlist",
@@ -872,7 +872,7 @@ fun AudioLibraryScreen(
                                 )
                             }
                         } else {
-                            items(playlistTracks, key = { it.id }) { track ->
+                            items(playlistTracks, key = { it.id }, contentType = { "audio_playlist_track_row" }) { track ->
                                 val isSelected = track.id in selectedTrackIds
                                 CleanAudioTrackRow(
                                     track = track,
@@ -935,7 +935,7 @@ fun AudioLibraryScreen(
                                 )
                             }
                         } else {
-                            items(currentDisplayedTracks, key = { it.id }) { track ->
+                            items(currentDisplayedTracks, key = { it.id }, contentType = { "audio_track_row" }) { track ->
                                 val isSelected = track.id in selectedTrackIds
                                 CleanAudioTrackRow(
                                     track = track,
@@ -973,9 +973,10 @@ fun AudioLibraryScreen(
         }
 
         // 4. Bottom Multi-Select 4-Action Dock (Hybrid Share, Delete, Details, 3-Dot More) OR Floating Mini Now-Playing Dock
-        val selectedMediaObjects = remember(selectedTrackIds.toList(), musicItems, videoItems) {
-            val pool = (musicItems + videoItems).distinctBy { it.id }
-            pool.filter { it.id in selectedTrackIds }
+        val selectedMediaSnapshot = if (multiSelectMode && selectedTrackIds.isNotEmpty()) selectedTrackIds.toSet() else emptySet()
+        val selectedMediaObjects = remember(selectedMediaSnapshot, musicItems, videoItems) {
+            if (selectedMediaSnapshot.isEmpty()) emptyList()
+            else (musicItems + videoItems).distinctBy { it.id }.filter { it.id in selectedMediaSnapshot }
         }
 
         if (multiSelectMode && selectedMediaObjects.isNotEmpty()) {
@@ -1273,9 +1274,10 @@ fun AudioLibraryScreen(
         }
     }
 
-    val selectedBatchItems = remember(selectedTrackIds.toList(), musicItems, videoItems) {
-        val pool = (musicItems + videoItems).distinctBy { it.id }
-        pool.filter { it.id in selectedTrackIds }
+    val selectedBatchSnapshot = if (showBatchDetailsDialog && selectedTrackIds.isNotEmpty()) selectedTrackIds.toSet() else emptySet()
+    val selectedBatchItems = remember(selectedBatchSnapshot, musicItems, videoItems) {
+        if (selectedBatchSnapshot.isEmpty()) emptyList()
+        else (musicItems + videoItems).distinctBy { it.id }.filter { it.id in selectedBatchSnapshot }
     }
 
     val isSimpleDlg = com.example.ui.components.SimpleModeUiState.isEnabled

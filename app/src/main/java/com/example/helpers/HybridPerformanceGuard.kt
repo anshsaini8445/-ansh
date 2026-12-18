@@ -124,6 +124,49 @@ object HybridPerformanceGuard {
         }
     }
 
+    /**
+     * High-bitrate UHD (8K/4K/2K) playback needs larger GOP buffer capacity so 4K60/8K local files
+     * never stall waiting for byte-cap eviction while keeping low-RAM devices OOM-safe.
+     */
+    fun videoTargetBufferBytesForSource(
+        context: Context? = appContextRef,
+        isNetworkStream: Boolean = false
+    ): Int {
+        if (isNetworkStream) {
+            return when {
+                isUltraLowRamDevice() -> 16 * 1024 * 1024
+                isLowRamDevice() -> 24 * 1024 * 1024
+                else -> 40 * 1024 * 1024
+            }
+        }
+        return when {
+            isUltraLowRamDevice() -> 28 * 1024 * 1024
+            isLowRamDevice() -> 56 * 1024 * 1024
+            else -> 96 * 1024 * 1024
+        }
+    }
+
+    fun isUltraHdResolution(width: Int, height: Int): Boolean {
+        val longSide = maxOf(width, height)
+        val shortSide = minOf(width, height)
+        return longSide >= 2400 || shortSide >= 1350
+    }
+
+    fun classifyResolutionBadge(width: Int, height: Int): String {
+        if (width <= 0 || height <= 0) return ""
+        val longSide = maxOf(width, height)
+        val shortSide = minOf(width, height)
+        return when {
+            longSide >= 7000 || shortSide >= 3800 -> "8K UHD"
+            longSide >= 3600 || shortSide >= 2000 -> "4K UHD"
+            longSide >= 2400 || shortSide >= 1350 -> "2K QHD"
+            longSide >= 1800 || shortSide >= 1000 -> "1080p FHD"
+            longSide >= 1200 || shortSide >= 680 -> "720p HD"
+            longSide >= 640 || shortSide >= 420 -> "480p SD"
+            else -> "${shortSide}p"
+        }
+    }
+
     // --- Adaptive Media3 Audio Buffering ---
 
     fun audioMinBufferMs(context: Context? = appContextRef): Int {

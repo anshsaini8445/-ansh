@@ -88,6 +88,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.example.data.model.MediaItem
 import com.example.helpers.*
 import com.example.ui.screens.GuaranteedVideoThumbnail
@@ -353,6 +354,7 @@ fun VideoPlayerView(
 
     var exoPlayerRef by remember { mutableStateOf<ExoPlayer?>(null) }
     var videoViewRef by remember { mutableStateOf<FullScreenStudioVideoView?>(null) }
+    var hwSurfaceViewRef by remember { mutableStateOf<FullScreenStudioSurfaceView?>(null) }
     var mediaPlayerRef by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
     var rawFallbackMediaPlayerRef by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
     var loudnessEnhancer by remember { mutableStateOf<LoudnessEnhancer?>(null) }
@@ -559,6 +561,8 @@ fun VideoPlayerView(
     var isLoopSingleActive by remember { mutableStateOf(false) }
     var isNightEyeActive by remember { mutableStateOf(false) }
     var isMirrorFlipped by remember { mutableStateOf(false) }
+    val requiresTextureFxLayer = isMirrorFlipped || visualFilter != "Original"
+    var attachedToTextureFx by remember(videoPath) { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
     var volumeBeforeMute by remember { mutableStateOf(100) }
     var isFavorite by remember(videoPath) {
@@ -1314,7 +1318,8 @@ fun VideoPlayerView(
             try {
                 exoPlayerRef?.let { exo ->
                     try {
-                        exo.clearVideoTextureView(videoViewRef)
+                        hwSurfaceViewRef?.let { exo.clearVideoSurfaceView(it) }
+                        videoViewRef?.let { exo.clearVideoTextureView(it) }
                     } catch (_: Exception) {
                     }
                     exo.stop()
@@ -1340,6 +1345,7 @@ fun VideoPlayerView(
             } catch (_: Exception) {
             }
             mediaPlayerRef = null
+            hwSurfaceViewRef = null
             videoViewRef = null
             try {
                 val activity = context as? Activity
@@ -1824,27 +1830,50 @@ fun VideoPlayerView(
                         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
                             super.onSizeChanged(w, h, oldw, oldh)
                             if (w > 0 && h > 0 && (w != oldw || h != oldh)) {
-                                val child = getChildAt(0) as? FullScreenStudioVideoView
-                                child?.onParentBoundsChanged(w, h)
+                                for (i in 0 until childCount) {
+                                    when (val ch = getChildAt(i)) {
+                                        is FullScreenStudioSurfaceView -> ch.onParentBoundsChanged(w, h)
+                                        is FullScreenStudioVideoView -> ch.onParentBoundsChanged(w, h)
+                                    }
+                                }
                                 post {
-                                    child?.onParentBoundsChanged(width, height)
+                                    for (i in 0 until childCount) {
+                                        when (val ch = getChildAt(i)) {
+                                            is FullScreenStudioSurfaceView -> ch.onParentBoundsChanged(width, height)
+                                            is FullScreenStudioVideoView -> ch.onParentBoundsChanged(width, height)
+                                        }
+                                    }
                                     requestLayout()
                                 }
                             }
                         }
                     }.apply {
                         setBackgroundColor(android.graphics.Color.BLACK)
+                        // Layer 1: Zero-copy Hardware Composer SurfaceView for ultra-smooth 8K/4K/2K/1080p/720p/480p playback
+                        val hwSurface = FullScreenStudioSurfaceView(ctx).apply {
+                            hwSurfaceViewRef = this
+                            visibility = if (requiresTextureFxLayer) android.view.View.GONE else android.view.View.VISIBLE
+                            layoutParams = android.widget.FrameLayout.LayoutParams(
+                                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                                android.view.Gravity.CENTER
+                            )
+                        }
+                        // Layer 2: TextureView effects layer (used only when Mirror Flip or RenderEffect Color Filter is active)
                         val customVideoView = FullScreenStudioVideoView(ctx).apply {
                             val targetTextureView = this
                             videoViewRef = this
+                            visibility = if (requiresTextureFxLayer) android.view.View.VISIBLE else android.view.View.GONE
                             layoutParams = android.widget.FrameLayout.LayoutParams(
-                                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
                                 android.view.Gravity.CENTER
                             )
 
                             fun applySafeSurfaceBufferCap(vw: Int, vh: Int) {
-                                applyBufferCap(vw, vh)
+                                if (requiresTextureFxLayer) {
+                                    applyBufferCap(vw, vh)
+                                }
                             }
 
                             fun configurePreparedPlayer(mp: android.media.MediaPlayer) {
@@ -1937,9 +1966,11 @@ fun VideoPlayerView(
                                 } catch (_: Exception) {
                                 }
                                 rawFallbackMediaPlayerRef = rawMp
-                                whenSurfaceReady { surface ->
+                                val prepareWithSurface: (android.view.Surface) -> Unit = { surface ->
                                     try {
-                                        applySafeSurfaceBufferCap(1920, 1080)
+                                        if (requiresTextureFxLayer) {
+                                            applySafeSurfaceBufferCap(1920, 1080)
+                                        }
                                         rawMp.setSurface(surface)
                                         rawMp.setScreenOnWhilePlaying(true)
                                         rawMp.setOnPreparedListener { mp ->
@@ -2008,12 +2039,18 @@ fun VideoPlayerView(
                                         }
                                     }
                                 }
+                                if (!requiresTextureFxLayer) {
+                                    hwSurface.whenSurfaceReady(prepareWithSurface)
+                                } else {
+                                    whenSurfaceReady(prepareWithSurface)
+                                }
                             }
 
                             fun startDirectFileDescriptorFallback(): Boolean {
                                 return try {
                                     try {
                                         exoPlayerRef?.let { exo ->
+                                            exo.clearVideoSurfaceView(hwSurface)
                                             exo.clearVideoTextureView(this)
                                             exo.stop()
                                         }
@@ -2088,19 +2125,32 @@ fun VideoPlayerView(
                                         .setReadTimeoutMs(15_000)
                                     val dataSourceFactory = DefaultDataSource.Factory(ctx, httpFactory)
                                     val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+                                    // Primary Zero-Copy Hardware ExoPlayer Engine (480p / 720p / 1080p / 2K / 4K / 8K UHD)
                                     val renderersFactory = DefaultRenderersFactory(ctx)
-                                        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+                                        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                                         .setEnableDecoderFallback(true)
+                                    val trackSelector = DefaultTrackSelector(ctx).apply {
+                                        setParameters(
+                                            buildUponParameters()
+                                                .setExceedVideoConstraintsIfNecessary(true)
+                                                .setExceedRendererCapabilitiesIfNecessary(true)
+                                                .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                                                .setAllowVideoNonSeamlessAdaptiveness(true)
+                                                .setTunnelingEnabled(false)
+                                        )
+                                    }
+                                    val uhdTargetBytes = com.example.helpers.HybridPerformanceGuard
+                                        .videoTargetBufferBytesForSource(ctx, isNetworkStream)
                                     val loadControl = DefaultLoadControl.Builder()
                                         .setBufferDurationsMs(
                                             com.example.helpers.HybridPerformanceGuard.videoMinBufferMs(ctx),
                                             com.example.helpers.HybridPerformanceGuard.videoMaxBufferMs(ctx),
-                                            1_000,
-                                            2_000
+                                            if (isNetworkStream) 1_000 else 500,
+                                            if (isNetworkStream) 2_000 else 1_000
                                         )
-                                        .setTargetBufferBytes(com.example.helpers.HybridPerformanceGuard.videoTargetBufferBytes(ctx))
-                                        .setBackBuffer(0, false)
-                                        .setPrioritizeTimeOverSizeThresholds(false)
+                                        .setTargetBufferBytes(uhdTargetBytes)
+                                        .setBackBuffer(if (isNetworkStream) 0 else 2_500, false)
+                                        .setPrioritizeTimeOverSizeThresholds(!isNetworkStream)
                                         .build()
                                     val movieAudioAttributes = Media3AudioAttributes.Builder()
                                         .setUsage(C.USAGE_MEDIA)
@@ -2108,6 +2158,7 @@ fun VideoPlayerView(
                                         .build()
                                     val exo = ExoPlayer.Builder(ctx, renderersFactory)
                                         .setMediaSourceFactory(mediaSourceFactory)
+                                        .setTrackSelector(trackSelector)
                                         .setLoadControl(loadControl)
                                         .setAudioAttributes(movieAudioAttributes, true)
                                         .setHandleAudioBecomingNoisy(true)
@@ -2115,6 +2166,7 @@ fun VideoPlayerView(
                                         .build()
                                     try {
                                         exo.setSeekParameters(SeekParameters.EXACT)
+                                        exo.videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
                                         exo.videoChangeFrameRateStrategy =
                                             C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
                                     } catch (_: Throwable) {
@@ -2333,6 +2385,7 @@ fun VideoPlayerView(
                                             latestKnownPositionMs = lastGoodPos
                                             currentPosMs = lastGoodPos
                                             try {
+                                                exo.clearVideoSurfaceView(hwSurface)
                                                 exo.clearVideoTextureView(targetTextureView)
                                                 exo.release()
                                             } catch (_: Exception) {
@@ -2356,8 +2409,14 @@ fun VideoPlayerView(
                                     })
 
                                     try {
-                                        applySafeSurfaceBufferCap(nativeVideoWidth, nativeVideoHeight)
-                                        exo.setVideoTextureView(this)
+                                        if (requiresTextureFxLayer) {
+                                            applySafeSurfaceBufferCap(nativeVideoWidth, nativeVideoHeight)
+                                            exo.setVideoTextureView(this)
+                                            attachedToTextureFx = true
+                                        } else {
+                                            exo.setVideoSurfaceView(hwSurface)
+                                            attachedToTextureFx = false
+                                        }
                                         exo.setMediaItem(Media3MediaItem.fromUri(sourceUri))
                                         exo.prepare()
                                         exo.playWhenReady = true
@@ -2375,11 +2434,13 @@ fun VideoPlayerView(
                                 }
                             }
                         }
+                        addView(hwSurface)
                         addView(customVideoView)
                     }
                 },
                 update = { frameLayout ->
-                    val vv = frameLayout.getChildAt(0) as? FullScreenStudioVideoView
+                    val hwSurface = frameLayout.getChildAt(0) as? FullScreenStudioSurfaceView
+                    val vv = frameLayout.getChildAt(1) as? FullScreenStudioVideoView
                     val displayRot = frameLayout.display?.rotation ?: 0
                     val orientationKey = configOrientation * 100000 + configWidthDp * 100 + configHeightDp + displayRot * 7
                     val effectiveAspectMode = if (isCurrentlyInSystemPip && pipSizeMode != HybridPipHelper.SIZE_LARGE) {
@@ -2387,6 +2448,48 @@ fun VideoPlayerView(
                     } else {
                         aspectRatioMode
                     }
+
+                    // Hot-swap between zero-copy Hardware SurfaceView (8K/4K/2K/1080p/720p/480p) and TextureView FX layer
+                    val wantFx = requiresTextureFxLayer
+                    if (hwSurface != null && vv != null) {
+                        val desiredSurfaceVis = if (wantFx) android.view.View.GONE else android.view.View.VISIBLE
+                        val desiredTexVis = if (wantFx) android.view.View.VISIBLE else android.view.View.GONE
+                        if (hwSurface.visibility != desiredSurfaceVis) hwSurface.visibility = desiredSurfaceVis
+                        if (vv.visibility != desiredTexVis) vv.visibility = desiredTexVis
+
+                        if (wantFx != attachedToTextureFx) {
+                            attachedToTextureFx = wantFx
+                            val activeExo = exoPlayerRef
+                            if (activeExo != null) {
+                                try {
+                                    if (wantFx) {
+                                        vv.applyBufferCap(nativeVideoWidth, nativeVideoHeight)
+                                        activeExo.setVideoTextureView(vv)
+                                    } else {
+                                        activeExo.setVideoSurfaceView(hwSurface)
+                                    }
+                                } catch (_: Exception) {
+                                }
+                            } else {
+                                val activeMp = mediaPlayerRef ?: rawFallbackMediaPlayerRef
+                                if (activeMp != null) {
+                                    if (wantFx) {
+                                        vv.whenSurfaceReady { s -> runCatching { activeMp.setSurface(s) } }
+                                    } else {
+                                        hwSurface.whenSurfaceReady { s -> runCatching { activeMp.setSurface(s) } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    hwSurface?.updateVideoGeometry(
+                        w = nativeVideoWidth,
+                        h = nativeVideoHeight,
+                        mode = effectiveAspectMode,
+                        scale = zoomScale,
+                        orientationSignature = orientationKey
+                    )
                     vv?.updateVideoGeometry(
                         w = nativeVideoWidth,
                         h = nativeVideoHeight,
@@ -2408,6 +2511,7 @@ fun VideoPlayerView(
                         )
                     }
                     frameLayout.post {
+                        hwSurface?.onParentBoundsChanged(frameLayout.width, frameLayout.height)
                         vv?.onParentBoundsChanged(frameLayout.width, frameLayout.height)
                     }
                 },
@@ -3198,46 +3302,62 @@ fun VideoPlayerView(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (isSoftwareFallbackActive || playbackSpeed != 1.0f || videoSleepRemainingSeconds > 0 || sleepAtEndOfVideo) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    if (isSoftwareFallbackActive) {
-                                        Text(
-                                            text = "SW Frame Mode",
-                                            color = accentColor,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            maxLines = 1
-                                        )
+                            val resBadge = remember(nativeVideoWidth, nativeVideoHeight) {
+                                com.example.helpers.HybridPerformanceGuard.classifyResolutionBadge(nativeVideoWidth, nativeVideoHeight)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (resBadge.isNotBlank()) {
+                                    val resColor = when {
+                                        resBadge.startsWith("8K") -> Color(0xFFFFD54F)
+                                        resBadge.startsWith("4K") -> HybridEmerald
+                                        resBadge.startsWith("2K") -> HybridCyan
+                                        else -> Color.White.copy(alpha = 0.78f)
                                     }
-                                    if (playbackSpeed != 1.0f) {
-                                        Text(
-                                            text = "${playbackSpeed}x Speed",
-                                            color = accentColor,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            maxLines = 1
-                                        )
-                                    }
-                                    if (sleepAtEndOfVideo) {
-                                        Text(
-                                            text = "Sleep: End of Video",
-                                            color = accentColor,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1
-                                        )
-                                    } else if (videoSleepRemainingSeconds > 0) {
-                                        Text(
-                                            text = "Sleep ${formatVideoTime(videoSleepRemainingSeconds * 1000L)}",
-                                            color = accentColor,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1
-                                        )
-                                    }
+                                    Text(
+                                        text = "$resBadge • ${nativeVideoWidth}×${nativeVideoHeight}",
+                                        color = resColor,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1
+                                    )
+                                }
+                                if (isSoftwareFallbackActive) {
+                                    Text(
+                                        text = "SW Frame Mode",
+                                        color = accentColor,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1
+                                    )
+                                }
+                                if (playbackSpeed != 1.0f) {
+                                    Text(
+                                        text = "${playbackSpeed}x Speed",
+                                        color = accentColor,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1
+                                    )
+                                }
+                                if (sleepAtEndOfVideo) {
+                                    Text(
+                                        text = "Sleep: End of Video",
+                                        color = accentColor,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                } else if (videoSleepRemainingSeconds > 0) {
+                                    Text(
+                                        text = "Sleep ${formatVideoTime(videoSleepRemainingSeconds * 1000L)}",
+                                        color = accentColor,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
                                 }
                             }
                         }
@@ -3552,7 +3672,9 @@ fun VideoPlayerView(
                         onCaptureScreenshot = {
                             val snapPos = getEffectiveCurrentPositionMs()
                             val capturedBitmap = try {
-                                if (isSoftwareFallbackActive) softwareFallbackBitmap else videoViewRef?.bitmap
+                                if (isSoftwareFallbackActive) softwareFallbackBitmap
+                                else if (requiresTextureFxLayer) videoViewRef?.bitmap
+                                else null // Let MediaMetadataRetriever capture full native 8K/4K resolution cleanly off main thread!
                             } catch (_: Exception) {
                                 null
                             }
@@ -4270,7 +4392,9 @@ fun VideoPlayerView(
                                         showThreeDotSheet = false
                                         val snapPos = getEffectiveCurrentPositionMs()
                                         val capturedBitmap = try {
-                                            if (isSoftwareFallbackActive) softwareFallbackBitmap else videoViewRef?.bitmap
+                                            if (isSoftwareFallbackActive) softwareFallbackBitmap
+                                            else if (requiresTextureFxLayer) videoViewRef?.bitmap
+                                            else null
                                         } catch (_: Exception) {
                                             null
                                         }
@@ -5148,6 +5272,182 @@ fun VideoPlayerView(
  * - Android 12+ hardware `RenderEffect` ColorMatrix visual grading
  * - Exact [onMeasure] aspect ratios across Original Fit, Full Screen, Zoom Crop, 16:9, 21:9, and 4:3.
  */
+private fun measureStudioVideoDimensions(
+    parentWidth: Int,
+    parentHeight: Int,
+    videoW: Int,
+    videoH: Int,
+    aspectMode: String,
+    pinchScale: Float
+): Pair<Int, Int> {
+    var measuredW = parentWidth
+    var measuredH = parentHeight
+
+    when (aspectMode) {
+        "Full Screen" -> {
+            measuredW = parentWidth
+            measuredH = parentHeight
+        }
+        "Zoom Crop" -> {
+            val videoRatio = videoW.toFloat() / videoH.toFloat().coerceAtLeast(1f)
+            val screenRatio = parentWidth.toFloat() / parentHeight.toFloat().coerceAtLeast(1f)
+            if (videoRatio > screenRatio) {
+                measuredH = parentHeight
+                measuredW = (parentHeight * videoRatio).toInt()
+            } else {
+                measuredW = parentWidth
+                measuredH = (parentWidth / videoRatio).toInt()
+            }
+        }
+        "Original Fit" -> {
+            val videoRatio = videoW.toFloat() / videoH.toFloat().coerceAtLeast(1f)
+            val screenRatio = parentWidth.toFloat() / parentHeight.toFloat().coerceAtLeast(1f)
+            if (videoRatio > screenRatio) {
+                measuredW = parentWidth
+                measuredH = (parentWidth / videoRatio).toInt()
+            } else {
+                measuredH = parentHeight
+                measuredW = (parentHeight * videoRatio).toInt()
+            }
+        }
+        "Stretch 16:9" -> {
+            val targetRatio = 16f / 9f
+            val screenRatio = parentWidth.toFloat() / parentHeight.toFloat().coerceAtLeast(1f)
+            if (screenRatio > targetRatio) {
+                measuredH = parentHeight
+                measuredW = (parentHeight * targetRatio).toInt()
+            } else {
+                measuredW = parentWidth
+                measuredH = (parentWidth / targetRatio).toInt()
+            }
+        }
+        "Cinema 21:9" -> {
+            val targetRatio = 21f / 9f
+            measuredW = parentWidth
+            measuredH = (parentWidth / targetRatio).toInt().coerceAtMost(parentHeight)
+        }
+        "Classic 4:3" -> {
+            val targetRatio = 4f / 3f
+            val screenRatio = parentWidth.toFloat() / parentHeight.toFloat().coerceAtLeast(1f)
+            if (screenRatio > targetRatio) {
+                measuredH = parentHeight
+                measuredW = (parentHeight * targetRatio).toInt()
+            } else {
+                measuredW = parentWidth
+                measuredH = (parentWidth / targetRatio).toInt()
+            }
+        }
+    }
+
+    val finalW = (measuredW * pinchScale).toInt().coerceAtLeast(100)
+    val finalH = (measuredH * pinchScale).toInt().coerceAtLeast(100)
+    return finalW to finalH
+}
+
+/**
+ * Zero-Copy Display-Overlay [android.view.SurfaceView] for 8K UHD, 4K60, 2K, 1080p, 720p, and 480p.
+ * Bypasses GPU GL-texture blitting so high-bitrate HEVC/AV1/H.265/H.264 frames render directly via Hardware Composer.
+ */
+private class FullScreenStudioSurfaceView(context: Context) : android.view.SurfaceView(context),
+    android.view.SurfaceHolder.Callback {
+    private var videoW: Int = 1920
+    private var videoH: Int = 1080
+    private var aspectMode: String = "Original Fit"
+    private var pinchScale: Float = 1.0f
+    private var lastOrientationSignature: Int = 0
+    private var containerBoundsW: Int = 0
+    private var containerBoundsH: Int = 0
+    private var isHolderReady: Boolean = false
+    private val pendingCallbacks = mutableListOf<(android.view.Surface) -> Unit>()
+
+    init {
+        holder.addCallback(this)
+    }
+
+    fun whenSurfaceReady(block: (android.view.Surface) -> Unit) {
+        val surface = holder?.surface
+        if (isHolderReady && surface != null && surface.isValid) {
+            block(surface)
+        } else {
+            pendingCallbacks.add(block)
+        }
+    }
+
+    override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+        isHolderReady = true
+        runCatching { holder.setSizeFromLayout() }
+        val surface = holder.surface
+        if (surface != null && surface.isValid) {
+            val callbacks = pendingCallbacks.toList()
+            pendingCallbacks.clear()
+            callbacks.forEach { it(surface) }
+        }
+    }
+
+    override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
+        isHolderReady = true
+    }
+
+    override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+        isHolderReady = false
+    }
+
+    fun onParentBoundsChanged(parentW: Int, parentH: Int) {
+        if (parentW <= 0 || parentH <= 0) return
+        if (containerBoundsW != parentW || containerBoundsH != parentH) {
+            containerBoundsW = parentW
+            containerBoundsH = parentH
+            requestLayout()
+            invalidate()
+        }
+    }
+
+    fun updateVideoGeometry(
+        w: Int,
+        h: Int,
+        mode: String,
+        scale: Float,
+        orientationSignature: Int = lastOrientationSignature
+    ) {
+        val validW = if (w > 0) w else 1920
+        val validH = if (h > 0) h else 1080
+        val clampedScale = scale.coerceIn(0.5f, 6.0f)
+        val orientationChanged = orientationSignature != lastOrientationSignature
+        if (videoW != validW || videoH != validH || aspectMode != mode || pinchScale != clampedScale || orientationChanged) {
+            videoW = validW
+            videoH = validH
+            aspectMode = mode
+            pinchScale = clampedScale
+            lastOrientationSignature = orientationSignature
+            requestLayout()
+            invalidate()
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val specW = MeasureSpec.getSize(widthMeasureSpec)
+        val specH = MeasureSpec.getSize(heightMeasureSpec)
+        val parentWidth = (if (specW > 0) specW else containerBoundsW).coerceAtLeast(1)
+        val parentHeight = (if (specH > 0) specH else containerBoundsH).coerceAtLeast(1)
+        val (finalW, finalH) = measureStudioVideoDimensions(
+            parentWidth = parentWidth,
+            parentHeight = parentHeight,
+            videoW = videoW,
+            videoH = videoH,
+            aspectMode = aspectMode,
+            pinchScale = pinchScale
+        )
+        setMeasuredDimension(finalW, finalH)
+    }
+}
+
+/**
+ * Custom Hardware-Accelerated [android.view.TextureView] that supports:
+ * - Instant Mirror Flip (`scaleX = -1f`) across all Android OEMs (impossible on SurfaceView)
+ * - Live Frame Snapshot capture (`bitmap`) even for HLS / HTTPS streams
+ * - Android 12+ hardware `RenderEffect` ColorMatrix visual grading
+ * - Exact [onMeasure] aspect ratios across Original Fit, Full Screen, Zoom Crop, 16:9, 21:9, and 4:3.
+ */
 private class FullScreenStudioVideoView(context: Context) : android.view.TextureView(context),
     android.view.TextureView.SurfaceTextureListener {
     private var videoW: Int = 1920
@@ -5184,8 +5484,10 @@ private class FullScreenStudioVideoView(context: Context) : android.view.Texture
     fun applyBufferCap(vw: Int, vh: Int) {
         try {
             val st = surfaceTexture ?: return
-            if (vw > 1920 || vh > 1920) {
-                val ratio = minOf(1920f / vw.coerceAtLeast(1), 1920f / vh.coerceAtLeast(1))
+            // Allow up to 4K (3840) on TextureView when GPU supports it instead of crunching down to 1920
+            val maxDim = 3840
+            if (vw > maxDim || vh > maxDim) {
+                val ratio = minOf(maxDim.toFloat() / vw.coerceAtLeast(1), maxDim.toFloat() / vh.coerceAtLeast(1))
                 val safeW = ((vw * ratio).toInt() / 2) * 2
                 val safeH = ((vh * ratio).toInt() / 2) * 2
                 if (safeW >= 320 && safeH >= 180) {
@@ -5260,68 +5562,14 @@ private class FullScreenStudioVideoView(context: Context) : android.view.Texture
         val specH = MeasureSpec.getSize(heightMeasureSpec)
         val parentWidth = (if (specW > 0) specW else containerBoundsW).coerceAtLeast(1)
         val parentHeight = (if (specH > 0) specH else containerBoundsH).coerceAtLeast(1)
-
-        var measuredW = parentWidth
-        var measuredH = parentHeight
-
-        when (aspectMode) {
-            "Full Screen" -> {
-                measuredW = parentWidth
-                measuredH = parentHeight
-            }
-            "Zoom Crop" -> {
-                val videoRatio = videoW.toFloat() / videoH.toFloat().coerceAtLeast(1f)
-                val screenRatio = parentWidth.toFloat() / parentHeight.toFloat().coerceAtLeast(1f)
-                if (videoRatio > screenRatio) {
-                    measuredH = parentHeight
-                    measuredW = (parentHeight * videoRatio).toInt()
-                } else {
-                    measuredW = parentWidth
-                    measuredH = (parentWidth / videoRatio).toInt()
-                }
-            }
-            "Original Fit" -> {
-                val videoRatio = videoW.toFloat() / videoH.toFloat().coerceAtLeast(1f)
-                val screenRatio = parentWidth.toFloat() / parentHeight.toFloat().coerceAtLeast(1f)
-                if (videoRatio > screenRatio) {
-                    measuredW = parentWidth
-                    measuredH = (parentWidth / videoRatio).toInt()
-                } else {
-                    measuredH = parentHeight
-                    measuredW = (parentHeight * videoRatio).toInt()
-                }
-            }
-            "Stretch 16:9" -> {
-                val targetRatio = 16f / 9f
-                val screenRatio = parentWidth.toFloat() / parentHeight.toFloat().coerceAtLeast(1f)
-                if (screenRatio > targetRatio) {
-                    measuredH = parentHeight
-                    measuredW = (parentHeight * targetRatio).toInt()
-                } else {
-                    measuredW = parentWidth
-                    measuredH = (parentWidth / targetRatio).toInt()
-                }
-            }
-            "Cinema 21:9" -> {
-                val targetRatio = 21f / 9f
-                measuredW = parentWidth
-                measuredH = (parentWidth / targetRatio).toInt().coerceAtMost(parentHeight)
-            }
-            "Classic 4:3" -> {
-                val targetRatio = 4f / 3f
-                val screenRatio = parentWidth.toFloat() / parentHeight.toFloat().coerceAtLeast(1f)
-                if (screenRatio > targetRatio) {
-                    measuredH = parentHeight
-                    measuredW = (parentHeight * targetRatio).toInt()
-                } else {
-                    measuredW = parentWidth
-                    measuredH = (parentWidth / targetRatio).toInt()
-                }
-            }
-        }
-
-        val finalW = (measuredW * pinchScale).toInt().coerceAtLeast(100)
-        val finalH = (measuredH * pinchScale).toInt().coerceAtLeast(100)
+        val (finalW, finalH) = measureStudioVideoDimensions(
+            parentWidth = parentWidth,
+            parentHeight = parentHeight,
+            videoW = videoW,
+            videoH = videoH,
+            aspectMode = aspectMode,
+            pinchScale = pinchScale
+        )
         setMeasuredDimension(finalW, finalH)
     }
 }

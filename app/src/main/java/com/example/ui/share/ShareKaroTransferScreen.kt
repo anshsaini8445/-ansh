@@ -50,9 +50,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -109,7 +111,9 @@ private data class TransferQueueEntry(
     val sizeText: String,
     val isVideo: Boolean,
     val progress: Float,
-    val statusText: String
+    val statusText: String,
+    val bytesTransferred: Long = 0L,
+    val totalBytes: Long = 0L
 )
 
 @Composable
@@ -121,8 +125,12 @@ fun ShareKaroTransferScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val isHindi = remember(selectedLanguage) { WorldLanguageEngine.isHindiActive(selectedLanguage) }
+    val shareHotspotSsid by WifiDirectTransferEngine.shareHotspotSsid.collectAsState()
+    val shareHotspotPass by WifiDirectTransferEngine.shareHotspotPassword.collectAsState()
+    val isShareHotspotActive by WifiDirectTransferEngine.isShareHotspotActive.collectAsState()
     val isSimpleMode = SimpleModeUiState.isEnabled
     val videosLabel = if (isHindi) "वीडियो" else "Videos"
     val musicLabel = if (isHindi) "ऑडियो" else "Songs"
@@ -375,6 +383,7 @@ fun ShareKaroTransferScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             WifiDirectTransferEngine.clearBluetoothDiscoveryCache()
+            WifiDirectTransferEngine.stopShareLocalHotspot()
         }
     }
 
@@ -566,6 +575,7 @@ fun ShareKaroTransferScreen(
 
     // Live transfer telemetry
     var currentSpeedMbps by remember { mutableFloatStateOf(0f) }
+    var peakSpeedMbps by remember { mutableFloatStateOf(0f) }
     val transferItems = remember { mutableStateListOf<TransferQueueEntry>() }
 
     // Real discovered nearby phones on local Wi-Fi / Hotspot / Bluetooth via UDP beacon + Active TCP Subnet Radar + Bluetooth Radar
@@ -660,7 +670,9 @@ fun ShareKaroTransferScreen(
                     sizeText = item.formattedSize,
                     isVideo = item.isVideo,
                     progress = 0f,
-                    statusText = "Waiting..."
+                    statusText = "Waiting...",
+                    bytesTransferred = 0L,
+                    totalBytes = item.size.coerceAtLeast(0L)
                 )
             }
 
@@ -676,6 +688,7 @@ fun ShareKaroTransferScreen(
                     items = chosenMedia,
                     onHandshakeConnected = { receiverAckName ->
                         isConnectingHandshake = false
+                        peakSpeedMbps = 0f
                         transferItems.clear()
                         transferItems.addAll(preparedQueue)
                         registerConnectedPeerAndCelebrate("$receiverAckName (${peer.ipAddress})")
@@ -688,10 +701,13 @@ fun ShareKaroTransferScreen(
                     onProgress = { idx, transferred, total, speedMbps ->
                         val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
                         currentSpeedMbps = speedMbps
+                        if (speedMbps > peakSpeedMbps) peakSpeedMbps = speedMbps
                         if (idx in transferItems.indices) {
                             val old = transferItems[idx]
                             transferItems[idx] = old.copy(
                                 progress = progress,
+                                bytesTransferred = transferred,
+                                totalBytes = total,
                                 statusText = if (progress >= 1f) "Sent • 100%" else "Sending • ${(progress * 100).toInt()}%"
                             )
                         }
@@ -707,6 +723,7 @@ fun ShareKaroTransferScreen(
                     items = chosenMedia,
                     onHandshakeConnected = { receiverAckName ->
                         isConnectingHandshake = false
+                        peakSpeedMbps = 0f
                         transferItems.clear()
                         transferItems.addAll(preparedQueue)
                         registerConnectedPeerAndCelebrate(receiverAckName)
@@ -719,10 +736,13 @@ fun ShareKaroTransferScreen(
                     onProgress = { idx, transferred, total, speedMbps ->
                         val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
                         currentSpeedMbps = speedMbps
+                        if (speedMbps > peakSpeedMbps) peakSpeedMbps = speedMbps
                         if (idx in transferItems.indices) {
                             val old = transferItems[idx]
                             transferItems[idx] = old.copy(
                                 progress = progress,
+                                bytesTransferred = transferred,
+                                totalBytes = total,
                                 statusText = if (progress >= 1f) "Sent • 100%" else "Sending (BT) • ${(progress * 100).toInt()}%"
                             )
                         }
@@ -773,6 +793,7 @@ fun ShareKaroTransferScreen(
                 onFileProgress = { fileName, transferred, total, speedMbps ->
                     val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
                     currentSpeedMbps = speedMbps
+                    if (speedMbps > peakSpeedMbps) peakSpeedMbps = speedMbps
                     val idx = transferItems.indexOfFirst { it.id == fileName }
                     val entry = TransferQueueEntry(
                         id = fileName,
@@ -780,7 +801,9 @@ fun ShareKaroTransferScreen(
                         sizeText = String.format(Locale.US, "%.1f MB", total / (1024.0 * 1024.0)),
                         isVideo = fileName.endsWith(".mp4", true) || fileName.endsWith(".mkv", true) || fileName.endsWith(".webm", true),
                         progress = progress,
-                        statusText = if (progress >= 1f) "Saved • 100%" else "Receiving • ${(progress * 100).toInt()}%"
+                        statusText = if (progress >= 1f) "Saved • 100%" else "Receiving • ${(progress * 100).toInt()}%",
+                        bytesTransferred = transferred,
+                        totalBytes = total
                     )
                     if (idx >= 0) {
                         transferItems[idx] = entry
@@ -815,6 +838,7 @@ fun ShareKaroTransferScreen(
             fun handleIncomingFileProgress(fileName: String, transferred: Long, total: Long, speedMbps: Float) {
                 val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
                 currentSpeedMbps = speedMbps
+                if (speedMbps > peakSpeedMbps) peakSpeedMbps = speedMbps
                 val idx = transferItems.indexOfFirst { it.id == fileName }
                 val entry = TransferQueueEntry(
                     id = fileName,
@@ -822,7 +846,9 @@ fun ShareKaroTransferScreen(
                     sizeText = String.format(Locale.US, "%.1f MB", total / (1024.0 * 1024.0)),
                     isVideo = fileName.endsWith(".mp4", true) || fileName.endsWith(".mkv", true) || fileName.endsWith(".webm", true),
                     progress = progress,
-                    statusText = if (progress >= 1f) "Saved • 100%" else "Receiving • ${(progress * 100).toInt()}%"
+                    statusText = if (progress >= 1f) "Saved • 100%" else "Receiving • ${(progress * 100).toInt()}%",
+                    bytesTransferred = transferred,
+                    totalBytes = total
                 )
                 if (idx >= 0) {
                     transferItems[idx] = entry
@@ -970,6 +996,7 @@ fun ShareKaroTransferScreen(
                     port = transferPort,
                     itemsProvider = { allMedia.filter { it.id in selectedIds } },
                     onHandshakeConnected = { receiverLabel ->
+                        peakSpeedMbps = 0f
                         prepareSenderTransferQueue()
                         registerConnectedPeerAndCelebrate(receiverLabel)
                         Toast.makeText(
@@ -981,10 +1008,13 @@ fun ShareKaroTransferScreen(
                     onProgress = { idx, transferred, total, speedMbps ->
                         val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
                         currentSpeedMbps = speedMbps
+                        if (speedMbps > peakSpeedMbps) peakSpeedMbps = speedMbps
                         if (idx in transferItems.indices) {
                             val old = transferItems[idx]
                             transferItems[idx] = old.copy(
                                 progress = progress,
+                                bytesTransferred = transferred,
+                                totalBytes = total,
                                 statusText = if (progress >= 1f) "Sent • 100%" else "Sending • ${(progress * 100).toInt()}%"
                             )
                         }
@@ -1002,6 +1032,7 @@ fun ShareKaroTransferScreen(
                     senderDeviceName = localBluetoothName,
                     itemsProvider = { allMedia.filter { it.id in selectedIds } },
                     onHandshakeConnected = { receiverLabel ->
+                        peakSpeedMbps = 0f
                         prepareSenderTransferQueue()
                         registerConnectedPeerAndCelebrate(receiverLabel)
                         Toast.makeText(
@@ -1013,10 +1044,13 @@ fun ShareKaroTransferScreen(
                     onProgress = { idx, transferred, total, speedMbps ->
                         val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
                         currentSpeedMbps = speedMbps
+                        if (speedMbps > peakSpeedMbps) peakSpeedMbps = speedMbps
                         if (idx in transferItems.indices) {
                             val old = transferItems[idx]
                             transferItems[idx] = old.copy(
                                 progress = progress,
+                                bytesTransferred = transferred,
+                                totalBytes = total,
                                 statusText = if (progress >= 1f) "Sent • 100%" else "Sending (BT) • ${(progress * 100).toInt()}%"
                             )
                         }
@@ -1369,6 +1403,83 @@ fun ShareKaroTransferScreen(
                                             fontSize = 11.sp
                                         )
                                     }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(18.dp))
+
+                        // Turbo Speed & Multi-Transport Feature Strip
+                        LiquidGlassBox(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 20.dp,
+                            tintColor = accent,
+                            glassAlpha = 0.14f,
+                            isActive = false
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        Triple(Icons.Default.Bolt, if (isHindi) "512KB टर्बो TCP" else "512KB Turbo TCP", secondary),
+                                        Triple(Icons.Default.Language, if (isHindi) "iPhone / PC लिंक" else "Web / PC Portal", accent),
+                                        Triple(Icons.Default.Bluetooth, if (isHindi) "BLE + L2CAP स्मार्ट" else "Smart Bluetooth", bluetoothBlue)
+                                    ).forEach { (ic, lbl, col) ->
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(col.copy(alpha = 0.14f))
+                                                .border(1.dp, col.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                                .padding(horizontal = 6.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(ic, contentDescription = null, tint = col, modifier = Modifier.size(13.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = lbl,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 9.8.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Folder,
+                                        contentDescription = null,
+                                        tint = amberGold,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isHindi) {
+                                            "सेव फ़ोल्डर: Downloads/HybridShare • 4K/8K बिना क्वालिटी घटे"
+                                        } else {
+                                            "Saves to Downloads/HybridShare • Lossless 4K/8K Original Quality"
+                                        },
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -1908,6 +2019,129 @@ fun ShareKaroTransferScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+
+                                // 1-Tap Local Hotspot + Browser / iPhone / PC Web Share URL Pill
+                                val webShareUrl = remember(displayQrIp, httpSharePort) {
+                                    "http://$displayQrIp:$httpSharePort"
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(
+                                                if (isShareHotspotActive) secondary.copy(alpha = 0.22f)
+                                                else accent.copy(alpha = 0.14f)
+                                            )
+                                            .border(
+                                                1.dp,
+                                                if (isShareHotspotActive) secondary else accent.copy(alpha = 0.55f),
+                                                RoundedCornerShape(14.dp)
+                                            )
+                                            .clickable {
+                                                if (isShareHotspotActive) {
+                                                    WifiDirectTransferEngine.stopShareLocalHotspot()
+                                                } else {
+                                                    WifiDirectTransferEngine.startShareLocalHotspot(context)
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 9.dp)
+                                            .testTag("share_local_hotspot_btn"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.WifiTethering,
+                                            contentDescription = "Offline Hotspot",
+                                            tint = if (isShareHotspotActive) secondary else accent,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isShareHotspotActive) {
+                                                if (isHindi) "हॉटस्पॉट चालू ✓" else "Hotspot ON ✓"
+                                            } else {
+                                                if (isHindi) "1-टैप हॉटस्पॉट" else "1-Tap Hotspot"
+                                            },
+                                            color = Color.White,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(amberGold.copy(alpha = 0.14f))
+                                            .border(1.dp, amberGold.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                            .clickable {
+                                                clipboardManager.setText(AnnotatedString(webShareUrl))
+                                                Toast.makeText(
+                                                    context,
+                                                    if (isHindi) "वेब शेयर लिंक कॉपी हुआ: $webShareUrl" else "Copied Web Share Link: $webShareUrl",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 9.dp)
+                                            .testTag("share_copy_web_link_btn"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Language,
+                                            contentDescription = "Copy Browser Web Share Link",
+                                            tint = amberGold,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isHindi) "iPhone/PC लिंक" else "Web/iPhone Link",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                if (isShareHotspotActive && shareHotspotSsid.isNotBlank()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(secondary.copy(alpha = 0.16f))
+                                            .border(1.dp, secondary.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Wi-Fi: $shareHotspotSsid",
+                                            color = secondary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Pass: $shareHotspotPass",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -2191,6 +2425,28 @@ fun ShareKaroTransferScreen(
                     }
                 }
 
+                val batchTotalBytes = transferItems.sumOf { it.totalBytes.coerceAtLeast(0L) }
+                val batchSentBytes = transferItems.sumOf { it.bytesTransferred.coerceAtLeast(0L) }
+                val completedCount = transferItems.count { it.progress >= 1f }
+                val batchProgress = if (batchTotalBytes > 0L) {
+                    (batchSentBytes.toFloat() / batchTotalBytes.toFloat()).coerceIn(0f, 1f)
+                } else if (transferItems.isNotEmpty()) {
+                    (transferItems.sumOf { it.progress.toDouble() } / transferItems.size.toDouble()).toFloat().coerceIn(0f, 1f)
+                } else 0f
+                val etaLabel = remember(batchTotalBytes, batchSentBytes, currentSpeedMbps, completedCount, transferItems.size) {
+                    val remainingBytes = (batchTotalBytes - batchSentBytes).coerceAtLeast(0L)
+                    if (transferItems.isNotEmpty() && completedCount >= transferItems.size) {
+                        if (isHindi) "पूर्ण ✓" else "Done ✓"
+                    } else if (currentSpeedMbps > 0.05f && remainingBytes > 0L) {
+                        val remSec = (remainingBytes / (currentSpeedMbps * 1024.0 * 1024.0)).toInt().coerceAtLeast(1)
+                        val mins = remSec / 60
+                        val secs = remSec % 60
+                        if (mins > 0) "ETA ${mins}m ${secs}s" else "ETA ${secs}s"
+                    } else {
+                        if (isHindi) "कनेक्टेड" else "Live"
+                    }
+                }
+
                 LiquidGlassBox(
                     modifier = Modifier.fillMaxWidth(),
                     cornerRadius = 22.dp,
@@ -2200,7 +2456,8 @@ fun ShareKaroTransferScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2232,19 +2489,58 @@ fun ShareKaroTransferScreen(
                                 }
                             }
 
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.Speed,
-                                    contentDescription = null,
-                                    tint = accent,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
+                            Column(horizontalAlignment = Alignment.End) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Speed,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = String.format(Locale.US, "%.1f MB/s", currentSpeedMbps),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = accent,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                                if (peakSpeedMbps > 0.1f) {
+                                    Text(
+                                        text = String.format(Locale.US, "Peak %.1f MB/s • %s", peakSpeedMbps, etaLabel),
+                                        color = amberGold,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        if (transferItems.isNotEmpty()) {
+                            LinearProgressIndicator(
+                                progress = { batchProgress },
+                                color = secondary,
+                                trackColor = Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
                                 Text(
-                                    text = String.format(Locale.US, "%.1f MB/s", currentSpeedMbps),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = accent,
-                                    fontWeight = FontWeight.ExtraBold
+                                    text = "$completedCount / ${transferItems.size} ${if (isHindi) "फ़ाइलें" else "Files"} (${(batchProgress * 100).toInt()}%)",
+                                    color = Color.White.copy(alpha = 0.82f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (isReceivingSession) "Downloads/HybridShare" else "Direct Lossless Stream",
+                                    color = secondary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                         }

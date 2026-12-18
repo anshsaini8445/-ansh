@@ -886,17 +886,17 @@ class PlayerViewModel(application: Application) :
                 HybridSyncMusicEngine.reportGuestMeasuredDriftMs(driftSigned)
                 if (isGuestEngineReady) {
                     when {
-                        state.forceHardSync || absDrift > 220L -> {
+                        state.forceHardSync || absDrift > 180L -> {
                             seekTo(state.positionMs)
-                            applySpeedAndPitch(tempSpeedMultiplier = 1.0f)
+                            applySpeedAndPitch(tempSpeedMultiplier = 1.0f, forceApply = true)
                         }
-                        absDrift in 22L..220L && state.isPlaying -> {
-                            val ratio = ((absDrift - 22f) / 198f).coerceIn(0f, 1f)
-                            val delta = 0.012f + (ratio * 0.036f) // Smooth 1.2%..4.8% proportional PLL nudge
+                        absDrift in 14L..180L && state.isPlaying -> {
+                            val ratio = ((absDrift - 14f) / 166f).coerceIn(0f, 1f)
+                            val delta = 0.008f + (ratio * 0.030f) // Smooth 0.8%..3.8% proportional PLL nudge
                             val nudge = if (driftSigned > 0L) 1.0f + delta else 1.0f - delta
                             applySpeedAndPitch(tempSpeedMultiplier = nudge)
                         }
-                        absDrift < 18L -> {
+                        absDrift < 12L -> {
                             applySpeedAndPitch(tempSpeedMultiplier = 1.0f)
                         }
                     }
@@ -1634,6 +1634,9 @@ class PlayerViewModel(application: Application) :
                     attachAudioVisualizer(mp.audioSessionId)
                     syncMediaNotification()
                     startProgressTracker()
+                    if (item.id.startsWith("sync_") && HybridSyncMusicEngine.role.value == SyncPartyRole.GUEST) {
+                        HybridSyncMusicEngine.requestInstantResync()
+                    }
                     HybridSyncMusicEngine.publishHostPlaybackState(
                         track = item,
                         isPlaying = true,
@@ -1843,6 +1846,9 @@ class PlayerViewModel(application: Application) :
                                 activeAudioSessionId()?.let { attachAudioVisualizer(it) }
                                 syncMediaNotification()
                                 startProgressTracker()
+                                if (item.id.startsWith("sync_") && HybridSyncMusicEngine.role.value == SyncPartyRole.GUEST) {
+                                    HybridSyncMusicEngine.requestInstantResync()
+                                }
                             }
                             if (mascotStateMachine.state.value.state == com.example.helpers.MascotCompanionState.BUFFERING) {
                                 mascotStateMachine.dispatch(MascotPlaybackEvent.BufferingEnded(isPlaying = exo.isPlaying))
@@ -2233,8 +2239,8 @@ class PlayerViewModel(application: Application) :
             try {
                 if (
                     !forceApply &&
-                    abs(effectiveSpeed - lastAppliedEffectiveSpeed) < 0.015f &&
-                    abs(effectivePitch - lastAppliedEffectivePitch) < 0.015f
+                    abs(effectiveSpeed - lastAppliedEffectiveSpeed) < 0.004f &&
+                    abs(effectivePitch - lastAppliedEffectivePitch) < 0.004f
                 ) {
                     return
                 }
@@ -2251,8 +2257,8 @@ class PlayerViewModel(application: Application) :
                     try {
                         if (
                             !forceApply &&
-                            abs(effectiveSpeed - lastAppliedEffectiveSpeed) < 0.015f &&
-                            abs(effectivePitch - lastAppliedEffectivePitch) < 0.015f
+                            abs(effectiveSpeed - lastAppliedEffectiveSpeed) < 0.004f &&
+                            abs(effectivePitch - lastAppliedEffectivePitch) < 0.004f
                         ) {
                             return
                         }
