@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.res.Configuration
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -45,6 +46,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -2196,22 +2198,74 @@ fun MusicPlayerScreen(
             onDismissRequest = { showEditLyricsDialog = false },
             containerColor = lrcDlgBg,
             title = {
-                Text(
-                    text = if (isHindi) "लिरिक्स जोड़ें / संपादित करें" else "Add / Edit Track Lyrics (.LRC)",
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 16.sp
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lyrics,
+                        contentDescription = null,
+                        tint = lrcSaveAccent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = if (isHindi) "लिरिक्स जोड़ें / संपादित करें" else "Add / Edit Track Lyrics (.LRC)",
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp
+                    )
+                }
             },
             text = {
-                OutlinedTextField(
-                    value = rawText,
-                    onValueChange = { rawText = it },
-                    placeholder = { Text("[00:12.00] Lyric line...") },
-                    minLines = 5,
-                    maxLines = 10,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        color = lrcSaveAccent.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, lrcSaveAccent.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = if (isHindi) {
+                                "Format: [mm:ss.xx] गाना की लाइन (या बिना टाइम के सीधे लाइन लिखें)"
+                            } else {
+                                "Format: [00:15.00] Lyric line (tap line later to jump)"
+                            },
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                    OutlinedTextField(
+                        value = rawText,
+                        onValueChange = { rawText = it },
+                        placeholder = {
+                            Text(
+                                "[00:12.00] First line...\n[00:18.50] Next line...",
+                                color = HybridTextSecondary.copy(alpha = 0.7f),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp
+                            )
+                        },
+                        textStyle = LocalTextStyle.current.copy(
+                            color = Color.White,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp
+                        ),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = lrcSaveAccent,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.28f),
+                            focusedContainerColor = Color(0xFF0E1524),
+                            unfocusedContainerColor = Color(0xFF0E1524),
+                            cursorColor = lrcSaveAccent
+                        ),
+                        minLines = 6,
+                        maxLines = 11,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
                 Button(
@@ -2227,8 +2281,13 @@ fun MusicPlayerScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showEditLyricsDialog = false }) {
-                    Text(if (isHindi) "रद्द करें" else "Cancel", color = HybridTextSecondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { rawText = "" }) {
+                        Text(if (isHindi) "साफ करें" else "Clear", color = HybridCoralRed)
+                    }
+                    TextButton(onClick = { showEditLyricsDialog = false }) {
+                        Text(if (isHindi) "रद्द करें" else "Cancel", color = HybridTextSecondary)
+                    }
                 }
             }
         )
@@ -2455,6 +2514,7 @@ private fun InteractiveSyncedLyricsStage(
         SyncedLyricsEngine.findActiveLyricIndex(lyrics, positionMs)
     }
     val listState = rememberLazyListState()
+    val isSimpleMode = SimpleModeUiState.isEnabled
 
     LaunchedEffect(activeIdx) {
         if (activeIdx >= 0 && activeIdx < lyrics.size) {
@@ -2465,53 +2525,253 @@ private fun InteractiveSyncedLyricsStage(
     LiquidGlassBox(
         modifier = Modifier
             .fillMaxWidth()
-            .fillMaxHeight(0.88f),
+            .fillMaxHeight(0.90f),
         cornerRadius = 22.dp,
         tintColor = accentColor,
-        glassAlpha = 0.16f
+        glassAlpha = if (isSimpleMode) 0.10f else 0.16f
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(14.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Synced Lyrics",
-                    color = accentColor,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 13.sp
-                )
-                TextButton(onClick = onOpenEditLyrics) {
-                    Icon(Icons.Default.Edit, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Edit .LRC", color = Color.White, fontSize = 11.sp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(accentColor.copy(alpha = 0.22f))
+                            .border(1.dp, accentColor.copy(alpha = 0.5f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lyrics,
+                            contentDescription = "Synced Lyrics",
+                            tint = accentColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Synced Lyrics",
+                                color = accentColor,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.sp
+                            )
+                            if (lyrics.isNotEmpty()) {
+                                val shownIdx = (activeIdx + 1).coerceIn(1, lyrics.size)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(accentColor.copy(alpha = 0.18f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "$shownIdx/${lyrics.size}",
+                                        color = accentColor,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Tap any line to jump & sync",
+                            color = HybridTextSecondary,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .clickable { onOpenEditLyrics() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Edit LRC Lyrics",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Edit .LRC",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        )
+                    }
                 }
             }
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(vertical = 16.dp)
-            ) {
-                itemsIndexed(lyrics, key = { idx, line -> "lrc_${idx}_${line.timeMs}" }) { index, line ->
-                    val isCurrent = index == activeIdx
-                    Text(
-                        text = line.text,
-                        color = if (isCurrent) accentColor else Color.White.copy(alpha = 0.62f),
-                        fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.Medium,
-                        fontSize = if (isCurrent) 17.sp else 14.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onSeekToLine(line.timeMs) }
-                            .padding(vertical = 4.dp, horizontal = 8.dp)
+
+            Spacer(modifier = Modifier.height(6.dp))
+            HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+
+            if (lyrics.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lyrics,
+                        contentDescription = null,
+                        tint = accentColor.copy(alpha = 0.7f),
+                        modifier = Modifier.size(42.dp)
                     )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "No Synced Lyrics Found",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Add custom timed [mm:ss] lines or load a .lrc file",
+                        color = HybridTextSecondary,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = onOpenEditLyrics,
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor)
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, tint = contrastContentColor(accentColor), modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Add Lyrics", color = contrastContentColor(accentColor), fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 14.dp)
+                ) {
+                    itemsIndexed(lyrics, key = { idx, line -> "lrc_${idx}_${line.timeMs}" }) { index, line ->
+                        val isCurrent = index == activeIdx
+                        val isPast = activeIdx >= 0 && index < activeIdx
+                        val lineScale by animateFloatAsState(
+                            targetValue = if (isCurrent) 1.03f else 1f,
+                            animationSpec = tween(durationMillis = 220),
+                            label = "lrc_line_scale"
+                        )
+                        val lineTextColor by animateColorAsState(
+                            targetValue = when {
+                                isCurrent -> Color.White
+                                isPast -> Color.White.copy(alpha = 0.38f)
+                                else -> Color.White.copy(alpha = 0.68f)
+                            },
+                            animationSpec = tween(durationMillis = 240),
+                            label = "lrc_line_color"
+                        )
+                        val cardBgColor by animateColorAsState(
+                            targetValue = if (isCurrent) {
+                                accentColor.copy(alpha = if (isSimpleMode) 0.16f else 0.22f)
+                            } else {
+                                Color.White.copy(alpha = 0.03f)
+                            },
+                            animationSpec = tween(durationMillis = 240),
+                            label = "lrc_card_bg"
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    scaleX = lineScale
+                                    scaleY = lineScale
+                                }
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(cardBgColor)
+                                .then(
+                                    if (isCurrent) {
+                                        Modifier.border(
+                                            1.2.dp,
+                                            accentColor.copy(alpha = 0.72f),
+                                            RoundedCornerShape(14.dp)
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clickable { onSeekToLine(line.timeMs) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            if (isCurrent || line.cueLabel.isNotBlank()) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(
+                                                if (isCurrent) accentColor.copy(alpha = 0.28f)
+                                                else Color.White.copy(alpha = 0.08f)
+                                            )
+                                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                    ) {
+                                        Text(
+                                            text = line.formattedTimestamp,
+                                            color = if (isCurrent) accentColor else Color.White.copy(alpha = 0.55f),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                    if (line.cueLabel.isNotBlank()) {
+                                        Text(
+                                            text = line.cueLabel,
+                                            color = if (isCurrent) accentColor else Color.White.copy(alpha = 0.42f),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            letterSpacing = 0.8.sp
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                            }
+                            Text(
+                                text = line.text,
+                                color = lineTextColor,
+                                fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.Medium,
+                                fontSize = if (isCurrent) 17.sp else 14.sp,
+                                lineHeight = if (isCurrent) 23.sp else 20.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -118,8 +118,13 @@ class PlayerViewModel(application: Application) :
     } catch (_: Throwable) {
         null
     }
+    private val gyroscope: Sensor? = try {
+        sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    } catch (_: Throwable) {
+        null
+    }
     val hasAccelerometerHardware: Boolean
-        get() = accelerometer != null
+        get() = accelerometer != null || gyroscope != null
 
     // --- Universal Demographic & Global Experience Mode (Kids, Seniors, Youth, Bharat, Global) ---
     private val _demographicMode = MutableStateFlow(
@@ -1141,13 +1146,14 @@ class PlayerViewModel(application: Application) :
             SensorManager.SENSOR_DELAY_GAME
         }
         try {
-            if (shouldListen && accelerometer != null) {
+            if (shouldListen && (accelerometer != null || gyroscope != null)) {
                 if (!isShakeSensorRegistered || registeredSensorDelay != desiredDelay) {
                     if (isShakeSensorRegistered) {
                         sensorManager?.unregisterListener(this)
                     }
                     shakeDetectorEngine.reset()
-                    sensorManager?.registerListener(this, accelerometer, desiredDelay)
+                    accelerometer?.let { sensorManager?.registerListener(this, it, desiredDelay) }
+                    gyroscope?.let { sensorManager?.registerListener(this, it, desiredDelay) }
                     isShakeSensorRegistered = true
                     registeredSensorDelay = desiredDelay
                 }
@@ -1162,21 +1168,38 @@ class PlayerViewModel(application: Application) :
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
-        if (event?.sensor?.type != Sensor.TYPE_ACCELEROMETER) return
+        val sensorType = event?.sensor?.type ?: return
         val vaultPanicActive = _vaultUnlocked.value && _panicShakeVaultLock.value
         val musicShakeActive = _doubleShakeEnabled.value && !_isForegroundVideoActive.value && _nowPlaying.value != null
         if (!vaultPanicActive && !musicShakeActive) return
 
-        val outcome = shakeDetectorEngine.processSample(
-            rawX = event.values[0],
-            rawY = event.values[1],
-            rawZ = event.values[2],
-            timestampMs = System.currentTimeMillis(),
-            sensitivity = _shakeSensitivity.value,
-            doubleShakeEnabled = musicShakeActive,
-            vaultPanicActive = vaultPanicActive
-        )
+        val nowMs = System.currentTimeMillis()
+        val outcome = when (sensorType) {
+            Sensor.TYPE_ACCELEROMETER -> shakeDetectorEngine.processSample(
+                rawX = event.values[0],
+                rawY = event.values[1],
+                rawZ = event.values[2],
+                timestampMs = nowMs,
+                sensitivity = _shakeSensitivity.value,
+                doubleShakeEnabled = musicShakeActive,
+                vaultPanicActive = vaultPanicActive
+            )
+            Sensor.TYPE_GYROSCOPE -> shakeDetectorEngine.processGyroSample(
+                gyroX = event.values[0],
+                gyroY = event.values[1],
+                gyroZ = event.values[2],
+                timestampMs = nowMs,
+                sensitivity = _shakeSensitivity.value,
+                doubleShakeEnabled = musicShakeActive,
+                vaultPanicActive = vaultPanicActive
+            )
+            else -> return
+        }
 
+        handleShakeDetectionEvent(outcome)
+    }
+
+    private fun handleShakeDetectionEvent(outcome: ShakeDetectionEvent) {
         when (outcome) {
             ShakeDetectionEvent.PANIC_SHAKE_LOCK -> {
                 triggerDoubleShakeVibration(isSingleTick = false)

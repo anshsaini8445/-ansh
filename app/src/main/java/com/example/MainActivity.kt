@@ -141,7 +141,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun syncOrientationWithSystemSetting(@Suppress("UNUSED_PARAMETER") isVideoPlayerActive: Boolean) {
+    private fun syncOrientationWithSystemSetting(isVideoPlayerActive: Boolean) {
+        if (isVideoPlayerActive) return
         try {
             val targetOrientation = if (isSystemAutoRotateEnabled()) {
                 android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR

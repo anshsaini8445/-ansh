@@ -25,18 +25,23 @@ enum class ShakeSkipAction(
     }
 }
 
+private enum class ShakePeakSource {
+    NONE,
+    LINEAR_ACCEL,
+    GYRO_TWIST
+}
+
 /**
- * Simple, rock-solid, orientation-agnostic 3D accelerometer Shake & Panic-Lock Engine.
+ * Advanced, orientation-agnostic 3D Accelerometer + Gyroscope Fusion Shake & Panic-Lock Engine.
  *
  * Three clean sensitivity profiles (`Low`, `Normal`, `High`):
- * - `Low` (also maps legacy `"Firm"`): `16.0 m/s²`, requires **3 crisp shakes** (pocket/bike/running safe).
- * - `Normal`: `11.5 m/s²`, requires **2 crisp shakes** (balanced daily mode, rejects walking).
- * - `High`: `8.8 m/s²`, requires **2 light shakes** (fast wrist flick).
+ * - `Low` (also maps legacy `"Firm"`): `16.0 m/s²` (`5.6 rad/s` gyro twist), requires **3 crisp shakes** (pocket/bike/running safe).
+ * - `Normal`: `11.5 m/s²` (`4.2 rad/s` gyro twist), requires **2 crisp shakes** (balanced daily mode, rejects walking).
+ * - `High`: `8.8 m/s²` (`3.2 rad/s` gyro twist), requires **2 light shakes** (fast wrist flick).
  *
- * Designed specifically for real 50 Hz (`20ms`) and 16 Hz (`60ms`) Android accelerometers:
- * - Never counts consecutive 20ms samples inside the same shake stroke as vibration chatter.
- * - Uses hysteresis bounce counting + sample polarity-flip engine-buzz rejection so real hand
- *   shakes always trigger cleanly while walking, pocket bounce, running, and bike vibrations stay quiet.
+ * Combines 3D accelerometer gravity filtering with real-time Gyroscope wrist-twist detection so
+ * rotating/tilting the phone sideways and snapping back upright ("tircha karke shake") triggers cleanly
+ * while walking, pocket bounce, running, and high-frequency bike vibrations stay rejected.
  */
 class ShakeDetectorEngine {
 
@@ -46,11 +51,20 @@ class ShakeDetectorEngine {
 
     private var currentShakeCount = 0
     private var lastShakePeakTimestampMs = 0L
+    private var lastPeakSource = ShakePeakSource.NONE
     private var lastPeakUnitX = 0f
     private var lastPeakUnitY = 0f
     private var lastPeakUnitZ = 0f
     private var valleySeenSinceLastPeak = false
     private var lastTriggerTimestampMs = 0L
+
+    // Gyroscope wrist-twist / tilt-snap state
+    private var lastGyroActivityMs = 0L
+    private var lastGyroSpeed = 0f
+    private var lastGyroPeakUnitX = 0f
+    private var lastGyroPeakUnitY = 0f
+    private var lastGyroPeakUnitZ = 0f
+    private var gyroValleySeenSinceLastPeak = false
 
     // Hysteresis-based walking/jogging & engine-buzz rejection (50 Hz safe)
     private var prevSampleUnitX = 0f
@@ -71,6 +85,8 @@ class ShakeDetectorEngine {
         gravityInitialized = false
         lastSampleTimestampMs = 0L
         clearShakeChain()
+        lastGyroActivityMs = 0L
+        lastGyroSpeed = 0f
         prevSampleUnitX = 0f
         prevSampleUnitY = 0f
         prevSampleUnitZ = 0f
@@ -86,10 +102,15 @@ class ShakeDetectorEngine {
     private fun clearShakeChain() {
         currentShakeCount = 0
         lastShakePeakTimestampMs = 0L
+        lastPeakSource = ShakePeakSource.NONE
         lastPeakUnitX = 0f
         lastPeakUnitY = 0f
         lastPeakUnitZ = 0f
         valleySeenSinceLastPeak = false
+        lastGyroPeakUnitX = 0f
+        lastGyroPeakUnitY = 0f
+        lastGyroPeakUnitZ = 0f
+        gyroValleySeenSinceLastPeak = false
     }
 
     companion object {
@@ -110,11 +131,115 @@ class ShakeDetectorEngine {
         }
     }
 
+    fun gyroThresholdForSensitivity(sensitivity: String): Float {
+        return when (normalizeSensitivity(sensitivity)) {
+            "High" -> 3.2f
+            "Low" -> 5.6f
+            else -> 4.2f
+        }
+    }
+
     fun requiredShakesForSensitivity(sensitivity: String): Int {
         return when (normalizeSensitivity(sensitivity)) {
             "Low" -> 3
             else -> 2
         }
+    }
+
+    fun processGyroSample(
+        gyroX: Float,
+        gyroY: Float,
+        gyroZ: Float,
+        timestampMs: Long,
+        sensitivity: String,
+        doubleShakeEnabled: Boolean,
+        vaultPanicActive: Boolean
+    ): ShakeDetectionEvent {
+        if (!doubleShakeEnabled && !vaultPanicActive) {
+            return ShakeDetectionEvent.NONE
+        }
+
+        val angularSpeed = sqrt(gyroX * gyroX + gyroY * gyroY + gyroZ * gyroZ)
+        if (angularSpeed >= 2.4f) {
+            lastGyroActivityMs = timestampMs
+            lastGyroSpeed = angularSpeed
+        }
+
+        val normalizedLevel = normalizeSensitivity(sensitivity)
+        val gyroThreshold = gyroThresholdForSensitivity(normalizedLevel)
+        val requiredShakes = requiredShakesForSensitivity(normalizedLevel)
+
+        if (vaultPanicActive &&
+            angularSpeed >= gyroThreshold * 1.25f &&
+            (lastTriggerTimestampMs == 0L || (timestampMs - lastTriggerTimestampMs) > 1000L)
+        ) {
+            lastTriggerTimestampMs = timestampMs
+            clearShakeChain()
+            return ShakeDetectionEvent.PANIC_SHAKE_LOCK
+        }
+
+        if (!doubleShakeEnabled) {
+            return ShakeDetectionEvent.NONE
+        }
+
+        if (lastTriggerTimestampMs > 0L && (timestampMs - lastTriggerTimestampMs) < 1100L) {
+            return ShakeDetectionEvent.NONE
+        }
+
+        if (timestampMs < guardLockoutUntilMs) {
+            clearShakeChain()
+            return ShakeDetectionEvent.NONE
+        }
+
+        if (currentShakeCount == 0) {
+            if (angularSpeed >= gyroThreshold) {
+                recordGyroPeak(1, timestampMs, gyroX, gyroY, gyroZ)
+                return ShakeDetectionEvent.FIRST_SHAKE_ARMED
+            }
+            return ShakeDetectionEvent.NONE
+        }
+
+        val gap = timestampMs - lastShakePeakTimestampMs
+        if (gap > 1250L) {
+            clearShakeChain()
+            if (angularSpeed >= gyroThreshold) {
+                recordGyroPeak(1, timestampMs, gyroX, gyroY, gyroZ)
+                return ShakeDetectionEvent.FIRST_SHAKE_ARMED
+            }
+            return ShakeDetectionEvent.NONE
+        }
+
+        if (angularSpeed < gyroThreshold * 0.42f) {
+            gyroValleySeenSinceLastPeak = true
+        }
+
+        // Prevent double-counting the exact same linear stroke as a second gyro stroke
+        val minGapMs = if (lastPeakSource == ShakePeakSource.LINEAR_ACCEL) 195L else 140L
+        if (gap >= minGapMs && angularSpeed >= gyroThreshold) {
+            val invG = 1f / angularSpeed.coerceAtLeast(0.001f)
+            val gx = gyroX * invG
+            val gy = gyroY * invG
+            val gz = gyroZ * invG
+            val gyroDot = if (lastGyroPeakUnitX != 0f || lastGyroPeakUnitY != 0f || lastGyroPeakUnitZ != 0f) {
+                lastGyroPeakUnitX * gx + lastGyroPeakUnitY * gy + lastGyroPeakUnitZ * gz
+            } else {
+                0f
+            }
+            if (gyroValleySeenSinceLastPeak || gyroDot < -0.22f || lastPeakSource == ShakePeakSource.LINEAR_ACCEL) {
+                val nextCount = currentShakeCount + 1
+                if (nextCount >= requiredShakes) {
+                    clearShakeChain()
+                    sustainedBounceCount = 0
+                    lastTriggerTimestampMs = timestampMs
+                    return ShakeDetectionEvent.DOUBLE_SHAKE_TRIGGERED
+                } else {
+                    recordGyroPeak(nextCount, timestampMs, gyroX, gyroY, gyroZ)
+                    return ShakeDetectionEvent.FIRST_SHAKE_ARMED
+                }
+            }
+        }
+
+        return ShakeDetectionEvent.NONE
     }
 
     fun processSample(
@@ -153,9 +278,15 @@ class ShakeDetectorEngine {
         val preDeltaZ = rawZ - gravity[2]
         val preDeltaMag = sqrt(preDeltaX * preDeltaX + preDeltaY * preDeltaY + preDeltaZ * preDeltaZ)
 
-        // Slow gravity tracking (0.9s calm, 1.8s during spikes) so sharp wrist shakes stay intact
-        val tauMs = if (preDeltaMag >= 7.0f) 1800f else 900f
-        val alpha = (tauMs / (tauMs + dtMs.toFloat())).coerceIn(0.75f, 0.985f)
+        val hasRecentGyroTwist = lastGyroActivityMs > 0L &&
+            (timestampMs - lastGyroActivityMs) in 0L..250L &&
+            lastGyroSpeed >= 2.6f
+
+        // Slow gravity tracking (0.9s calm, froze/ultra-slow during spikes or wrist twists)
+        val isActiveSpike = preDeltaMag >= 6.5f || hasRecentGyroTwist
+        val tauMs = if (isActiveSpike) 2400f else 900f
+        val minAlpha = if (isActiveSpike) 0.92f else 0.75f
+        val alpha = (tauMs / (tauMs + dtMs.toFloat())).coerceIn(minAlpha, 0.985f)
         gravity[0] = alpha * gravity[0] + (1f - alpha) * rawX
         gravity[1] = alpha * gravity[1] + (1f - alpha) * rawY
         gravity[2] = alpha * gravity[2] + (1f - alpha) * rawZ
@@ -166,7 +297,8 @@ class ShakeDetectorEngine {
         val linearMag = sqrt(lx * lx + ly * ly + lz * lz)
 
         val normalizedLevel = normalizeSensitivity(sensitivity)
-        val threshold = thresholdForSensitivity(normalizedLevel)
+        val baseThreshold = thresholdForSensitivity(normalizedLevel)
+        val threshold = if (hasRecentGyroTwist) baseThreshold * 0.70f else baseThreshold
         val requiredShakes = requiredShakesForSensitivity(normalizedLevel)
 
         // 1. Vault Emergency Panic Lock (single crisp intentional shake locks vault immediately)
@@ -185,8 +317,8 @@ class ShakeDetectorEngine {
             return ShakeDetectionEvent.NONE
         }
 
-        // 2. Sample polarity-flip detector: catches high-frequency bike/engine buzz (< 105ms back-and-forth)
-        // WITHOUT ever interfering with smooth 50 Hz (20ms) human wrist shakes!
+        // 2. Sample polarity-flip detector: catches high-frequency bike/engine buzz (< 82ms back-and-forth)
+        // WITHOUT locking out fast human wrist twist-shakes (~95-140ms) or 50Hz same-stroke frames!
         if (linearMag >= 4.2f) {
             val invS = 1f / linearMag.coerceAtLeast(0.001f)
             val sx = lx * invS
@@ -196,7 +328,7 @@ class ShakeDetectorEngine {
                 val sampleDot = prevSampleUnitX * sx + prevSampleUnitY * sy + prevSampleUnitZ * sz
                 if (sampleDot < -0.35f) {
                     val sinceFlip = timestampMs - lastPolarityFlipMs
-                    if (lastPolarityFlipMs > 0L && sinceFlip in 15L..105L) {
+                    if (lastPolarityFlipMs > 0L && sinceFlip in 15L..82L) {
                         rapidBuzzFlipCount++
                         if (rapidBuzzFlipCount >= 2) {
                             guardLockoutUntilMs = timestampMs + 750L
@@ -253,7 +385,7 @@ class ShakeDetectorEngine {
         }
 
         val gap = timestampMs - lastShakePeakTimestampMs
-        if (gap > 950L) {
+        if (gap > 1250L) {
             clearShakeChain()
             if (linearMag >= threshold) {
                 recordShakePeak(1, timestampMs, lx, ly, lz)
@@ -266,13 +398,14 @@ class ShakeDetectorEngine {
             valleySeenSinceLastPeak = true
         }
 
-        if (gap >= 135L && linearMag >= threshold) {
+        val minGapMs = if (lastPeakSource == ShakePeakSource.GYRO_TWIST) 195L else 135L
+        if (gap >= minGapMs && linearMag >= threshold) {
             val invMag = 1f / linearMag.coerceAtLeast(0.001f)
             val ux = lx * invMag
             val uy = ly * invMag
             val uz = lz * invMag
             val dot = lastPeakUnitX * ux + lastPeakUnitY * uy + lastPeakUnitZ * uz
-            if (valleySeenSinceLastPeak || dot < -0.18f) {
+            if (valleySeenSinceLastPeak || dot < -0.18f || lastPeakSource == ShakePeakSource.GYRO_TWIST) {
                 val nextCount = currentShakeCount + 1
                 if (nextCount >= requiredShakes) {
                     clearShakeChain()
@@ -293,9 +426,21 @@ class ShakeDetectorEngine {
         val inv = 1f / sqrt(lx * lx + ly * ly + lz * lz).coerceAtLeast(0.001f)
         currentShakeCount = count
         lastShakePeakTimestampMs = timestampMs
+        lastPeakSource = ShakePeakSource.LINEAR_ACCEL
         lastPeakUnitX = lx * inv
         lastPeakUnitY = ly * inv
         lastPeakUnitZ = lz * inv
         valleySeenSinceLastPeak = false
+    }
+
+    private fun recordGyroPeak(count: Int, timestampMs: Long, gx: Float, gy: Float, gz: Float) {
+        val inv = 1f / sqrt(gx * gx + gy * gy + gz * gz).coerceAtLeast(0.001f)
+        currentShakeCount = count
+        lastShakePeakTimestampMs = timestampMs
+        lastPeakSource = ShakePeakSource.GYRO_TWIST
+        lastGyroPeakUnitX = gx * inv
+        lastGyroPeakUnitY = gy * inv
+        lastGyroPeakUnitZ = gz * inv
+        gyroValleySeenSinceLastPeak = false
     }
 }

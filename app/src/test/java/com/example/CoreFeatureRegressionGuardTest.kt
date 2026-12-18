@@ -308,4 +308,42 @@ class CoreFeatureRegressionGuardTest {
         assertTrue(sh < mh && mh < lh)
         assertTrue("Compact Small PiP width should stay <= 170dp", sw <= 170)
     }
+
+    @Test
+    fun `shakeDetector supports wrist tilt-twist gyroscope shakes and rejects gentle rotation`() {
+        // 1. Gentle hand movement / slow orientation tilt (1.2 rad/s) must NEVER arm or trigger
+        val gentleEngine = ShakeDetectorEngine()
+        var gt = 1000L
+        repeat(10) { i ->
+            gt += 60L
+            val sign = if (i % 2 == 0) 1f else -1f
+            val ev = gentleEngine.processGyroSample(0.4f, 1.1f * sign, 0.2f, gt, "High", doubleShakeEnabled = true, vaultPanicActive = false)
+            assertEquals("Gentle rotation must stay quiet", ShakeDetectionEvent.NONE, ev)
+        }
+
+        // 2. Crisp wrist tilt-twist & snap back upright on Normal & High -> arms #1 then triggers #2
+        for (mode in listOf("Normal", "High")) {
+            val twistEngine = ShakeDetectorEngine()
+            assertEquals(
+                ShakeDetectionEvent.FIRST_SHAKE_ARMED,
+                twistEngine.processGyroSample(0f, 0f, 4.6f, 2000L, mode, doubleShakeEnabled = true, vaultPanicActive = false)
+            )
+            assertEquals(
+                ShakeDetectionEvent.DOUBLE_SHAKE_TRIGGERED,
+                twistEngine.processGyroSample(0f, 0f, -4.7f, 2180L, mode, doubleShakeEnabled = true, vaultPanicActive = false)
+            )
+        }
+
+        // 3. Hybrid gyro twist + moderate linear snap works seamlessly in Normal mode
+        val fusionEngine = ShakeDetectorEngine()
+        fusionEngine.processSample(0f, 0f, 9.81f, 3000L, "Normal", doubleShakeEnabled = true, vaultPanicActive = false)
+        assertEquals(
+            ShakeDetectionEvent.FIRST_SHAKE_ARMED,
+            fusionEngine.processGyroSample(0f, 4.4f, 0f, 3040L, "Normal", doubleShakeEnabled = true, vaultPanicActive = false)
+        )
+        assertEquals(
+            ShakeDetectionEvent.DOUBLE_SHAKE_TRIGGERED,
+            fusionEngine.processSample(9.0f, 0f, 9.81f, 3250L, "Normal", doubleShakeEnabled = true, vaultPanicActive = false)
+        )
+    }
 }

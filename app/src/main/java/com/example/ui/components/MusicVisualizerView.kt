@@ -4,12 +4,16 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -21,9 +25,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.MediaItem
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -97,14 +106,32 @@ fun InteractiveLyricsView(
     modifier: Modifier = Modifier
 ) {
     if (lyrics.isEmpty()) {
-        Box(
-            modifier = modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
+            Icon(
+                imageVector = Icons.Default.Lyrics,
+                contentDescription = "No Synced Lyrics",
+                tint = accentColor.copy(alpha = 0.72f),
+                modifier = Modifier.size(44.dp)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "No Premium Lyrics Found",
-                color = Color.White.copy(alpha = 0.5f),
-                style = MaterialTheme.typography.bodyMedium
+                text = "No Synced Lyrics Found",
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleSmall
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Add custom .LRC lines to sing along live",
+                color = Color.White.copy(alpha = 0.56f),
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center
             )
         }
         return
@@ -113,17 +140,14 @@ fun InteractiveLyricsView(
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
-    // Find current line
     val currentLineIndex = remember(lyrics, playbackPositionMs) {
         val index = lyrics.indexOfLast { it.timestampMs <= playbackPositionMs }
         if (index == -1) 0 else index
     }
 
-    // Scroll automatically to center current line
     LaunchedEffect(currentLineIndex) {
         if (lyrics.isNotEmpty()) {
             coroutineScope.launch {
-                // Smoothly center the item
                 val scrollTarget = (currentLineIndex - 2).coerceAtLeast(0)
                 listState.animateScrollToItem(scrollTarget)
             }
@@ -134,37 +158,83 @@ fun InteractiveLyricsView(
         state = listState,
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(vertical = 40.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(vertical = 32.dp)
     ) {
         itemsIndexed(lyrics, key = { idx, line -> "vis_lrc_${idx}_${line.timestampMs}" }) { idx, line ->
             val isActive = idx == currentLineIndex
-            
+            val isPast = idx < currentLineIndex
+
             val textColor by animateColorAsState(
-                targetValue = if (isActive) accentColor else Color.White.copy(alpha = 0.4f),
-                animationSpec = tween(300),
+                targetValue = when {
+                    isActive -> Color.White
+                    isPast -> Color.White.copy(alpha = 0.36f)
+                    else -> Color.White.copy(alpha = 0.60f)
+                },
+                animationSpec = tween(260),
                 label = "lyric_color"
             )
+            val cardBgColor by animateColorAsState(
+                targetValue = if (isActive) accentColor.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.03f),
+                animationSpec = tween(260),
+                label = "lyric_bg"
+            )
+            val lineScale by animateFloatAsState(
+                targetValue = if (isActive) 1.04f else 1.0f,
+                animationSpec = tween(240),
+                label = "lyric_scale"
+            )
 
-            val fontSize = if (isActive) 20.sp else 16.sp
+            val totalSecs = (line.timestampMs / 1000L).coerceAtLeast(0L)
+            val stamp = String.format(Locale.US, "%02d:%02d", totalSecs / 60L, totalSecs % 60L)
 
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .graphicsLayer {
+                        scaleX = lineScale
+                        scaleY = lineScale
+                    }
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cardBgColor)
+                    .then(
+                        if (isActive) {
+                            Modifier.border(1.2.dp, accentColor.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                        } else {
+                            Modifier
+                        }
+                    )
                     .clickable { onLyricLineClick(line.timestampMs) }
-                    .padding(8.dp),
-                contentAlignment = Alignment.Center
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                if (isActive) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(accentColor.copy(alpha = 0.28f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = stamp,
+                            color = accentColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
                 Text(
                     text = line.text,
                     color = textColor,
-                    fontSize = fontSize,
-                    style = if (isActive) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
-                    lineHeight = 26.sp,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    fontSize = if (isActive) 19.sp else 15.sp,
+                    fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
+                    lineHeight = if (isActive) 25.sp else 21.sp,
+                    textAlign = TextAlign.Center
                 )
             }
         }

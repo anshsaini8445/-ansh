@@ -90,8 +90,8 @@ fun VisualVideoControlsStrip(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 2.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // 1. Touch Lock Orb
@@ -129,10 +129,10 @@ fun VisualVideoControlsStrip(
             onClick = onCycleAspectRatio
         )
 
-        // 4. Screen Rotate (Portrait / Sensor Landscape)
+        // 4. Screen Rotate (Portrait / Sensor Landscape - both sides)
         PureLiquidControlOrb(
             icon = Icons.Default.ScreenRotation,
-            badgeText = "ROT",
+            badgeText = "ROTATE",
             active = false,
             accentColor = accentColor,
             onClick = onRotateOrientation
@@ -156,7 +156,16 @@ fun VisualVideoControlsStrip(
             onClick = onOpenSubtitles
         )
 
-        // 7. Background Audio Mode
+        // 7. Audio Track / Dual Language
+        PureLiquidControlOrb(
+            icon = Icons.Default.Audiotrack,
+            badgeText = "AUDIO",
+            active = false,
+            accentColor = accentColor,
+            onClick = onOpenAudioTrack
+        )
+
+        // 8. Background Audio Mode
         PureLiquidControlOrb(
             icon = Icons.Default.Headphones,
             badgeText = "BG AUDIO",
@@ -165,7 +174,7 @@ fun VisualVideoControlsStrip(
             onClick = onToggleBgAudio
         )
 
-        // 8. Instant Frame Capture Camera
+        // 9. Instant Frame Capture Camera
         PureLiquidControlOrb(
             icon = Icons.Default.CameraAlt,
             badgeText = "SHOT",
@@ -174,7 +183,7 @@ fun VisualVideoControlsStrip(
             onClick = onCaptureScreenshot
         )
 
-        // 9. A-B Repeat Loop
+        // 10. A-B Repeat Loop
         val abBadge = when {
             abStartMs != null && abEndMs != null -> "A⇄B"
             abStartMs != null -> "SET B"
@@ -188,7 +197,61 @@ fun VisualVideoControlsStrip(
             onClick = onToggleAbRepeat
         )
 
-        // 10. Full Pro Suite (25 Tools)
+        // 11. Color Visual Filters
+        PureLiquidControlOrb(
+            icon = Icons.Default.Palette,
+            badgeText = if (visualFilterName != "Original") visualFilterName.uppercase() else "FILTER",
+            active = visualFilterName != "Original",
+            accentColor = accentColor,
+            onClick = onOpenVisualFilters
+        )
+
+        // 12. Night Eye Mode
+        PureLiquidControlOrb(
+            icon = Icons.Default.DarkMode,
+            badgeText = if (isNightEyeActive) "NIGHT ON" else "NIGHT",
+            active = isNightEyeActive,
+            accentColor = accentColor,
+            onClick = onToggleNightEye
+        )
+
+        // 13. Mirror Flip 180°
+        PureLiquidControlOrb(
+            icon = Icons.Default.Flip,
+            badgeText = if (isMirrorFlipped) "MIRROR ON" else "MIRROR",
+            active = isMirrorFlipped,
+            accentColor = accentColor,
+            onClick = onToggleMirrorFlip
+        )
+
+        // 14. Loop Single Video
+        PureLiquidControlOrb(
+            icon = Icons.Default.RepeatOne,
+            badgeText = if (isLoopSingleActive) "LOOP 1" else "LOOP",
+            active = isLoopSingleActive,
+            accentColor = accentColor,
+            onClick = onToggleLoopSingle
+        )
+
+        // 15. Shuffle Queue
+        PureLiquidControlOrb(
+            icon = Icons.Default.Shuffle,
+            badgeText = "SHUFFLE",
+            active = isShuffleActive,
+            accentColor = accentColor,
+            onClick = onToggleShuffle
+        )
+
+        // 16. Video Queue
+        PureLiquidControlOrb(
+            icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+            badgeText = "QUEUE",
+            active = false,
+            accentColor = accentColor,
+            onClick = onOpenQueueSheet
+        )
+
+        // 17. Full Pro Suite (25 Tools)
         PureLiquidControlOrb(
             icon = Icons.Default.Tune,
             badgeText = "TOOLS",
@@ -212,11 +275,11 @@ fun PureLiquidControlOrb(
     onClick: () -> Unit
 ) {
     val bgCol by animateColorAsState(
-        targetValue = if (active) accentColor.copy(alpha = 0.22f) else Color(0xC2090E17),
+        targetValue = if (active) accentColor.copy(alpha = 0.24f) else Color(0x78090E17),
         label = "orbBg"
     )
     val borderCol by animateColorAsState(
-        targetValue = if (active) accentColor.copy(alpha = 0.85f) else Color(0x2EFFFFFF),
+        targetValue = if (active) accentColor.copy(alpha = 0.90f) else Color(0x42FFFFFF),
         label = "orbBorder"
     )
     val contentCol by animateColorAsState(
@@ -233,25 +296,25 @@ fun PureLiquidControlOrb(
     ) {
         Row(
             modifier = Modifier
-                .height(30.dp)
+                .height(36.dp)
                 .clip(CircleShape)
                 .background(bgCol)
-                .border(0.9.dp, borderCol, CircleShape)
-                .padding(horizontal = 5.5.dp),
+                .border(1.1.dp, borderCol, CircleShape)
+                .padding(horizontal = 9.5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = badgeText,
                 tint = contentCol,
-                modifier = Modifier.size(13.dp)
+                modifier = Modifier.size(16.dp)
             )
             if (badgeText != null) {
                 Text(
                     text = badgeText,
-                    color = if (active) Color.White else Color.White.copy(alpha = 0.96f),
-                    fontSize = 9.5.sp,
+                    color = if (active) Color.White else Color.White.copy(alpha = 0.98f),
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1

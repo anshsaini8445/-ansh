@@ -850,7 +850,7 @@ fun LinearSpeedCapsuleHud(
         modifier = Modifier
             .widthIn(min = 216.dp, max = 276.dp)
             .clip(RoundedCornerShape(20.dp))
-            .background(Color(0xD6080D18))
+            .background(Color(0x6E080D18))
             .border(1.2.dp, activeAccent.copy(alpha = 0.78f), RoundedCornerShape(20.dp))
             .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -920,8 +920,8 @@ private fun SeekScrubHud(
         modifier = Modifier
             .widthIn(min = 236.dp, max = 290.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(Color(0xEB0A0F1A))
-            .border(1.4.dp, accentColor.copy(alpha = 0.70f), RoundedCornerShape(22.dp))
+            .background(Color(0x680A0F1A))
+            .border(1.4.dp, accentColor.copy(alpha = 0.72f), RoundedCornerShape(22.dp))
             .padding(horizontal = 22.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1006,8 +1006,8 @@ private fun StandardLevelHud(
         modifier = Modifier
             .widthIn(min = 216.dp, max = 266.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(Color(0xEB0A0F1A))
-            .border(1.4.dp, activeCol.copy(alpha = 0.65f), RoundedCornerShape(22.dp))
+            .background(Color(0x680A0F1A))
+            .border(1.4.dp, activeCol.copy(alpha = 0.68f), RoundedCornerShape(22.dp))
             .padding(horizontal = 20.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
