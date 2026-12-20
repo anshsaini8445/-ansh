@@ -794,7 +794,7 @@ fun SmartSearchScreen(
             onToggleFavorite = { viewModel.toggleFavorite(it) },
             onLockInVault = { viewModel.toggleVaultLock(it) },
             onPermanentDeleteConfirmed = {
-                viewModel.deletePermanently(it)
+                viewModel.notifyExternalPermanentDeleteSuccess(listOf(it))
                 sevenMenuTargetItem = null
             },
             onMoveToRecycleBin = {

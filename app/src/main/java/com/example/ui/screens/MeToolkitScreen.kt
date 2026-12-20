@@ -2212,7 +2212,7 @@ fun MeToolkitScreen(
                             recycledItems = withContext(Dispatchers.IO) {
                                 PermanentDeleteHelper.getRecycledItems(context)
                             }
-                            viewModel.loadMedia()
+                            viewModel.notifyExternalPermanentDeleteSuccess(confirmed)
                             Toast.makeText(
                                 context,
                                 if (isHindi) "${confirmed.size} फ़ाइल हमेशा के लिए हटाई गईं" else "Permanently deleted ${confirmed.size} file(s)",
@@ -2260,11 +2260,12 @@ fun MeToolkitScreen(
                             OutlinedButton(
                                 onClick = {
                                     binScope.launch {
+                                        val previousRecycled = recycledItems.map { it.mediaItem }
                                         withContext(Dispatchers.IO) {
                                             PermanentDeleteHelper.restoreAll(context)
                                         }
                                         recycledItems = emptyList()
-                                        viewModel.loadMedia()
+                                        viewModel.notifyItemsRestoredFromRecycleBin(previousRecycled)
                                         Toast.makeText(
                                             context,
                                             if (isHindi) "सभी फ़ाइलें वापस आ गईं" else "Restored all items from Recycle Bin",
@@ -2288,13 +2289,18 @@ fun MeToolkitScreen(
                             Button(
                                 onClick = {
                                     binScope.launch {
+                                        val previousRecycled = recycledItems.map { it.mediaItem }
                                         val remaining = withContext(Dispatchers.IO) {
                                             PermanentDeleteHelper.emptyRecycleBinPermanently(context)
                                         }
                                         recycledItems = withContext(Dispatchers.IO) {
                                             PermanentDeleteHelper.getRecycledItems(context)
                                         }
-                                        viewModel.loadMedia()
+                                        val remainingIds = remaining.map { it.id }.toSet()
+                                        val deletedNow = previousRecycled.filter { it.id !in remainingIds }
+                                        if (deletedNow.isNotEmpty()) {
+                                            viewModel.notifyExternalPermanentDeleteSuccess(deletedNow)
+                                        }
                                         if (remaining.isNotEmpty()) {
                                             val pendingIntent = PermanentDeleteHelper.createSystemPermanentDeleteRequest(context, remaining)
                                             if (pendingIntent != null) {
@@ -2371,7 +2377,7 @@ fun MeToolkitScreen(
                                                     recycledItems = withContext(Dispatchers.IO) {
                                                         PermanentDeleteHelper.getRecycledItems(context)
                                                     }
-                                                    viewModel.loadMedia()
+                                                    viewModel.notifyItemsRestoredFromRecycleBin(listOf(entry.mediaItem))
                                                     Toast.makeText(context, "Restored ${entry.mediaItem.cleanTitle}", Toast.LENGTH_SHORT).show()
                                                 }
                                             },
@@ -2396,7 +2402,7 @@ fun MeToolkitScreen(
                                                         recycledItems = withContext(Dispatchers.IO) {
                                                             PermanentDeleteHelper.getRecycledItems(context)
                                                         }
-                                                        viewModel.loadMedia()
+                                                        viewModel.notifyExternalPermanentDeleteSuccess(listOf(entry.mediaItem))
                                                         Toast.makeText(
                                                             context,
                                                             if (isHindi) "हमेशा के लिए हटाया गया" else "Deleted Permanently",

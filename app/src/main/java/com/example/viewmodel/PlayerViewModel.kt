@@ -156,6 +156,16 @@ class PlayerViewModel(application: Application) :
     )
 
     // --- Media lists (Initialized non-blocking on Main Thread; populated off Main Thread on Dispatchers.IO for <400ms cold start) ---
+    private val _rawVideoItems = MutableStateFlow<List<MediaItem>>(emptyList())
+    private val _rawMusicItems = MutableStateFlow<List<MediaItem>>(emptyList())
+    private val _rawAllMediaItems = MutableStateFlow<List<MediaItem>>(emptyList())
+    private val _rawWhatsAppStatusVideos = MutableStateFlow<List<MediaItem>>(emptyList())
+
+    private val _privateVaultIds = MutableStateFlow<Set<String>>(emptySet())
+    private val pendingVaultLocks = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val optimisticDeletedIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val optimisticDeletedPaths = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     private val _videoItems = MutableStateFlow<List<MediaItem>>(emptyList())
     val videoItems: StateFlow<List<MediaItem>> = _videoItems.asStateFlow()
 
@@ -168,6 +178,27 @@ class PlayerViewModel(application: Application) :
     // --- Real WhatsApp & WhatsApp Business Status Videos + SAF Access State ---
     private val _whatsAppStatusVideos = MutableStateFlow<List<MediaItem>>(emptyList())
     val whatsAppStatusVideos: StateFlow<List<MediaItem>> = _whatsAppStatusVideos.asStateFlow()
+
+    private fun recomputeFilteredMediaLists() {
+        val privIds = _privateVaultIds.value
+        val delIds = synchronized(optimisticDeletedIds) { optimisticDeletedIds.toSet() }
+        val delPaths = synchronized(optimisticDeletedPaths) { optimisticDeletedPaths.toSet() }
+        val ctx = getApplication<Application>()
+        fun isVisiblePublic(item: MediaItem): Boolean {
+            if (item.id in privIds) return false
+            if (item.id in delIds) return false
+            if (item.path.isNotBlank() && item.path in delPaths) return false
+            if (PermanentDeleteHelper.isHiddenByTrash(ctx, item.id, item.path)) return false
+            return true
+        }
+        val filteredVideos = _rawVideoItems.value.filter(::isVisiblePublic)
+        val filteredMusic = _rawMusicItems.value.filter(::isVisiblePublic)
+        val filteredStatuses = _rawWhatsAppStatusVideos.value.filter(::isVisiblePublic)
+        _videoItems.value = filteredVideos
+        _musicItems.value = filteredMusic
+        _whatsAppStatusVideos.value = filteredStatuses
+        _allMediaItems.value = (filteredVideos + filteredMusic).distinctBy { it.id }
+    }
 
     private val _hasWaSafAccess = MutableStateFlow(false)
     val hasWaSafAccess: StateFlow<Boolean> = _hasWaSafAccess.asStateFlow()
@@ -248,9 +279,18 @@ class PlayerViewModel(application: Application) :
     }.catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // --- Private Vault Items ---
-    val privateItems: StateFlow<List<MediaItem>> = _allMediaItems.flatMapLatest { allList ->
-        repository.getPrivateMediaFlow(allList).catch { emit(emptyList()) }
+    // --- Private Vault Items (Derived from raw device catalog so locked files vanish from public lists immediately) ---
+    val privateItems: StateFlow<List<MediaItem>> = combine(
+        _rawAllMediaItems,
+        _privateVaultIds
+    ) { rawAll, privIds ->
+        val delIds = synchronized(optimisticDeletedIds) { optimisticDeletedIds.toSet() }
+        val delPaths = synchronized(optimisticDeletedPaths) { optimisticDeletedPaths.toSet() }
+        rawAll.filter { item ->
+            item.id in privIds &&
+                item.id !in delIds &&
+                (item.path.isBlank() || item.path !in delPaths)
+        }
     }.catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -983,21 +1023,43 @@ class PlayerViewModel(application: Application) :
         if (_vaultLockoutSeconds.value > 0) {
             startVaultLockoutCountdown()
         }
-        // Cold-start optimization: hydrate instant snapshot cache, SAF flags, wallpaper, and lyrics off Main Thread
+        // Keep Private Vault IDs synced reactively from Room while preserving in-flight optimistic locks/unlocks
+        viewModelScope.launch {
+            repository.getPrivateIdsFlow()
+                .catch { emit(emptySet()) }
+                .collect { dbPrivateIds ->
+                    val merged = dbPrivateIds.toMutableSet()
+                    pendingVaultLocks.forEach { (id, shouldLock) ->
+                        if (shouldLock) merged.add(id) else merged.remove(id)
+                    }
+                    if (merged != _privateVaultIds.value) {
+                        _privateVaultIds.value = merged
+                        recomputeFilteredMediaLists()
+                    }
+                }
+        }
+        // Cold-start optimization: hydrate private IDs, instant snapshot cache, SAF flags, wallpaper, and lyrics off Main Thread
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val instantVideos = repository.getInstantMedia(isVideo = true)
-                val instantMusic = repository.getInstantMedia(isVideo = false)
-                if (instantVideos.isNotEmpty() && _videoItems.value.isEmpty()) {
-                    _videoItems.value = instantVideos
+                val privSnap = repository.getPrivateIdsSnapshot().toMutableSet()
+                pendingVaultLocks.forEach { (id, shouldLock) ->
+                    if (shouldLock) privSnap.add(id) else privSnap.remove(id)
                 }
-                if (instantMusic.isNotEmpty() && _musicItems.value.isEmpty()) {
-                    _musicItems.value = instantMusic
+                _privateVaultIds.value = privSnap
+                val instantVideos = repository.getInstantMedia(isVideo = true).distinctBy { it.id }
+                val instantMusic = repository.getInstantMedia(isVideo = false).distinctBy { it.id }
+                if (instantVideos.isNotEmpty() && _rawVideoItems.value.isEmpty()) {
+                    _rawVideoItems.value = instantVideos
                 }
-                if (_allMediaItems.value.isEmpty() && (instantVideos.isNotEmpty() || instantMusic.isNotEmpty())) {
-                    val combined = (instantVideos + instantMusic).distinctBy { it.id }
-                    _allMediaItems.value = combined
-                    restoreLastPlayedMusicSessionIfIdle(combined)
+                if (instantMusic.isNotEmpty() && _rawMusicItems.value.isEmpty()) {
+                    _rawMusicItems.value = instantMusic
+                }
+                if (_rawAllMediaItems.value.isEmpty() && (instantVideos.isNotEmpty() || instantMusic.isNotEmpty())) {
+                    _rawAllMediaItems.value = (instantVideos + instantMusic).distinctBy { it.id }
+                }
+                withContext(Dispatchers.Main) {
+                    recomputeFilteredMediaLists()
+                    restoreLastPlayedMusicSessionIfIdle(_musicItems.value.ifEmpty { _allMediaItems.value })
                 }
             } catch (_: Throwable) {
             }
@@ -1345,23 +1407,29 @@ class PlayerViewModel(application: Application) :
         viewModelScope.launch {
             try {
                 // Stage 1: Emit fast MediaStore results (<80ms) so videos/songs appear immediately after permission grant
+                val privSnap = repository.getPrivateIdsSnapshot().toMutableSet()
+                pendingVaultLocks.forEach { (id, shouldLock) ->
+                    if (shouldLock) privSnap.add(id) else privSnap.remove(id)
+                }
+                _privateVaultIds.value = privSnap
                 val fastVideos = DeepMediaScanner.scanFastMediaStoreFirst(getApplication(), isVideo = true).distinctBy { it.id }
                 val fastMusic = DeepMediaScanner.scanFastMediaStoreFirst(getApplication(), isVideo = false).distinctBy { it.id }
-                if (fastVideos.isNotEmpty() || _videoItems.value.isEmpty()) {
-                    _videoItems.value = fastVideos
+                if (fastVideos.isNotEmpty() || _rawVideoItems.value.isEmpty()) {
+                    _rawVideoItems.value = fastVideos
                 }
-                if (fastMusic.isNotEmpty() || _musicItems.value.isEmpty()) {
-                    _musicItems.value = fastMusic
+                if (fastMusic.isNotEmpty() || _rawMusicItems.value.isEmpty()) {
+                    _rawMusicItems.value = fastMusic
                 }
-                _allMediaItems.value = (_videoItems.value + _musicItems.value).distinctBy { it.id }
-                restoreLastPlayedMusicSessionIfIdle(_allMediaItems.value)
+                _rawAllMediaItems.value = (_rawVideoItems.value + _rawMusicItems.value).distinctBy { it.id }
+                recomputeFilteredMediaLists()
+                restoreLastPlayedMusicSessionIfIdle(_musicItems.value.ifEmpty { _allMediaItems.value })
             } catch (_: Throwable) {
             }
 
             try {
                 // Stage 2: Full deep directory + WhatsApp/Business Status (SAF + Direct) + Pending Downloads scan
                 val statusVideos = DeepMediaScanner.scanWhatsAppStatusesNow(getApplication()).distinctBy { it.id }
-                _whatsAppStatusVideos.value = statusVideos
+                _rawWhatsAppStatusVideos.value = statusVideos
 
                 val scannedVideos = repository.getAvailableMedia(isVideo = true)
                 val mergedVideos = (scannedVideos + statusVideos)
@@ -1372,13 +1440,14 @@ class PlayerViewModel(application: Application) :
                             .thenByDescending { it.dateAdded }
                     )
                 val music = repository.getAvailableMedia(isVideo = false).distinctBy { it.id }
-                _videoItems.value = mergedVideos
-                _musicItems.value = music
                 val combined = (mergedVideos + music).distinctBy { it.id }
-                _allMediaItems.value = combined
-                restoreLastPlayedMusicSessionIfIdle(combined)
+                _rawVideoItems.value = mergedVideos
+                _rawMusicItems.value = music
+                _rawAllMediaItems.value = combined
+                recomputeFilteredMediaLists()
+                restoreLastPlayedMusicSessionIfIdle(_musicItems.value.ifEmpty { _allMediaItems.value })
                 if (_syncedLyrics.value.isEmpty()) {
-                    val track = _nowPlaying.value ?: music.firstOrNull()
+                    val track = _nowPlaying.value ?: _musicItems.value.firstOrNull()
                     if (track != null) {
                         _syncedLyrics.value = SyncedLyricsEngine.loadLyricsForTrack(getApplication(), track)
                     }
@@ -1433,32 +1502,65 @@ class PlayerViewModel(application: Application) :
         prefs.edit().remove("real_recent_searches").apply()
     }
 
-    // --- Recycle Bin & Permanent Delete (All File I/O Offloaded to Dispatchers.IO) ---
-    fun moveToRecycleBin(item: MediaItem) {
-        viewModelScope.launch(Dispatchers.IO) {
-            PermanentDeleteHelper.moveToRecycleBin(getApplication(), item)
-            withContext(Dispatchers.Main) { loadMedia() }
+    // --- Recycle Bin & Permanent Delete (0ms Instant UI Removal + Background File/MediaStore I/O) ---
+    private fun removeItemsFromUiImmediately(items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        PermanentDeleteHelper.hideItemsImmediatelyInMemory(items)
+        val idsToRemove = items.map { it.id }.toSet()
+        val pathsToRemove = items.mapNotNull { it.path.takeIf { p -> p.isNotBlank() } }.toSet()
+        synchronized(optimisticDeletedIds) { optimisticDeletedIds.addAll(idsToRemove) }
+        synchronized(optimisticDeletedPaths) { optimisticDeletedPaths.addAll(pathsToRemove) }
+        recomputeFilteredMediaLists()
+        val playing = _nowPlaying.value
+        if (playing != null && (playing.id in idsToRemove || (playing.path.isNotBlank() && playing.path in pathsToRemove))) {
+            onNotificationStop()
         }
     }
 
+    fun notifyExternalPermanentDeleteSuccess(items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        removeItemsFromUiImmediately(items)
+    }
+
+    fun notifyItemsRestoredFromRecycleBin(items: List<MediaItem> = emptyList()) {
+        if (items.isNotEmpty()) {
+            PermanentDeleteHelper.unhideItemsInMemory(items)
+            val ids = items.map { it.id }.toSet()
+            val paths = items.mapNotNull { it.path.takeIf { p -> p.isNotBlank() } }.toSet()
+            synchronized(optimisticDeletedIds) { optimisticDeletedIds.removeAll(ids) }
+            synchronized(optimisticDeletedPaths) { optimisticDeletedPaths.removeAll(paths) }
+        } else {
+            synchronized(optimisticDeletedIds) { optimisticDeletedIds.clear() }
+            synchronized(optimisticDeletedPaths) { optimisticDeletedPaths.clear() }
+        }
+        recomputeFilteredMediaLists()
+        loadMedia(forceRefresh = true)
+    }
+
+    fun moveToRecycleBin(item: MediaItem) {
+        moveBatchToRecycleBin(listOf(item))
+    }
+
     fun moveBatchToRecycleBin(items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        removeItemsFromUiImmediately(items)
         viewModelScope.launch(Dispatchers.IO) {
             PermanentDeleteHelper.moveBatchToRecycleBin(getApplication(), items)
-            withContext(Dispatchers.Main) { loadMedia() }
         }
     }
 
     fun deletePermanently(item: MediaItem) {
-        viewModelScope.launch(Dispatchers.IO) {
-            PermanentDeleteHelper.deletePermanently(getApplication(), item)
-            withContext(Dispatchers.Main) { loadMedia() }
-        }
+        deleteBatchPermanently(listOf(item))
     }
 
     fun deleteBatchPermanently(items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        removeItemsFromUiImmediately(items)
         viewModelScope.launch(Dispatchers.IO) {
-            PermanentDeleteHelper.deleteBatchPermanently(getApplication(), items)
-            withContext(Dispatchers.Main) { loadMedia() }
+            val deletedCount = PermanentDeleteHelper.deleteBatchPermanently(getApplication(), items)
+            if (deletedCount == 0) {
+                PermanentDeleteHelper.markItemsPermanentlyDeleted(getApplication(), items)
+            }
         }
     }
 
@@ -1518,7 +1620,6 @@ class PlayerViewModel(application: Application) :
         lastAppliedEffectiveSpeed = -1f
         lastAppliedEffectivePitch = -1f
         resumeOnAudioFocusGain = false
-        releaseActiveAudioEngines()
         _abPointAMs.value = null
         _abPointBMs.value = null
         if (initialSpeed != null) {
@@ -1527,6 +1628,8 @@ class PlayerViewModel(application: Application) :
         _nowPlaying.value = item
         if (initialSeekMs >= 0L) {
             _playbackPosition.value = initialSeekMs
+        } else {
+            _playbackPosition.value = 0L
         }
         prefs.edit().putString("last_played_music_id", item.id).apply()
         viewModelScope.launch(Dispatchers.IO) {
@@ -1543,13 +1646,15 @@ class PlayerViewModel(application: Application) :
         MediaNotificationHelper.setControlDelegate(this@PlayerViewModel)
         AudioService.startServiceSafely(getApplication())
 
-        // Use rock-solid Media3 ExoPlayer (audio-only track selection) for Background Video-to-Audio,
-        // WEBM/MKV/Opus containers, and network streams so 4K/WEBM background audio never glitches.
+        // Use unified Media3 ExoPlayer engine (reuses active ExoPlayer cleanly across queue switches
+        // so Queue taps, Background Video Audio, and Private Vault songs never hang or fail!)
         if (shouldUseMedia3BackgroundEngine(item)) {
+            releaseLegacyMediaPlayerOnly()
             playWithBackgroundExoPlayer(item, initialSeekMs, myGeneration)
             return
         }
 
+        releaseActiveAudioEngines()
         mediaPlayer = MediaPlayer().apply {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -1679,19 +1784,17 @@ class PlayerViewModel(application: Application) :
     }
 
     private fun shouldUseMedia3BackgroundEngine(item: MediaItem): Boolean {
-        val lowerPath = item.path.lowercase()
-        return item.isVideo ||
-            lowerPath.endsWith(".webm") ||
-            lowerPath.endsWith(".mkv") ||
-            lowerPath.endsWith(".opus") ||
-            lowerPath.endsWith(".m3u8") ||
-            lowerPath.startsWith("http://") ||
-            lowerPath.startsWith("https://")
+        return item.path.isNotBlank()
     }
 
     private val playbackSessionGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+    private var activeBgExoTrack: MediaItem? = null
+    private var activeBgExoInitialSeekMs: Long = -1L
+    private var activeBgExoSessionGen: Int = 0
+    private var activeBgExoDidApplyInitialResume: Boolean = false
+    private var activeBgExoRetriedContentUri: Boolean = false
 
-    private fun releaseActiveAudioEngines() {
+    private fun releaseLegacyMediaPlayerOnly() {
         try {
             mediaPlayer?.let { mp ->
                 if (mp.isPlaying) mp.stop()
@@ -1701,6 +1804,10 @@ class PlayerViewModel(application: Application) :
         } catch (_: Exception) {
         }
         mediaPlayer = null
+    }
+
+    private fun releaseActiveAudioEngines() {
+        releaseLegacyMediaPlayerOnly()
         try {
             bgExoPlayer?.let { exo ->
                 exo.playWhenReady = false
@@ -1713,6 +1820,7 @@ class PlayerViewModel(application: Application) :
         }
         bgExoPlayer = null
         bgExoStereoProcessor = null
+        activeBgExoTrack = null
     }
 
     @OptIn(UnstableApi::class)
@@ -1761,6 +1869,41 @@ class PlayerViewModel(application: Application) :
     private fun playWithBackgroundExoPlayer(item: MediaItem, initialSeekMs: Long, sessionGeneration: Int) {
         try {
             val app = getApplication<Application>()
+            activeBgExoTrack = item
+            activeBgExoInitialSeekMs = initialSeekMs
+            activeBgExoSessionGen = sessionGeneration
+            activeBgExoDidApplyInitialResume = false
+            activeBgExoRetriedContentUri = false
+
+            val sourceUri = when {
+                item.path.startsWith("content://") ||
+                    item.path.startsWith("http://") ||
+                    item.path.startsWith("https://") ||
+                    item.path.startsWith("android.resource://") ||
+                    item.path.startsWith("file://") -> Uri.parse(item.path)
+                item.path.startsWith("/") -> Uri.fromFile(File(item.path))
+                else -> Uri.parse(item.path)
+            }
+
+            val existingExo = bgExoPlayer
+            if (existingExo != null) {
+                existingExo.stop()
+                existingExo.clearMediaItems()
+                existingExo.setMediaItem(Media3MediaItem.fromUri(sourceUri))
+                existingExo.playbackParameters = PlaybackParameters(
+                    _playbackSpeed.value.coerceIn(0.25f, 4.0f),
+                    _playbackPitch.value.coerceIn(0.5f, 2.0f)
+                )
+                existingExo.prepare()
+                existingExo.playWhenReady = true
+                _nowPlaying.value = item
+                _isPlaying.value = true
+                _isDjCrossfadingNow.value = false
+                applyChannelVolumeMultiplier(1.0f)
+                syncMediaNotification()
+                return
+            }
+
             val stereoProc = StereoChannelAudioProcessor()
             bgExoStereoProcessor = stereoProc
             val httpFactory = DefaultHttpDataSource.Factory()
@@ -1812,33 +1955,47 @@ class PlayerViewModel(application: Application) :
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
                 .build()
 
-            val sourceUri = when {
-                item.path.startsWith("content://") ||
-                    item.path.startsWith("http://") ||
-                    item.path.startsWith("https://") ||
-                    item.path.startsWith("android.resource://") -> Uri.parse(item.path)
-                else -> {
-                    val f = File(item.path)
-                    if (f.exists()) Uri.fromFile(f) else Uri.parse(item.path)
-                }
-            }
-
             bgExoPlayer = exo
-            var appliedInitialResume = false
             exo.addListener(object : Player.Listener {
+                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                    if (bgExoPlayer !== exo) return
+                    if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId != 0) {
+                        applyLoudnessBoost()
+                        applyHardwareEqualizerAndBass()
+                        attachAudioVisualizer(audioSessionId)
+                    }
+                }
+
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (bgExoPlayer !== exo || playbackSessionGeneration.get() != sessionGeneration) return
+                    if (bgExoPlayer !== exo || playbackSessionGeneration.get() != activeBgExoSessionGen) return
+                    val currentTrack = activeBgExoTrack ?: return
                     when (playbackState) {
                         Player.STATE_BUFFERING -> {
                             mascotStateMachine.dispatch(MascotPlaybackEvent.BufferingStarted)
                         }
                         Player.STATE_READY -> {
                             isMediaPlayerPrepared = true
-                            if (!appliedInitialResume) {
-                                appliedInitialResume = true
-                                if (initialSeekMs > 0L) {
-                                    exo.seekTo(initialSeekMs)
-                                    _playbackPosition.value = initialSeekMs
+                            if (!activeBgExoDidApplyInitialResume) {
+                                activeBgExoDidApplyInitialResume = true
+                                val reqSeek = activeBgExoInitialSeekMs
+                                if (reqSeek > 0L) {
+                                    exo.seekTo(reqSeek)
+                                    _playbackPosition.value = reqSeek
+                                } else if (reqSeek < 0L && currentTrack.duration > 15_000L) {
+                                    val genAtReady = activeBgExoSessionGen
+                                    viewModelScope.launch {
+                                        val progress = repository.getProgress(currentTrack.id)
+                                        if (
+                                            bgExoPlayer === exo &&
+                                            playbackSessionGeneration.get() == genAtReady &&
+                                            progress > 2000L &&
+                                            progress < currentTrack.duration - 6000L
+                                        ) {
+                                            exo.seekTo(progress)
+                                            _playbackPosition.value = progress
+                                            syncMediaNotification()
+                                        }
+                                    }
                                 }
                                 applySpeedAndPitch(forceApply = true)
                                 applyLoudnessBoost()
@@ -1846,7 +2003,7 @@ class PlayerViewModel(application: Application) :
                                 activeAudioSessionId()?.let { attachAudioVisualizer(it) }
                                 syncMediaNotification()
                                 startProgressTracker()
-                                if (item.id.startsWith("sync_") && HybridSyncMusicEngine.role.value == SyncPartyRole.GUEST) {
+                                if (currentTrack.id.startsWith("sync_") && HybridSyncMusicEngine.role.value == SyncPartyRole.GUEST) {
                                     HybridSyncMusicEngine.requestInstantResync()
                                 }
                             }
@@ -1859,13 +2016,15 @@ class PlayerViewModel(application: Application) :
                             _isDjCrossfadingNow.value = false
                             _playbackPosition.value = 0L
                             progressJob?.cancel()
+                            viewModelScope.launch { repository.saveProgress(currentTrack.id, 0L) }
                             playNext(fromAutoCompletion = true)
                         }
                     }
                 }
 
                 override fun onIsPlayingChanged(isPlayingNow: Boolean) {
-                    if (bgExoPlayer !== exo || playbackSessionGeneration.get() != sessionGeneration) return
+                    if (bgExoPlayer !== exo || playbackSessionGeneration.get() != activeBgExoSessionGen) return
+                    val currentTrack = activeBgExoTrack ?: return
                     _isPlaying.value = isPlayingNow
                     if (isPlayingNow) {
                         AudioService.startServiceSafely(getApplication())
@@ -1873,7 +2032,7 @@ class PlayerViewModel(application: Application) :
                     }
                     syncMediaNotification()
                     HybridSyncMusicEngine.publishHostPlaybackState(
-                        track = item,
+                        track = currentTrack,
                         isPlaying = isPlayingNow,
                         positionMs = exo.currentPosition.coerceAtLeast(0L),
                         speed = _playbackSpeed.value
@@ -1881,7 +2040,40 @@ class PlayerViewModel(application: Application) :
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    if (bgExoPlayer !== exo) return
+                    if (bgExoPlayer !== exo || playbackSessionGeneration.get() != activeBgExoSessionGen) return
+                    val currentTrack = activeBgExoTrack
+                    if (
+                        currentTrack != null &&
+                        !activeBgExoRetriedContentUri &&
+                        !currentTrack.path.startsWith("http", ignoreCase = true)
+                    ) {
+                        activeBgExoRetriedContentUri = true
+                        val genAtErr = activeBgExoSessionGen
+                        viewModelScope.launch(Dispatchers.IO) {
+                            val fallbackUri = PermanentDeleteHelper.resolveMediaStoreUri(getApplication(), currentTrack)
+                            withContext(Dispatchers.Main) {
+                                if (
+                                    fallbackUri != null &&
+                                    bgExoPlayer === exo &&
+                                    playbackSessionGeneration.get() == genAtErr
+                                ) {
+                                    exo.setMediaItem(Media3MediaItem.fromUri(fallbackUri))
+                                    exo.prepare()
+                                    exo.playWhenReady = true
+                                } else {
+                                    isMediaPlayerPrepared = false
+                                    _isPlaying.value = false
+                                    _isDjCrossfadingNow.value = false
+                                    progressJob?.cancel()
+                                    syncMediaNotification()
+                                    mascotStateMachine.dispatch(
+                                        MascotPlaybackEvent.PlaybackError(error.message ?: "Background audio playback error")
+                                    )
+                                }
+                            }
+                        }
+                        return
+                    }
                     isMediaPlayerPrepared = false
                     _isPlaying.value = false
                     _isDjCrossfadingNow.value = false
@@ -1955,13 +2147,33 @@ class PlayerViewModel(application: Application) :
             currentList.add(toIndex, moved)
             _musicItems.value = currentList
             _allMediaItems.value = (_videoItems.value + currentList).distinctBy { it.id }
+            val rawList = _rawMusicItems.value.toMutableList()
+            val rawFrom = rawList.indexOfFirst { it.id == moved.id }
+            val neighborId = currentList.getOrNull(if (toIndex > 0) toIndex - 1 else 1)?.id
+            val rawAnchor = if (neighborId != null) rawList.indexOfFirst { it.id == neighborId } else -1
+            if (rawFrom >= 0 && rawAnchor >= 0) {
+                val rawMoved = rawList.removeAt(rawFrom)
+                val insertAt = if (toIndex == 0) rawAnchor else (rawAnchor + 1).coerceAtMost(rawList.size)
+                rawList.add(insertAt, rawMoved)
+                _rawMusicItems.value = rawList
+            }
         }
     }
 
     private fun getActiveAudioPool(): List<MediaItem> {
         val current = _nowPlaying.value
+        val privIds = _privateVaultIds.value
+        if (current != null && current.id in privIds) {
+            val vaultPool = privateItems.value.ifEmpty {
+                _rawAllMediaItems.value.filter { it.id in privIds }
+            }
+            val matchingType = vaultPool.filter { it.isVideo == current.isVideo }
+            if (matchingType.isNotEmpty()) return matchingType
+            if (vaultPool.isNotEmpty()) return vaultPool
+            return listOf(current)
+        }
         val base = if (current?.isVideo == true) {
-            (_musicItems.value + _videoItems.value).distinctBy { it.id }
+            (_videoItems.value + _musicItems.value).distinctBy { it.id }
         } else {
             _musicItems.value.ifEmpty { _videoItems.value }
         }
@@ -2912,18 +3124,19 @@ class PlayerViewModel(application: Application) :
     fun lockVault() {
         _vaultUnlocked.value = false
         _isDecoyVault.value = false
+        val current = _nowPlaying.value
+        if (current != null && current.id in _privateVaultIds.value) {
+            onNotificationStop()
+        }
         updateShakeSensorRegistration()
     }
 
     fun toggleVaultLock(mediaItem: MediaItem) {
-        viewModelScope.launch {
-            val isPrivate = repository.isPrivateItem(mediaItem.id)
-            if (isPrivate) {
-                repository.decryptFromVault(mediaItem.id)
-            } else {
-                repository.encryptToVault(mediaItem.id)
-            }
-            loadMedia(forceRefresh = true)
+        val currentlyPrivate = mediaItem.id in _privateVaultIds.value
+        if (currentlyPrivate) {
+            unlockItemsFromVault(listOf(mediaItem))
+        } else {
+            lockItemsInVault(listOf(mediaItem))
         }
     }
 
@@ -2932,16 +3145,31 @@ class PlayerViewModel(application: Application) :
             onDone(0)
             return
         }
-        viewModelScope.launch {
-            var count = 0
-            items.forEach { item ->
-                if (!repository.isPrivateItem(item.id)) {
-                    repository.encryptToVault(item.id)
-                    count++
+        val currentPrivate = _privateVaultIds.value
+        val newTargets = items.filter { it.id !in currentPrivate }.distinctBy { it.id }
+        val idsToLock = (newTargets.ifEmpty { items }).map { it.id }.distinct()
+        idsToLock.forEach { pendingVaultLocks[it] = true }
+        _privateVaultIds.value = currentPrivate + idsToLock
+        recomputeFilteredMediaLists()
+        val playing = _nowPlaying.value
+        if (playing != null && playing.id in idsToLock && !_vaultUnlocked.value) {
+            onNotificationStop()
+        }
+        onDone(idsToLock.size)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                repository.encryptBatchToVault(idsToLock)
+                idsToLock.forEach { pendingVaultLocks.remove(it) }
+                val synced = repository.getPrivateIdsSnapshot().toMutableSet()
+                pendingVaultLocks.forEach { (id, lock) ->
+                    if (lock) synced.add(id) else synced.remove(id)
                 }
+                _privateVaultIds.value = synced
             }
-            loadMedia(forceRefresh = true)
-            onDone(count)
+            withContext(Dispatchers.Main) {
+                recomputeFilteredMediaLists()
+            }
         }
     }
 
@@ -2950,14 +3178,25 @@ class PlayerViewModel(application: Application) :
             onDone(0)
             return
         }
-        viewModelScope.launch {
-            var count = 0
-            items.forEach { item ->
-                repository.decryptFromVault(item.id)
-                count++
+        val idsToUnlock = items.map { it.id }.distinct()
+        idsToUnlock.forEach { pendingVaultLocks[it] = false }
+        _privateVaultIds.value = _privateVaultIds.value - idsToUnlock.toSet()
+        recomputeFilteredMediaLists()
+        onDone(idsToUnlock.size)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                repository.decryptBatchFromVault(idsToUnlock)
+                idsToUnlock.forEach { pendingVaultLocks.remove(it) }
+                val synced = repository.getPrivateIdsSnapshot().toMutableSet()
+                pendingVaultLocks.forEach { (id, lock) ->
+                    if (lock) synced.add(id) else synced.remove(id)
+                }
+                _privateVaultIds.value = synced
             }
-            loadMedia(forceRefresh = true)
-            onDone(count)
+            withContext(Dispatchers.Main) {
+                recomputeFilteredMediaLists()
+            }
         }
     }
 

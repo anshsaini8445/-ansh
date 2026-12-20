@@ -157,11 +157,12 @@ fun AudioLibraryScreen(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            PermanentDeleteHelper.markItemsPermanentlyDeleted(context, pendingBatchDeleteItems)
-            viewModel.loadMedia()
+            val deletedItems = pendingBatchDeleteItems.toList()
+            PermanentDeleteHelper.markItemsPermanentlyDeleted(context, deletedItems)
+            viewModel.notifyExternalPermanentDeleteSuccess(deletedItems)
             Toast.makeText(
                 context,
-                if (isHindi) "${pendingBatchDeleteItems.size} गाने हमेशा के लिए हटाए गए" else "Deleted ${pendingBatchDeleteItems.size} songs permanently",
+                if (isHindi) "${deletedItems.size} गाने हमेशा के लिए हटाए गए" else "Deleted ${deletedItems.size} songs permanently",
                 Toast.LENGTH_SHORT
             ).show()
             pendingBatchDeleteItems = emptyList()
@@ -182,16 +183,19 @@ fun AudioLibraryScreen(
     fun executeBatchPermanentDelete(itemsToDelete: List<MediaItem>) {
         if (itemsToDelete.isEmpty()) return
         batchDeleteScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val deletedNow = mutableListOf<MediaItem>()
             val unDeleted = mutableListOf<MediaItem>()
             itemsToDelete.forEach { item ->
                 val deletedDirect = PermanentDeleteHelper.deletePermanently(context, item)
-                if (!deletedDirect) {
+                if (deletedDirect) {
+                    deletedNow.add(item)
+                } else {
                     unDeleted.add(item)
                 }
             }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                if (unDeleted.size < itemsToDelete.size) {
-                    viewModel.loadMedia()
+                if (deletedNow.isNotEmpty()) {
+                    viewModel.notifyExternalPermanentDeleteSuccess(deletedNow)
                 }
                 if (unDeleted.isNotEmpty()) {
                     val intentSender = PermanentDeleteHelper.createSystemPermanentDeleteRequest(context, unDeleted)
@@ -1415,7 +1419,7 @@ fun AudioLibraryScreen(
                         tintColor = HybridGold,
                         glassAlpha = 0.20f,
                         onClick = {
-                            selectedBatchItems.forEach { viewModel.toggleVaultLock(it) }
+                            viewModel.lockItemsInVault(selectedBatchItems)
                             Toast.makeText(context, if (isHindi) "🔒 प्राइवेट वॉल्ट में सुरक्षित किए गए!" else "🔒 Locked in Private Vault!", Toast.LENGTH_SHORT).show()
                             showBatchMoreDialog = false
                             multiSelectMode = false
@@ -1850,7 +1854,7 @@ fun AudioLibraryScreen(
             onToggleFavorite = { viewModel.toggleFavorite(it) },
             onLockInVault = { viewModel.toggleVaultLock(it) },
             onPermanentDeleteConfirmed = {
-                viewModel.deletePermanently(it)
+                viewModel.notifyExternalPermanentDeleteSuccess(listOf(it))
                 sevenMenuTargetItem = null
             },
             onMoveToRecycleBin = {

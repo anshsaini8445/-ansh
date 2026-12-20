@@ -148,6 +148,10 @@ fun PrivateFolderScreen(
         val vaultVideos = remember(privateItems, isDecoyVault) {
             if (isDecoyVault) emptyList() else privateItems.filter { it.isVideo }
         }
+        DisposableEffect(Unit) {
+            viewModel.setForegroundVideoActive(true)
+            onDispose { viewModel.setForegroundVideoActive(false) }
+        }
         BackHandler { activeVaultVideo = null }
         VideoPlayerView(
             videoPath = currentVideo.path,
@@ -184,7 +188,8 @@ fun PrivateFolderScreen(
         MusicPlayerScreen(
             viewModel = viewModel,
             onBackClick = { showVaultFullAudioPlayer = false },
-            accentColor = accentColor
+            accentColor = accentColor,
+            isPrivateVaultMode = true
         )
         return
     }

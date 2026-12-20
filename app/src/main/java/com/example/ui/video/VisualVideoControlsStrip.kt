@@ -83,7 +83,7 @@ fun VisualVideoControlsStrip(
     onOpenQueueSheet: () -> Unit = {},
     onOpenProControlSheet: () -> Unit = {},
     isProToolsOpen: Boolean = false,
-    accentColor: Color = Color(0xFF2ECC71),
+    accentColor: Color = Color.White,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -271,19 +271,19 @@ fun PureLiquidControlOrb(
     icon: ImageVector,
     badgeText: String?,
     active: Boolean,
-    accentColor: Color = Color(0xFF2ECC71),
+    accentColor: Color = Color.White,
     onClick: () -> Unit
 ) {
     val bgCol by animateColorAsState(
-        targetValue = if (active) accentColor.copy(alpha = 0.24f) else Color(0x78090E17),
+        targetValue = if (active) accentColor.copy(alpha = 0.34f) else Color(0x4A060A12),
         label = "orbBg"
     )
     val borderCol by animateColorAsState(
-        targetValue = if (active) accentColor.copy(alpha = 0.90f) else Color(0x42FFFFFF),
+        targetValue = if (active) accentColor.copy(alpha = 0.95f) else Color(0x54FFFFFF),
         label = "orbBorder"
     )
     val contentCol by animateColorAsState(
-        targetValue = if (active) accentColor else Color.White,
+        targetValue = if (active) Color.White else Color.White,
         label = "orbTint"
     )
 

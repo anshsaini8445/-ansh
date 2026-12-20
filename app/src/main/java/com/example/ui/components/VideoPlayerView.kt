@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -322,6 +323,55 @@ private fun saveSnapshotBitmapToGallery(
     }
 }
 
+private class VideoSessionHandles {
+    var exoPlayer: ExoPlayer? = null
+    var mediaPlayer: android.media.MediaPlayer? = null
+    var rawMediaPlayer: android.media.MediaPlayer? = null
+    var hwSurfaceView: FullScreenStudioSurfaceView? = null
+    var textureView: FullScreenStudioVideoView? = null
+    var loudnessEnhancer: LoudnessEnhancer? = null
+
+    fun releaseAll() {
+        try {
+            loudnessEnhancer?.release()
+        } catch (_: Exception) {
+        }
+        loudnessEnhancer = null
+        try {
+            exoPlayer?.let { exo ->
+                try {
+                    hwSurfaceView?.let { exo.clearVideoSurfaceView(it) }
+                    textureView?.let { exo.clearVideoTextureView(it) }
+                } catch (_: Exception) {
+                }
+                exo.stop()
+                exo.release()
+            }
+        } catch (_: Exception) {
+        }
+        exoPlayer = null
+        try {
+            rawMediaPlayer?.let { raw ->
+                if (raw.isPlaying) raw.stop()
+                raw.release()
+            }
+        } catch (_: Exception) {
+        }
+        rawMediaPlayer = null
+        try {
+            mediaPlayer?.let { mp ->
+                if (mp.isPlaying) mp.stop()
+                mp.reset()
+                mp.release()
+            }
+        } catch (_: Exception) {
+        }
+        mediaPlayer = null
+        hwSurfaceView = null
+        textureView = null
+    }
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun VideoPlayerView(
@@ -359,7 +409,47 @@ fun VideoPlayerView(
     var rawFallbackMediaPlayerRef by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
     var loudnessEnhancer by remember { mutableStateOf<LoudnessEnhancer?>(null) }
 
-    var isPlaying by remember { mutableStateOf(true) }
+    fun releaseActiveEngineSync() {
+        try {
+            loudnessEnhancer?.release()
+        } catch (_: Exception) {
+        }
+        loudnessEnhancer = null
+        try {
+            exoPlayerRef?.let { exo ->
+                try {
+                    hwSurfaceViewRef?.let { exo.clearVideoSurfaceView(it) }
+                    videoViewRef?.let { exo.clearVideoTextureView(it) }
+                } catch (_: Exception) {
+                }
+                exo.stop()
+                exo.release()
+            }
+        } catch (_: Exception) {
+        }
+        exoPlayerRef = null
+        try {
+            rawFallbackMediaPlayerRef?.let { raw ->
+                if (raw.isPlaying) raw.stop()
+                raw.release()
+            }
+        } catch (_: Exception) {
+        }
+        rawFallbackMediaPlayerRef = null
+        try {
+            mediaPlayerRef?.let { mp ->
+                if (mp.isPlaying) mp.stop()
+                mp.reset()
+                mp.release()
+            }
+        } catch (_: Exception) {
+        }
+        mediaPlayerRef = null
+        hwSurfaceViewRef = null
+        videoViewRef = null
+    }
+
+    var isPlaying by remember(videoPath) { mutableStateOf(true) }
     LaunchedEffect(isPlaying) {
         onPlayingStateChanged(isPlaying)
     }
@@ -1041,6 +1131,20 @@ fun VideoPlayerView(
                             )
                     }
                     window.decorView.requestApplyInsets()
+                    val sysAutoRotateEnabled = try {
+                        android.provider.Settings.System.getInt(
+                            context.contentResolver,
+                            android.provider.Settings.System.ACCELEROMETER_ROTATION,
+                            0
+                        ) == 1
+                    } catch (_: Exception) {
+                        false
+                    }
+                    activity.requestedOrientation = if (sysAutoRotateEnabled) {
+                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                    } else {
+                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    }
                 }
             } catch (_: Exception) {
             }
@@ -1054,6 +1158,12 @@ fun VideoPlayerView(
         showQueueDialog ||
         showMediaInfoDialog ||
         showSpeedDialog
+
+    LaunchedEffect(isAnyOverlayDialogOpen) {
+        if (!isAnyOverlayDialogOpen) {
+            lastInteractionTime = System.currentTimeMillis()
+        }
+    }
 
     // Auto-Hide Controls Timer: 2.2s minimal hide when screen locked, 10s when unlocked (pauses while tool dialogs are open)
     LaunchedEffect(showControls, lastInteractionTime, isPlaying, isScreenLocked, isAnyOverlayDialogOpen) {
@@ -1219,7 +1329,8 @@ fun VideoPlayerView(
         )
     }
 
-    DisposableEffect(videoPath, allVideos) {
+    val latestAllVideos by rememberUpdatedState(allVideos)
+    DisposableEffect(videoPath) {
         val delegate = object : MediaNotificationHelper.ControlDelegate {
             override fun onNotificationPlayPause() {
                 if (isPlaying) onNotificationPause() else onNotificationPlay()
@@ -1249,18 +1360,20 @@ fun VideoPlayerView(
             }
 
             override fun onNotificationNext() {
-                if (allVideos.isNotEmpty()) {
-                    val idx = allVideos.indexOfFirst { it.path == videoPath }
-                    val nextIdx = if (idx >= 0) (idx + 1) % allVideos.size else 0
-                    onSelectVideo(allVideos[nextIdx])
+                val queue = latestAllVideos
+                if (queue.isNotEmpty()) {
+                    val idx = queue.indexOfFirst { it.path == videoPath }
+                    val nextIdx = if (idx >= 0) (idx + 1) % queue.size else 0
+                    onSelectVideo(queue[nextIdx])
                 }
             }
 
             override fun onNotificationPrevious() {
-                if (allVideos.isNotEmpty()) {
-                    val idx = allVideos.indexOfFirst { it.path == videoPath }
-                    val prevIdx = if (idx > 0) idx - 1 else allVideos.lastIndex
-                    onSelectVideo(allVideos[prevIdx])
+                val queue = latestAllVideos
+                if (queue.isNotEmpty()) {
+                    val idx = queue.indexOfFirst { it.path == videoPath }
+                    val prevIdx = if (idx > 0) idx - 1 else queue.lastIndex
+                    onSelectVideo(queue[prevIdx])
                 }
             }
 
@@ -1309,65 +1422,6 @@ fun VideoPlayerView(
             }
             if (currentPosMs > 0L) {
                 onProgressUpdate(currentPosMs)
-            }
-            try {
-                loudnessEnhancer?.release()
-            } catch (_: Exception) {
-            }
-            loudnessEnhancer = null
-            try {
-                exoPlayerRef?.let { exo ->
-                    try {
-                        hwSurfaceViewRef?.let { exo.clearVideoSurfaceView(it) }
-                        videoViewRef?.let { exo.clearVideoTextureView(it) }
-                    } catch (_: Exception) {
-                    }
-                    exo.stop()
-                    exo.release()
-                }
-            } catch (_: Exception) {
-            }
-            exoPlayerRef = null
-            try {
-                rawFallbackMediaPlayerRef?.let { raw ->
-                    if (raw.isPlaying) raw.stop()
-                    raw.release()
-                }
-            } catch (_: Exception) {
-            }
-            rawFallbackMediaPlayerRef = null
-            try {
-                mediaPlayerRef?.let { mp ->
-                    if (mp.isPlaying) mp.stop()
-                    mp.reset()
-                    mp.release()
-                }
-            } catch (_: Exception) {
-            }
-            mediaPlayerRef = null
-            hwSurfaceViewRef = null
-            videoViewRef = null
-            try {
-                val activity = context as? Activity
-                activity?.window?.let { win ->
-                    androidx.core.view.WindowCompat.getInsetsController(win, hostView)
-                        .show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-                }
-                val sysAutoRotateEnabled = try {
-                    android.provider.Settings.System.getInt(
-                        context.contentResolver,
-                        android.provider.Settings.System.ACCELEROMETER_ROTATION,
-                        0
-                    ) == 1
-                } catch (_: Exception) {
-                    false
-                }
-                activity?.requestedOrientation = if (sysAutoRotateEnabled) {
-                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-                } else {
-                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                }
-            } catch (_: Exception) {
             }
         }
     }
@@ -1824,8 +1878,29 @@ fun VideoPlayerView(
         val configWidthDp = currentConfig.screenWidthDp
         val configHeightDp = currentConfig.screenHeightDp
         key(videoPath, streamRetryNonce) {
+            val sessionHandles = remember(videoPath, streamRetryNonce) { VideoSessionHandles() }
+            DisposableEffect(sessionHandles) {
+                onDispose {
+                    val relExo = sessionHandles.exoPlayer
+                    val relMp = sessionHandles.mediaPlayer
+                    val relRaw = sessionHandles.rawMediaPlayer
+                    val relHw = sessionHandles.hwSurfaceView
+                    val relTex = sessionHandles.textureView
+                    val relEnh = sessionHandles.loudnessEnhancer
+                    sessionHandles.releaseAll()
+                    if (exoPlayerRef === relExo) exoPlayerRef = null
+                    if (mediaPlayerRef === relMp) mediaPlayerRef = null
+                    if (rawFallbackMediaPlayerRef === relRaw) rawFallbackMediaPlayerRef = null
+                    if (hwSurfaceViewRef === relHw) hwSurfaceViewRef = null
+                    if (videoViewRef === relTex) videoViewRef = null
+                    if (loudnessEnhancer === relEnh) loudnessEnhancer = null
+                }
+            }
             AndroidView(
                 factory = { ctx ->
+                    // Release previous hardware decoder/session synchronously before allocating a new one
+                    // so MediaCodec resources never exhaust or collide during Playing Queue track switches.
+                    releaseActiveEngineSync()
                     object : android.widget.FrameLayout(ctx) {
                         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
                             super.onSizeChanged(w, h, oldw, oldh)
@@ -1852,6 +1927,7 @@ fun VideoPlayerView(
                         // Layer 1: Zero-copy Hardware Composer SurfaceView for ultra-smooth 8K/4K/2K/1080p/720p/480p playback
                         val hwSurface = FullScreenStudioSurfaceView(ctx).apply {
                             hwSurfaceViewRef = this
+                            sessionHandles.hwSurfaceView = this
                             visibility = if (requiresTextureFxLayer) android.view.View.GONE else android.view.View.VISIBLE
                             layoutParams = android.widget.FrameLayout.LayoutParams(
                                 android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1863,6 +1939,7 @@ fun VideoPlayerView(
                         val customVideoView = FullScreenStudioVideoView(ctx).apply {
                             val targetTextureView = this
                             videoViewRef = this
+                            sessionHandles.textureView = this
                             visibility = if (requiresTextureFxLayer) android.view.View.VISIBLE else android.view.View.GONE
                             layoutParams = android.widget.FrameLayout.LayoutParams(
                                 android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1881,6 +1958,7 @@ fun VideoPlayerView(
                                 isStreamBuffering = false
                                 streamErrorMessage = null
                                 mediaPlayerRef = mp
+                                sessionHandles.mediaPlayer = mp
                                 try {
                                     mp.setVideoScalingMode(android.media.MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
                                 } catch (_: Exception) {
@@ -1952,6 +2030,7 @@ fun VideoPlayerView(
                                 try {
                                     loudnessEnhancer?.release()
                                     loudnessEnhancer = LoudnessEnhancer(mp.audioSessionId)
+                                    sessionHandles.loudnessEnhancer = loudnessEnhancer
                                     if (volumePercent > 100) {
                                         loudnessEnhancer?.setTargetGain((volumePercent - 100) * 18)
                                         loudnessEnhancer?.enabled = true
@@ -1966,6 +2045,7 @@ fun VideoPlayerView(
                                 } catch (_: Exception) {
                                 }
                                 rawFallbackMediaPlayerRef = rawMp
+                                sessionHandles.rawMediaPlayer = rawMp
                                 val prepareWithSurface: (android.view.Surface) -> Unit = { surface ->
                                     try {
                                         if (requiresTextureFxLayer) {
@@ -2171,8 +2251,13 @@ fun VideoPlayerView(
                                             C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
                                     } catch (_: Throwable) {
                                     }
-                                    try { exoPlayerRef?.release() } catch (_: Exception) {}
+                                    releaseActiveEngineSync()
+                                    hwSurfaceViewRef = hwSurface
+                                    videoViewRef = targetTextureView
+                                    sessionHandles.hwSurfaceView = hwSurface
+                                    sessionHandles.textureView = targetTextureView
                                     exoPlayerRef = exo
+                                    sessionHandles.exoPlayer = exo
 
                                     val sourceUri = when {
                                         isNetworkStream ||
@@ -2247,6 +2332,7 @@ fun VideoPlayerView(
                                                             enabled = true
                                                         }
                                                     }
+                                                    sessionHandles.loudnessEnhancer = loudnessEnhancer
                                                 } catch (_: Exception) {
                                                 }
                                             }
@@ -2287,6 +2373,7 @@ fun VideoPlayerView(
                                                                     enabled = true
                                                                 }
                                                             }
+                                                            sessionHandles.loudnessEnhancer = loudnessEnhancer
                                                         } catch (_: Exception) {
                                                         }
                                                     }
@@ -2392,6 +2479,9 @@ fun VideoPlayerView(
                                             }
                                             if (exoPlayerRef === exo) {
                                                 exoPlayerRef = null
+                                            }
+                                            if (sessionHandles.exoPlayer === exo) {
+                                                sessionHandles.exoPlayer = null
                                             }
                                             if (startDirectFileDescriptorFallback()) {
                                                 incompleteRecoveryMessage = null
@@ -2538,14 +2628,14 @@ fun VideoPlayerView(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xDD0B1322))
-                    .border(1.5.dp, accentColor.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                    .background(Color(0x64060A12))
+                    .border(1.2.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
                     .padding(horizontal = 22.dp, vertical = 16.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator(
-                        color = accentColor,
+                        color = Color.White,
                         strokeWidth = 3.dp,
                         modifier = Modifier.size(34.dp)
                     )
@@ -2558,7 +2648,7 @@ fun VideoPlayerView(
                     )
                     Text(
                         text = displayTitle,
-                        color = accentColor,
+                        color = Color.White.copy(alpha = 0.82f),
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
                         maxLines = 1,
@@ -2575,8 +2665,8 @@ fun VideoPlayerView(
                     .align(Alignment.Center)
                     .padding(horizontal = 28.dp)
                     .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xEB0B1322))
-                    .border(1.5.dp, Color(0xFFFF5252).copy(alpha = 0.65f), RoundedCornerShape(22.dp))
+                    .background(Color(0x88060A12))
+                    .border(1.2.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
                     .padding(horizontal = 20.dp, vertical = 18.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -2584,7 +2674,7 @@ fun VideoPlayerView(
                     Icon(
                         imageVector = Icons.Default.WifiOff,
                         contentDescription = "Stream Error",
-                        tint = Color(0xFFFF5252),
+                        tint = Color.White,
                         modifier = Modifier.size(34.dp)
                     )
                     Spacer(modifier = Modifier.height(10.dp))
@@ -2597,13 +2687,16 @@ fun VideoPlayerView(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = errMsg,
-                        color = Color.White.copy(alpha = 0.75f),
+                        color = Color.White.copy(alpha = 0.78f),
                         fontSize = 12.sp,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(onClick = onBackClick) {
+                        OutlinedButton(
+                            onClick = onBackClick,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f))
+                        ) {
                             Text("Back", color = Color.White, fontWeight = FontWeight.Bold)
                         }
                         Button(
@@ -2613,9 +2706,10 @@ fun VideoPlayerView(
                                 streamRetryNonce++
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = accentColor,
-                                contentColor = contrastContentColor(accentColor)
-                            )
+                                containerColor = Color(0x42FFFFFF),
+                                contentColor = Color.White
+                            ),
+                            border = BorderStroke(1.2.dp, Color.White)
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -2633,8 +2727,8 @@ fun VideoPlayerView(
                     .align(Alignment.Center)
                     .padding(horizontal = 24.dp)
                     .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xEB0B1322))
-                    .border(1.5.dp, Color(0xFFFFB300).copy(alpha = 0.75f), RoundedCornerShape(22.dp))
+                    .background(Color(0x88060A12))
+                    .border(1.2.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
                     .padding(horizontal = 18.dp, vertical = 16.dp)
                     .testTag("incomplete_video_recovery_card"),
                 contentAlignment = Alignment.Center
@@ -2643,7 +2737,7 @@ fun VideoPlayerView(
                     Icon(
                         imageVector = Icons.Default.FastForward,
                         contentDescription = "Forward Recovery",
-                        tint = Color(0xFFFFB300),
+                        tint = Color.White,
                         modifier = Modifier.size(30.dp)
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -2656,7 +2750,7 @@ fun VideoPlayerView(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = recMsg,
-                        color = Color.White.copy(alpha = 0.78f),
+                        color = Color.White.copy(alpha = 0.80f),
                         fontSize = 11.5.sp,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
@@ -2688,9 +2782,10 @@ fun VideoPlayerView(
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = accentColor,
-                                contentColor = contrastContentColor(accentColor)
+                                containerColor = Color(0x42FFFFFF),
+                                contentColor = Color.White
                             ),
+                            border = BorderStroke(1.2.dp, Color.White),
                             modifier = Modifier.testTag("recovery_skip_forward_btn")
                         ) {
                             Text("Skip +15s ⏩", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
@@ -2713,6 +2808,7 @@ fun VideoPlayerView(
                                     streamRetryNonce++
                                 }
                             },
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
                             modifier = Modifier.testTag("recovery_retry_btn")
                         ) {
                             Text("Retry", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
@@ -2725,6 +2821,7 @@ fun VideoPlayerView(
                                     val nextIdx = if (idx >= 0) (idx + 1) % allVideos.size else 0
                                     onSelectVideo(allVideos[nextIdx])
                                 },
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
                                 modifier = Modifier.testTag("recovery_next_video_btn")
                             ) {
                                 Text("Next ⏭", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
@@ -2845,161 +2942,161 @@ fun VideoPlayerView(
             }
         }
 
-        // Clean Stacked Floating Top Pills (never collide with each other or the Top Bar)
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = if (showControls) 64.dp else 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Live Pending / Partially Downloaded Stream Badge
-            if (isPartialDownloadStream) {
-                val mbStr = remember(partialLiveBytes) {
-                    if (partialLiveBytes >= 1024 * 1024L) {
-                        String.format(Locale.US, "%.1f MB", partialLiveBytes / (1024f * 1024f))
-                    } else {
-                        String.format(Locale.US, "%d KB", (partialLiveBytes / 1024L).coerceAtLeast(1L))
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xDC0B101B))
-                        .border(1.2.dp, Color(0xFFFFB300), RoundedCornerShape(50))
-                        .padding(horizontal = 14.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = "Pending Stream • $mbStr (${formatVideoTime(totalDurationMs)})",
-                        color = Color(0xFFFFD180),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-            }
-
-            // Prominent Floating Top Live Speed Badge & Quick +/- Stepper Pill
-            if ((isLongPressSpeedActive || playbackSpeed != 1.0f) && !isScreenLocked) {
-                val badgeAccent = when {
-                    playbackSpeed >= 6.0f -> Color(0xFFFF4D6D)
-                    playbackSpeed >= 3.5f -> Color(0xFFFFB300)
-                    else -> accentColor
-                }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xE6080D18))
-                        .border(1.4.dp, badgeAccent, RoundedCornerShape(50))
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                val next = ((Math.round((playbackSpeed - 0.25f) * 4f) / 4f)).coerceIn(0.25f, 8.0f)
-                                baseUserSpeed = next
-                                playbackSpeed = next
-                                applyHardwarePlaybackSpeed(mediaPlayerRef, next)
-                                lastInteractionTime = System.currentTimeMillis()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x28FFFFFF)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("−", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
+        // Clean Stacked Floating Top Pills (Hidden cleanly whenever 3-dot/overlay opens)
+        if (!isAnyOverlayDialogOpen) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = if (showControls) 64.dp else 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Live Pending / Partially Downloaded Stream Badge
+                if (isPartialDownloadStream) {
+                    val mbStr = remember(partialLiveBytes) {
+                        if (partialLiveBytes >= 1024 * 1024L) {
+                            String.format(Locale.US, "%.1f MB", partialLiveBytes / (1024f * 1024f))
+                        } else {
+                            String.format(Locale.US, "%d KB", (partialLiveBytes / 1024L).coerceAtLeast(1L))
                         }
                     }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0x52060A12))
+                            .border(1.1.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(50))
+                            .padding(horizontal = 14.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "Pending Stream • $mbStr (${formatVideoTime(totalDurationMs)})",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
 
+                // Prominent Floating Top Live Speed Badge & Quick +/- Stepper Pill
+                if ((isLongPressSpeedActive || playbackSpeed != 1.0f) && !isScreenLocked) {
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .clickable {
-                                showSpeedDialog = true
-                                lastInteractionTime = System.currentTimeMillis()
-                            }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FastForward,
-                            contentDescription = "Open Playback Speed Settings",
-                            tint = badgeAccent,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = String.format(Locale.US, "%.2fx SPEED", playbackSpeed),
-                            color = Color.White,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                val next = ((Math.round((playbackSpeed + 0.25f) * 4f) / 4f)).coerceIn(0.25f, 8.0f)
-                                baseUserSpeed = next
-                                playbackSpeed = next
-                                applyHardwarePlaybackSpeed(mediaPlayerRef, next)
-                                lastInteractionTime = System.currentTimeMillis()
-                            },
-                        contentAlignment = Alignment.Center
+                            .background(Color(0x52060A12))
+                            .border(1.2.dp, Color.White.copy(alpha = 0.72f), RoundedCornerShape(50))
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(26.dp)
+                                .size(40.dp)
                                 .clip(CircleShape)
-                                .background(badgeAccent.copy(alpha = 0.28f)),
+                                .clickable {
+                                    val next = ((Math.round((playbackSpeed - 0.25f) * 4f) / 4f)).coerceIn(0.25f, 8.0f)
+                                    baseUserSpeed = next
+                                    playbackSpeed = next
+                                    applyHardwarePlaybackSpeed(mediaPlayerRef, next)
+                                    lastInteractionTime = System.currentTimeMillis()
+                                },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("+", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x28FFFFFF)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("−", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable {
+                                    showSpeedDialog = true
+                                    lastInteractionTime = System.currentTimeMillis()
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FastForward,
+                                contentDescription = "Open Playback Speed Settings",
+                                tint = Color.White,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = String.format(Locale.US, "%.2fx SPEED", playbackSpeed),
+                                color = Color.White,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    val next = ((Math.round((playbackSpeed + 0.25f) * 4f) / 4f)).coerceIn(0.25f, 8.0f)
+                                    baseUserSpeed = next
+                                    playbackSpeed = next
+                                    applyHardwarePlaybackSpeed(mediaPlayerRef, next)
+                                    lastInteractionTime = System.currentTimeMillis()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x34FFFFFF)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("+", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                            }
                         }
                     }
                 }
             }
         }
 
-        // --- SCREENSHOT-STYLE VERTICAL PILL HUD FOR BRIGHTNESS (Left Swipe) ---
+        // --- WHITE TRANSPARENT VERTICAL PILL HUD FOR BRIGHTNESS (Left Swipe) ---
         VerticalVolumeBrightnessPillHud(
-            visible = gestureHudState?.mode == LockedGestureMode.VERTICAL_BRIGHTNESS,
+            visible = !isAnyOverlayDialogOpen && gestureHudState?.mode == LockedGestureMode.VERTICAL_BRIGHTNESS,
             isVolume = false,
             percentValue = brightnessPercent,
             maxValue = 100,
-            accentColor = accentColor,
+            accentColor = Color.White,
+            pureWhiteGlass = true,
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .padding(start = 28.dp)
         )
 
-        // --- SCREENSHOT-STYLE VERTICAL PILL HUD FOR VOLUME 0-200% (Right Swipe) ---
+        // --- WHITE TRANSPARENT VERTICAL PILL HUD FOR VOLUME 0-200% (Right Swipe) ---
         VerticalVolumeBrightnessPillHud(
-            visible = gestureHudState?.mode == LockedGestureMode.VERTICAL_VOLUME,
+            visible = !isAnyOverlayDialogOpen && gestureHudState?.mode == LockedGestureMode.VERTICAL_VOLUME,
             isVolume = true,
             percentValue = volumePercent,
             maxValue = 200,
-            accentColor = accentColor,
+            accentColor = Color.White,
+            pureWhiteGlass = true,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(end = 28.dp)
         )
 
         // Slim Top-Floating Dynamic Speed Capsule (0.25x - 8.0x, zero screen blocking)
-        if (gestureHudState?.mode == LockedGestureMode.DYNAMIC_SPEED_SLIDE) {
+        if (!isAnyOverlayDialogOpen && gestureHudState?.mode == LockedGestureMode.DYNAMIC_SPEED_SLIDE) {
             VideoGestureHudOverlay(
                 hudState = gestureHudState,
-                accentColor = accentColor,
+                accentColor = Color.White,
+                pureWhiteGlass = true,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
@@ -3008,16 +3105,17 @@ fun VideoPlayerView(
         }
 
         // Center HUD Overlay for Horizontal Seek Scrubbing
-        if (gestureHudState?.mode == LockedGestureMode.HORIZONTAL_SEEK) {
+        if (!isAnyOverlayDialogOpen && gestureHudState?.mode == LockedGestureMode.HORIZONTAL_SEEK) {
             VideoGestureHudOverlay(
                 hudState = gestureHudState,
-                accentColor = accentColor,
+                accentColor = Color.White,
+                pureWhiteGlass = true,
                 modifier = Modifier.align(Alignment.Center)
             )
         }
 
         // Transient Gesture / Zoom Pill Readout (Auto-clears smoothly after 1.8s–3.5s; Zoom pill taps reset to 100%)
-        if (gestureHudState == null) {
+        if (!isAnyOverlayDialogOpen && gestureHudState == null) {
             gestureOverlayText?.let { pillText ->
                 val isZoomPill = pillText.startsWith("Zoom", ignoreCase = true)
                 val pillDisplayText = if (isZoomPill && kotlin.math.abs(zoomScale - 1.0f) > 0.02f) {
@@ -3029,8 +3127,8 @@ fun VideoPlayerView(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0x6E080D17))
-                        .border(1.dp, accentColor.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
+                        .background(Color(0x52060A12))
+                        .border(1.dp, Color.White.copy(alpha = 0.68f), RoundedCornerShape(18.dp))
                         .then(
                             if (isZoomPill && kotlin.math.abs(zoomScale - 1.0f) > 0.02f) {
                                 Modifier.clickable {
@@ -3054,9 +3152,9 @@ fun VideoPlayerView(
             }
         }
 
-        // --- SUBTLE CORNER LOCK ICON ONLY (Appears briefly on tap while locked; no green Unlock pill!) ---
+        // --- SUBTLE CORNER LOCK ICON ONLY (Appears briefly on tap while locked) ---
         AnimatedVisibility(
-            visible = showControls && isScreenLocked,
+            visible = showControls && isScreenLocked && !isAnyOverlayDialogOpen,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -3070,6 +3168,7 @@ fun VideoPlayerView(
                 hitSize = 48.dp,
                 visualSize = 38.dp,
                 iconSize = 18.dp,
+                accentColor = Color.White,
                 modifier = Modifier.testTag("video_corner_unlock_pill"),
                 onClick = {
                     isScreenLocked = false
@@ -3098,7 +3197,7 @@ fun VideoPlayerView(
             remainingEndMs in 1L..5_500L
 
         AnimatedVisibility(
-            visible = showUpNextBanner,
+            visible = showUpNextBanner && !isAnyOverlayDialogOpen,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -3114,14 +3213,14 @@ fun VideoPlayerView(
                 modifier = Modifier
                     .widthIn(max = 290.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xD80A101D))
-                    .border(1.dp, accentColor.copy(alpha = 0.72f), RoundedCornerShape(16.dp))
+                    .background(Color(0x5A060A12))
+                    .border(1.dp, Color.White.copy(alpha = 0.62f), RoundedCornerShape(16.dp))
                     .padding(horizontal = 12.dp, vertical = 9.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Up Next in ${secsLeft}s",
-                        color = accentColor,
+                        color = Color.White.copy(alpha = 0.85f),
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Black
                     )
@@ -3136,12 +3235,13 @@ fun VideoPlayerView(
                 }
                 Surface(
                     onClick = { onSelectVideo(nextVid) },
-                    color = accentColor,
+                    color = Color(0x44FFFFFF),
+                    border = BorderStroke(1.dp, Color.White),
                     shape = RoundedCornerShape(50)
                 ) {
                     Text(
                         text = "Play Now",
-                        color = contrastContentColor(accentColor),
+                        color = Color.White,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Black,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -3153,14 +3253,14 @@ fun VideoPlayerView(
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Cancel Up Next",
-                        tint = Color.White.copy(alpha = 0.78f),
+                        tint = Color.White.copy(alpha = 0.85f),
                         modifier = Modifier.size(15.dp)
                     )
                 }
             }
         }
 
-        // --- MINIMAL IMMERSIVE CONTROLS (Auto-Hide after 3s, Adaptive for Split-Screen, Multi-Window & PiP) ---
+        // --- MINIMAL IMMERSIVE CONTROLS (Hidden cleanly behind 3-dot/overlay menus; Adaptive for Split-Screen, Multi-Window & PiP) ---
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val activity = context as? Activity
             val inSystemPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -3172,7 +3272,7 @@ fun VideoPlayerView(
             val isCompactSplitWindow = !isPipOrMicroWindow && (maxHeight < 410.dp || maxWidth < 360.dp)
 
             AnimatedVisibility(
-                visible = showControls && !isScreenLocked && !isPipOrMicroWindow,
+                visible = showControls && !isScreenLocked && !isPipOrMicroWindow && !isAnyOverlayDialogOpen,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize()
@@ -3310,15 +3410,9 @@ fun VideoPlayerView(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (resBadge.isNotBlank()) {
-                                    val resColor = when {
-                                        resBadge.startsWith("8K") -> Color(0xFFFFD54F)
-                                        resBadge.startsWith("4K") -> HybridEmerald
-                                        resBadge.startsWith("2K") -> HybridCyan
-                                        else -> Color.White.copy(alpha = 0.78f)
-                                    }
                                     Text(
                                         text = "$resBadge • ${nativeVideoWidth}×${nativeVideoHeight}",
-                                        color = resColor,
+                                        color = Color.White.copy(alpha = 0.88f),
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1
@@ -3327,7 +3421,7 @@ fun VideoPlayerView(
                                 if (isSoftwareFallbackActive) {
                                     Text(
                                         text = "SW Frame Mode",
-                                        color = accentColor,
+                                        color = Color.White.copy(alpha = 0.90f),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1
@@ -3336,7 +3430,7 @@ fun VideoPlayerView(
                                 if (playbackSpeed != 1.0f) {
                                     Text(
                                         text = "${playbackSpeed}x Speed",
-                                        color = accentColor,
+                                        color = Color.White.copy(alpha = 0.92f),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1
@@ -3345,7 +3439,7 @@ fun VideoPlayerView(
                                 if (sleepAtEndOfVideo) {
                                     Text(
                                         text = "Sleep: End of Video",
-                                        color = accentColor,
+                                        color = Color.White.copy(alpha = 0.88f),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1
@@ -3353,7 +3447,7 @@ fun VideoPlayerView(
                                 } else if (videoSleepRemainingSeconds > 0) {
                                     Text(
                                         text = "Sleep ${formatVideoTime(videoSleepRemainingSeconds * 1000L)}",
-                                        color = accentColor,
+                                        color = Color.White.copy(alpha = 0.88f),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1
@@ -3450,8 +3544,8 @@ fun VideoPlayerView(
                                     modifier = Modifier
                                         .size(sideBtnSize)
                                         .clip(CircleShape)
-                                        .background(Color(0x52070B13))
-                                        .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+                                        .background(Color(0x3E060A12))
+                                        .border(1.dp, Color.White.copy(alpha = 0.34f), CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
@@ -3477,8 +3571,8 @@ fun VideoPlayerView(
                                 modifier = Modifier
                                     .size(seekBtnSize)
                                     .clip(CircleShape)
-                                    .background(Color(0x52070B13))
-                                    .border(0.8.dp, Color.White.copy(alpha = 0.20f), CircleShape),
+                                    .background(Color(0x3E060A12))
+                                    .border(1.dp, Color.White.copy(alpha = 0.38f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -3506,8 +3600,8 @@ fun VideoPlayerView(
                                 modifier = Modifier
                                     .size(playBtnSize)
                                     .clip(CircleShape)
-                                    .background(Color(0x6B090F1B))
-                                    .border(1.1.dp, Color.White.copy(alpha = 0.42f), CircleShape),
+                                    .background(Color(0x4A060A12))
+                                    .border(1.2.dp, Color.White.copy(alpha = 0.52f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -3532,8 +3626,8 @@ fun VideoPlayerView(
                                 modifier = Modifier
                                     .size(seekBtnSize)
                                     .clip(CircleShape)
-                                    .background(Color(0x52070B13))
-                                    .border(0.8.dp, Color.White.copy(alpha = 0.20f), CircleShape),
+                                    .background(Color(0x3E060A12))
+                                    .border(1.dp, Color.White.copy(alpha = 0.38f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -3564,8 +3658,8 @@ fun VideoPlayerView(
                                     modifier = Modifier
                                         .size(sideBtnSize)
                                         .clip(CircleShape)
-                                        .background(Color(0x52070B13))
-                                        .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+                                        .background(Color(0x3E060A12))
+                                        .border(1.dp, Color.White.copy(alpha = 0.34f), CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
@@ -3760,7 +3854,7 @@ fun VideoPlayerView(
                         onOpenQueueSheet = { showQueueDialog = true },
                         onOpenProControlSheet = { showThreeDotSheet = true },
                         isProToolsOpen = showThreeDotSheet,
-                        accentColor = accentColor
+                        accentColor = Color.White
                     )
 
                     Spacer(modifier = Modifier.height(5.dp))
@@ -3822,8 +3916,8 @@ fun VideoPlayerView(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Color(0x78080D18))
-                                .border(1.dp, accentColor.copy(alpha = 0.78f), RoundedCornerShape(14.dp))
+                                .background(Color(0x56060A12))
+                                .border(1.dp, Color.White.copy(alpha = 0.62f), RoundedCornerShape(14.dp))
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             seekPreviewBitmap?.let { frameBmp ->
@@ -3834,7 +3928,7 @@ fun VideoPlayerView(
                                     modifier = Modifier
                                         .size(width = 76.dp, height = 44.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .border(0.8.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                                        .border(0.8.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
                                 )
                             }
                             Column {
@@ -3846,7 +3940,7 @@ fun VideoPlayerView(
                                 )
                                 Text(
                                     text = "/ ${formatVideoTime(safeMaxMs)}",
-                                    color = accentColor,
+                                    color = Color.White.copy(alpha = 0.85f),
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -3964,8 +4058,8 @@ fun VideoPlayerView(
                             onClick = {}
                         ),
                         shape = panelShape,
-                        color = Color(0x6E080E1B),
-                        border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.45f)),
+                        color = Color(0x46060A12),
+                        border = BorderStroke(1.1.dp, Color.White.copy(alpha = 0.48f)),
                         shadowElevation = 0.dp
                     ) {
                         Column(
@@ -3983,14 +4077,14 @@ fun VideoPlayerView(
                                         modifier = Modifier
                                             .size(32.dp)
                                             .clip(CircleShape)
-                                            .background(accentColor.copy(alpha = 0.22f))
-                                            .border(1.2.dp, accentColor.copy(alpha = 0.85f), CircleShape),
+                                            .background(Color(0x26FFFFFF))
+                                            .border(1.1.dp, Color.White.copy(alpha = 0.72f), CircleShape),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Tune,
                                             contentDescription = null,
-                                            tint = accentColor,
+                                            tint = Color.White,
                                             modifier = Modifier.size(17.dp)
                                         )
                                     }
@@ -4010,13 +4104,13 @@ fun VideoPlayerView(
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(50))
-                                                .background(accentColor.copy(alpha = 0.18f))
-                                                .border(1.dp, accentColor, RoundedCornerShape(50))
+                                                .background(Color(0x28FFFFFF))
+                                                .border(1.dp, Color.White.copy(alpha = 0.78f), RoundedCornerShape(50))
                                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                                         ) {
                                             Text(
                                                 text = if (sleepAtEndOfVideo) "End of Video" else formatVideoTime(videoSleepRemainingSeconds * 1000L),
-                                                color = accentColor,
+                                                color = Color.White,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.ExtraBold
                                             )
@@ -4026,7 +4120,7 @@ fun VideoPlayerView(
                                         Icon(
                                             imageVector = Icons.Default.Close,
                                             contentDescription = "Close Studio Tools",
-                                            tint = Color.White.copy(alpha = 0.85f),
+                                            tint = Color.White,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -4043,13 +4137,13 @@ fun VideoPlayerView(
                                     .verticalScroll(androidx.compose.foundation.rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                // 1. SLEEP TIMER (Unified Translucent Accent Color)
+                                // 1. SLEEP TIMER (Pure White Translucent Glass)
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(16.dp))
-                                        .background(Color(0x48121B2E))
-                                        .border(1.dp, accentColor.copy(alpha = 0.40f), RoundedCornerShape(16.dp))
+                                        .background(Color(0x3405080F))
+                                        .border(1.dp, Color.White.copy(alpha = 0.34f), RoundedCornerShape(16.dp))
                                         .padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
@@ -4058,13 +4152,14 @@ fun VideoPlayerView(
                                             modifier = Modifier
                                                 .size(26.dp)
                                                 .clip(CircleShape)
-                                                .background(accentColor.copy(alpha = 0.22f)),
+                                                .background(Color(0x24FFFFFF))
+                                                .border(0.9.dp, Color.White.copy(alpha = 0.62f), CircleShape),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
                                                 Icons.Default.Bedtime,
                                                 contentDescription = null,
-                                                tint = accentColor,
+                                                tint = Color.White,
                                                 modifier = Modifier.size(15.dp)
                                             )
                                         }
@@ -4092,10 +4187,10 @@ fun VideoPlayerView(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (selected) accentColor else Color(0x22FFFFFF))
+                                                    .background(if (selected) Color(0x48FFFFFF) else Color(0x18FFFFFF))
                                                     .border(
-                                                        1.dp,
-                                                        if (selected) accentColor else Color.White.copy(alpha = 0.16f),
+                                                        if (selected) 1.4.dp else 0.9.dp,
+                                                        if (selected) Color.White else Color.White.copy(alpha = 0.26f),
                                                         RoundedCornerShape(10.dp)
                                                     )
                                                     .clickable {
@@ -4103,14 +4198,16 @@ fun VideoPlayerView(
                                                         videoSleepTimerTotalMinutes = mins
                                                         videoSleepRemainingSeconds = if (mins == 0) 0 else mins * 60
                                                     }
-                                                    .padding(vertical = 7.dp),
+                                                    .padding(vertical = 8.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
                                                     text = label,
-                                                    color = if (selected) contrastContentColor(accentColor) else Color.White,
+                                                    color = Color.White,
                                                     fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 12.sp
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
                                             }
                                         }
@@ -4124,10 +4221,10 @@ fun VideoPlayerView(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (selected) accentColor else Color(0x22FFFFFF))
+                                                    .background(if (selected) Color(0x48FFFFFF) else Color(0x18FFFFFF))
                                                     .border(
-                                                        1.dp,
-                                                        if (selected) accentColor else Color.White.copy(alpha = 0.16f),
+                                                        if (selected) 1.4.dp else 0.9.dp,
+                                                        if (selected) Color.White else Color.White.copy(alpha = 0.26f),
                                                         RoundedCornerShape(10.dp)
                                                     )
                                                     .clickable {
@@ -4141,15 +4238,16 @@ fun VideoPlayerView(
                                                             videoSleepRemainingSeconds = mins * 60
                                                         }
                                                     }
-                                                    .padding(vertical = 7.dp),
+                                                    .padding(vertical = 8.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
                                                     text = label,
-                                                    color = if (selected) contrastContentColor(accentColor) else Color.White,
+                                                    color = Color.White,
                                                     fontWeight = FontWeight.ExtraBold,
                                                     fontSize = 12.sp,
-                                                    maxLines = 1
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
                                             }
                                         }
@@ -4161,8 +4259,8 @@ fun VideoPlayerView(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(16.dp))
-                                        .background(Color(0x48121B2E))
-                                        .border(1.dp, accentColor.copy(alpha = 0.40f), RoundedCornerShape(16.dp))
+                                        .background(Color(0x3405080F))
+                                        .border(1.dp, Color.White.copy(alpha = 0.34f), RoundedCornerShape(16.dp))
                                         .padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
@@ -4176,13 +4274,14 @@ fun VideoPlayerView(
                                                 modifier = Modifier
                                                     .size(26.dp)
                                                     .clip(CircleShape)
-                                                    .background(accentColor.copy(alpha = 0.22f)),
+                                                    .background(Color(0x24FFFFFF))
+                                                    .border(0.9.dp, Color.White.copy(alpha = 0.62f), CircleShape),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
                                                     Icons.Default.PictureInPictureAlt,
                                                     contentDescription = null,
-                                                    tint = accentColor,
+                                                    tint = Color.White,
                                                     modifier = Modifier.size(15.dp)
                                                 )
                                             }
@@ -4197,24 +4296,25 @@ fun VideoPlayerView(
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .background(accentColor.copy(alpha = 0.22f))
-                                                .border(1.dp, accentColor.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
+                                                .background(Color(0x28FFFFFF))
+                                                .border(1.dp, Color.White.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
                                                 .clickable {
                                                     showThreeDotSheet = false
                                                     enterCompactSystemPip()
                                                 }
-                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
                                         ) {
                                             Text(
                                                 text = "Open PiP",
-                                                color = accentColor,
+                                                color = Color.White,
                                                 fontSize = 11.sp,
-                                                fontWeight = FontWeight.ExtraBold
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1
                                             )
                                         }
                                     }
                                     val pipSizes = listOf(
-                                        HybridPipHelper.SIZE_SMALL to "Small (Compact)",
+                                        HybridPipHelper.SIZE_SMALL to "Small",
                                         HybridPipHelper.SIZE_MEDIUM to "Medium",
                                         HybridPipHelper.SIZE_LARGE to "Large"
                                     )
@@ -4228,25 +4328,26 @@ fun VideoPlayerView(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (selected) accentColor else Color(0x22FFFFFF))
+                                                    .background(if (selected) Color(0x48FFFFFF) else Color(0x18FFFFFF))
                                                     .border(
-                                                        1.dp,
-                                                        if (selected) accentColor else Color.White.copy(alpha = 0.16f),
+                                                        if (selected) 1.4.dp else 0.9.dp,
+                                                        if (selected) Color.White else Color.White.copy(alpha = 0.26f),
                                                         RoundedCornerShape(10.dp)
                                                     )
                                                     .clickable {
                                                         pipSizeMode = HybridPipHelper.saveSizeMode(context, modeKey)
                                                         gestureOverlayText = "PiP Size: $modeKey"
                                                     }
-                                                    .padding(vertical = 7.dp),
+                                                    .padding(vertical = 8.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
                                                     text = modeLabel,
-                                                    color = if (selected) contrastContentColor(accentColor) else Color.White,
+                                                    color = Color.White,
                                                     fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 11.sp,
-                                                    maxLines = 1
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
                                             }
                                         }
@@ -4453,36 +4554,35 @@ fun VideoPlayerView(
                                     }
                                 )
 
-                                // Render in 2-column rows
-                                for (i in proTools.indices step 2) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        val item1 = proTools[i]
-                                        ProToolButton(
-                                            icon = item1.first.first,
-                                            title = item1.first.second,
-                                            subtitle = item1.first.third,
-                                            accentColor = accentColor,
-                                            onClick = item1.second,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (i + 1 < proTools.size) {
-                                            val item2 = proTools[i + 1]
+                                    for (i in proTools.indices step 2) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            val item1 = proTools[i]
                                             ProToolButton(
-                                                icon = item2.first.first,
-                                                title = item2.first.second,
-                                                subtitle = item2.first.third,
-                                                accentColor = accentColor,
-                                                onClick = item2.second,
+                                                icon = item1.first.first,
+                                                title = item1.first.second,
+                                                subtitle = item1.first.third,
+                                                accentColor = Color.White,
+                                                onClick = item1.second,
                                                 modifier = Modifier.weight(1f)
                                             )
-                                        } else {
-                                            Spacer(modifier = Modifier.weight(1f))
+                                            if (i + 1 < proTools.size) {
+                                                val item2 = proTools[i + 1]
+                                                ProToolButton(
+                                                    icon = item2.first.first,
+                                                    title = item2.first.second,
+                                                    subtitle = item2.first.third,
+                                                    accentColor = Color.White,
+                                                    onClick = item2.second,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            } else {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
                                         }
                                     }
-                                }
                             }
                         }
                     }
@@ -4491,65 +4591,79 @@ fun VideoPlayerView(
         }
     }
 
-    // --- VISUAL COLOR TONE FILTERS DIALOG ---
-    if (showFilterDialog) {
+    // --- VISUAL COLOR TONE FILTERS OVERLAY (Transparent White Glass) ---
+    PlayerInlineGlassOverlay(
+        visible = showFilterDialog,
+        isCurrentlyLandscape = isCurrentlyLandscape,
+        onDismiss = { showFilterDialog = false }
+    ) {
         val filters = listOf(
-            "Original" to Color(0xFF94A3B8),
-            "Warm Cinema" to Color(0xFFFFB300),
-            "Cool Ice" to Color(0xFF38BDF8),
-            "High Contrast" to Color(0xFFF8FAFC),
-            "Vivid Sunset" to Color(0xFFFF6D59),
-            "Night Soft" to Color(0xFF818CF8)
+            "Original" to Color(0xFFE2E8F0),
+            "Warm Cinema" to Color(0xFFFFD180),
+            "Cool Ice" to Color(0xFFBAE6FD),
+            "High Contrast" to Color.White,
+            "Vivid Sunset" to Color(0xFFFCA5A5),
+            "Night Soft" to Color(0xFFC7D2FE)
         )
-        AlertDialog(
-            onDismissRequest = { showFilterDialog = false },
-            containerColor = Color(0xFF0B101B),
-            title = { Text("Color Tone Filters", color = Color.White, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    filters.forEach { (f, swatchColor) ->
-                        val selected = visualFilter == f
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) accentColor.copy(alpha = 0.18f) else Color(0xFF141C2B))
-                                .border(
-                                    1.dp,
-                                    if (selected) accentColor else Color.White.copy(alpha = 0.08f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable {
-                                    visualFilter = f
-                                    showFilterDialog = false
-                                }
-                                .padding(horizontal = 12.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clip(CircleShape)
-                                    .background(swatchColor)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(f, color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            if (selected) {
-                                Icon(Icons.Default.Check, contentDescription = null, tint = accentColor)
-                            }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Color Tone Filters", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+            IconButton(onClick = { showFilterDialog = false }) {
+                Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (isCurrentlyLandscape) Modifier.weight(1f) else Modifier.heightIn(max = 360.dp))
+                .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            filters.forEach { (f, swatchColor) ->
+                val selected = visualFilter == f
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) Color(0x3EFFFFFF) else Color(0x28060A12))
+                        .border(
+                            if (selected) 1.3.dp else 0.9.dp,
+                            if (selected) Color.White else Color.White.copy(alpha = 0.24f),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable {
+                            visualFilter = f
+                            showFilterDialog = false
                         }
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(swatchColor)
+                            .border(0.8.dp, Color.White.copy(alpha = 0.6f), CircleShape)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(f, color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    if (selected) {
+                        Icon(Icons.Default.Check, contentDescription = null, tint = Color.White)
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showFilterDialog = false }) {
-                    Text("Close", color = accentColor, fontWeight = FontWeight.Bold)
-                }
             }
-        )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = { showFilterDialog = false }) {
+                Text("Close", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 
-    // --- MULTI-TRACK AUDIO SELECTOR (Inspects ExoPlayer CurrentTracks or MediaPlayer TrackInfo) ---
+    // --- MULTI-TRACK AUDIO SELECTOR OVERLAY (Transparent White Glass) ---
     if (showAudioTrackDialog) {
         fun formatTrackLanguageName(rawCode: String?): String {
             val clean = rawCode?.trim()?.lowercase(Locale.US).orEmpty()
@@ -4615,97 +4729,71 @@ fun VideoPlayerView(
                 emptyList()
             }
         }
-        AlertDialog(
-            onDismissRequest = { showAudioTrackDialog = false },
-            containerColor = Color(0xFF0B101B),
-            title = { Text("Audio Track Switcher", color = Color.White, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    when {
-                        isSoftwareFallbackActive -> {
-                            Text(
-                                text = "Software Frame Mode is active (video frames only). Switch Decoder Engine to Hardware Codec in 3-Dot Pro Tools for multi-audio playback.",
-                                color = Color.White.copy(alpha = 0.78f),
-                                fontSize = 13.sp
-                            )
-                        }
-                        exoPlayerRef != null -> {
-                            if (exoAudioTracks.size <= 1) {
-                                val label = exoAudioTracks.firstOrNull()?.third?.second ?: "Track 1: Default Audio"
-                                Text(
-                                    text = "$label — This video contains a single embedded audio stream.",
-                                    color = Color.White.copy(alpha = 0.78f),
-                                    fontSize = 13.sp
-                                )
-                            } else {
-                                exoAudioTracks.forEach { (displayIdx, group, trackAndLabel) ->
-                                    val (trackInGroupIdx, label) = trackAndLabel
-                                    val isSelectedTrack = group.isTrackSelected(trackInGroupIdx)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (isSelectedTrack) accentColor.copy(alpha = 0.18f) else Color(0xFF141C2B))
-                                            .border(
-                                                1.dp,
-                                                if (isSelectedTrack) accentColor else Color.White.copy(alpha = 0.08f),
-                                                RoundedCornerShape(12.dp)
-                                            )
-                                            .clickable {
-                                                try {
-                                                    exoPlayerRef?.let { exo ->
-                                                        val updatedParams = exo.trackSelectionParameters
-                                                            .buildUpon()
-                                                            .setOverrideForType(
-                                                                TrackSelectionOverride(group.mediaTrackGroup, trackInGroupIdx)
-                                                            )
-                                                            .build()
-                                                        exo.trackSelectionParameters = updatedParams
-                                                        selectedAudioTrackIndex = displayIdx
-                                                        Toast.makeText(context, "Switched to $label", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                } catch (_: Exception) {
-                                                    Toast.makeText(context, "Audio track could not be switched on this stream", Toast.LENGTH_SHORT).show()
-                                                }
-                                                showAudioTrackDialog = false
-                                            }
-                                            .padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(label, color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                                        if (isSelectedTrack) {
-                                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = accentColor)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        realAudioTracks.size <= 1 -> {
-                            val label = realAudioTracks.firstOrNull()?.second ?: "Track 1: Default Audio"
+        PlayerInlineGlassOverlay(
+            visible = true,
+            isCurrentlyLandscape = isCurrentlyLandscape,
+            onDismiss = { showAudioTrackDialog = false }
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Audio Track Switcher", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+                IconButton(onClick = { showAudioTrackDialog = false }) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isCurrentlyLandscape) Modifier.weight(1f) else Modifier.heightIn(max = 360.dp))
+                    .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                when {
+                    isSoftwareFallbackActive -> {
+                        Text(
+                            text = "Software Frame Mode is active (video frames only). Switch Decoder Engine to Hardware Codec in 3-Dot Pro Tools for multi-audio playback.",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 13.sp
+                        )
+                    }
+                    exoPlayerRef != null -> {
+                        if (exoAudioTracks.size <= 1) {
+                            val label = exoAudioTracks.firstOrNull()?.third?.second ?: "Track 1: Default Audio"
                             Text(
                                 text = "$label — This video contains a single embedded audio stream.",
-                                color = Color.White.copy(alpha = 0.78f),
+                                color = Color.White.copy(alpha = 0.85f),
                                 fontSize = 13.sp
                             )
-                        }
-                        else -> {
-                            realAudioTracks.forEach { (idx, label) ->
-                                val isSelectedTrack = selectedAudioTrackIndex == idx || (selectedAudioTrackIndex == -1 && idx == realAudioTracks.first().first)
+                        } else {
+                            exoAudioTracks.forEach { (displayIdx, group, trackAndLabel) ->
+                                val (trackInGroupIdx, label) = trackAndLabel
+                                val isSelectedTrack = group.isTrackSelected(trackInGroupIdx)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(if (isSelectedTrack) accentColor.copy(alpha = 0.18f) else Color(0xFF141C2B))
+                                        .background(if (isSelectedTrack) Color(0x3EFFFFFF) else Color(0x28060A12))
                                         .border(
-                                            1.dp,
-                                            if (isSelectedTrack) accentColor else Color.White.copy(alpha = 0.08f),
+                                            if (isSelectedTrack) 1.3.dp else 0.9.dp,
+                                            if (isSelectedTrack) Color.White else Color.White.copy(alpha = 0.24f),
                                             RoundedCornerShape(12.dp)
                                         )
                                         .clickable {
                                             try {
-                                                mediaPlayerRef?.selectTrack(idx)
-                                                selectedAudioTrackIndex = idx
-                                                Toast.makeText(context, "Switched to $label", Toast.LENGTH_SHORT).show()
+                                                exoPlayerRef?.let { exo ->
+                                                    val updatedParams = exo.trackSelectionParameters
+                                                        .buildUpon()
+                                                        .setOverrideForType(
+                                                            TrackSelectionOverride(group.mediaTrackGroup, trackInGroupIdx)
+                                                        )
+                                                        .build()
+                                                    exo.trackSelectionParameters = updatedParams
+                                                    selectedAudioTrackIndex = displayIdx
+                                                    Toast.makeText(context, "Switched to $label", Toast.LENGTH_SHORT).show()
+                                                }
                                             } catch (_: Exception) {
                                                 Toast.makeText(context, "Audio track could not be switched on this stream", Toast.LENGTH_SHORT).show()
                                             }
@@ -4716,23 +4804,64 @@ fun VideoPlayerView(
                                 ) {
                                     Text(label, color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
                                     if (isSelectedTrack) {
-                                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = accentColor)
+                                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.White)
                                     }
                                 }
                             }
                         }
                     }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAudioTrackDialog = false }) {
-                    Text("Done", color = accentColor, fontWeight = FontWeight.Bold)
+                    realAudioTracks.size <= 1 -> {
+                        val label = realAudioTracks.firstOrNull()?.second ?: "Track 1: Default Audio"
+                        Text(
+                            text = "$label — This video contains a single embedded audio stream.",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 13.sp
+                        )
+                    }
+                    else -> {
+                        realAudioTracks.forEach { (idx, label) ->
+                            val isSelectedTrack = selectedAudioTrackIndex == idx || (selectedAudioTrackIndex == -1 && idx == realAudioTracks.first().first)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isSelectedTrack) Color(0x3EFFFFFF) else Color(0x28060A12))
+                                    .border(
+                                        if (isSelectedTrack) 1.3.dp else 0.9.dp,
+                                        if (isSelectedTrack) Color.White else Color.White.copy(alpha = 0.24f),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable {
+                                        try {
+                                            mediaPlayerRef?.selectTrack(idx)
+                                            selectedAudioTrackIndex = idx
+                                            Toast.makeText(context, "Switched to $label", Toast.LENGTH_SHORT).show()
+                                        } catch (_: Exception) {
+                                            Toast.makeText(context, "Audio track could not be switched on this stream", Toast.LENGTH_SHORT).show()
+                                        }
+                                        showAudioTrackDialog = false
+                                    }
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(label, color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                if (isSelectedTrack) {
+                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.White)
+                                }
+                            }
+                        }
+                    }
                 }
             }
-        )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { showAudioTrackDialog = false }) {
+                    Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 
-    // --- REAL SUBTITLE (.SRT/.VTT/.ASS + EMBEDDED) PICKER & +/-100MS SYNC DELAY ADJUSTER ---
+    // --- REAL SUBTITLE (.SRT/.VTT/.ASS + EMBEDDED) PICKER & +/-100MS SYNC DELAY OVERLAY ---
     if (showSubtitleDialog) {
         val exoTextTracks = remember(exoPlayerRef, showSubtitleDialog) {
             val out = mutableListOf<Triple<Int, androidx.media3.common.Tracks.Group, Pair<Int, String>>>()
@@ -4754,334 +4883,364 @@ fun VideoPlayerView(
             }
             out
         }
-        AlertDialog(
-            onDismissRequest = { showSubtitleDialog = false },
-            containerColor = Color(0xFF0B101B),
-            title = { Text("Subtitles & Sync Delay", color = Color.White, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Show Subtitles", color = Color.White, fontWeight = FontWeight.SemiBold)
-                        Switch(
-                            checked = subtitlesEnabled,
-                            onCheckedChange = { enabledNow ->
-                                subtitlesEnabled = enabledNow
-                                try {
-                                    exoPlayerRef?.let { exo ->
-                                        exo.trackSelectionParameters = exo.trackSelectionParameters
-                                            .buildUpon()
-                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !enabledNow)
-                                            .build()
-                                    }
-                                } catch (_: Exception) {
-                                }
-                            },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.Black,
-                                checkedTrackColor = accentColor
-                            )
-                        )
-                    }
-
-                    if (exoTextTracks.isNotEmpty()) {
-                        Text(
-                            text = "Embedded Video Subtitles",
-                            color = accentColor,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        exoTextTracks.forEach { (displayIdx, group, trackAndLabel) ->
-                            val (trackInGroupIdx, label) = trackAndLabel
-                            val isSelected = group.isTrackSelected(trackInGroupIdx) && loadedSubtitleCues.isEmpty()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSelected) accentColor.copy(alpha = 0.18f) else Color(0xFF141C2B))
-                                    .border(
-                                        1.dp,
-                                        if (isSelected) accentColor else Color.White.copy(alpha = 0.08f),
-                                        RoundedCornerShape(10.dp)
-                                    )
-                                    .clickable {
-                                        try {
-                                            exoPlayerRef?.let { exo ->
-                                                exo.trackSelectionParameters = exo.trackSelectionParameters
-                                                    .buildUpon()
-                                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                                    .setOverrideForType(
-                                                        TrackSelectionOverride(group.mediaTrackGroup, trackInGroupIdx)
-                                                    )
-                                                    .build()
-                                            }
-                                            loadedSubtitleCues = emptyList()
-                                            loadedSubtitleFileName = null
-                                            selectedEmbeddedTextTrackIndex = displayIdx
-                                            subtitlesEnabled = true
-                                        } catch (_: Exception) {
-                                        }
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(label, color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                if (isSelected) {
-                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { subtitlePickerLauncher.launch(arrayOf("*/*")) },
-                            colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            val onAccentCol = contrastContentColor(accentColor)
-                            Icon(Icons.Default.Subtitles, contentDescription = null, tint = onAccentCol, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (loadedSubtitleFileName != null) loadedSubtitleFileName!! else "Load .SRT / .VTT / .ASS",
-                                color = onAccentCol,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (loadedSubtitleFileName != null) {
-                            OutlinedButton(
-                                onClick = {
-                                    loadedSubtitleCues = emptyList()
-                                    loadedSubtitleFileName = null
-                                    if (exoTextTracks.isEmpty()) subtitlesEnabled = false
-                                }
-                            ) {
-                                Text("Clear", color = Color.White, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = "Subtitle Sync Delay: ${if (subtitleSyncOffsetMs >= 0) "+$subtitleSyncOffsetMs" else "$subtitleSyncOffsetMs"} ms",
-                        color = accentColor,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { subtitleSyncOffsetMs -= 100L },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("-100ms", color = Color.White)
-                        }
-                        OutlinedButton(
-                            onClick = { subtitleSyncOffsetMs = 0L },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Reset", color = accentColor, fontWeight = FontWeight.Bold)
-                        }
-                        OutlinedButton(
-                            onClick = { subtitleSyncOffsetMs += 100L },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("+100ms", color = Color.White)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showSubtitleDialog = false }) {
-                    Text("Done", color = accentColor, fontWeight = FontWeight.Bold)
+        PlayerInlineGlassOverlay(
+            visible = true,
+            isCurrentlyLandscape = isCurrentlyLandscape,
+            onDismiss = { showSubtitleDialog = false }
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Subtitles & Sync Delay", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+                IconButton(onClick = { showSubtitleDialog = false }) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
                 }
             }
-        )
-    }
-
-    // (Player Studio Tools rendered inline inside root Box for 100% transparent backdrop & landscape side-drawer)
-
-    // --- ENLARGED PLAYBACK SPEED SELECTOR DIALOG (0.25x – 8.0x) ---
-    if (showSpeedDialog) {
-        val speedOptions = listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f, 6.0f, 8.0f)
-        val dialogAccent = when {
-            playbackSpeed >= 6.0f -> Color(0xFFFF4D6D)
-            playbackSpeed >= 3.5f -> Color(0xFFFFB300)
-            else -> accentColor
-        }
-        AlertDialog(
-            onDismissRequest = { showSpeedDialog = false },
-            containerColor = Color(0xFF0B101C),
-            title = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isCurrentlyLandscape) Modifier.weight(1f) else Modifier.heightIn(max = 380.dp))
+                    .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Speed,
-                            contentDescription = null,
-                            tint = dialogAccent,
-                            modifier = Modifier.size(24.dp)
+                    Text("Show Subtitles", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Switch(
+                        checked = subtitlesEnabled,
+                        onCheckedChange = { enabledNow ->
+                            subtitlesEnabled = enabledNow
+                            try {
+                                exoPlayerRef?.let { exo ->
+                                    exo.trackSelectionParameters = exo.trackSelectionParameters
+                                        .buildUpon()
+                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !enabledNow)
+                                        .build()
+                                }
+                            } catch (_: Exception) {
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0x66FFFFFF),
+                            uncheckedThumbColor = Color.White.copy(alpha = 0.72f),
+                            uncheckedTrackColor = Color(0x24FFFFFF)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Video Speed Control", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                    )
+                }
+
+                if (exoTextTracks.isNotEmpty()) {
+                    Text(
+                        text = "Embedded Video Subtitles",
+                        color = Color.White.copy(alpha = 0.88f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    exoTextTracks.forEach { (displayIdx, group, trackAndLabel) ->
+                        val (trackInGroupIdx, label) = trackAndLabel
+                        val isSelected = group.isTrackSelected(trackInGroupIdx) && loadedSubtitleCues.isEmpty()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSelected) Color(0x3EFFFFFF) else Color(0x28060A12))
+                                .border(
+                                    if (isSelected) 1.3.dp else 0.9.dp,
+                                    if (isSelected) Color.White else Color.White.copy(alpha = 0.24f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable {
+                                    try {
+                                        exoPlayerRef?.let { exo ->
+                                            exo.trackSelectionParameters = exo.trackSelectionParameters
+                                                .buildUpon()
+                                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                                .setOverrideForType(
+                                                    TrackSelectionOverride(group.mediaTrackGroup, trackInGroupIdx)
+                                                )
+                                                .build()
+                                        }
+                                        loadedSubtitleCues = emptyList()
+                                        loadedSubtitleFileName = null
+                                        selectedEmbeddedTextTrackIndex = displayIdx
+                                        subtitlesEnabled = true
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(label, color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            if (isSelected) {
+                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { subtitlePickerLauncher.launch(arrayOf("*/*")) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0x38FFFFFF)),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.72f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Subtitles, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (loadedSubtitleFileName != null) loadedSubtitleFileName!! else "Load .SRT / .VTT / .ASS",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (loadedSubtitleFileName != null) {
+                        OutlinedButton(
+                            onClick = {
+                                loadedSubtitleCues = emptyList()
+                                loadedSubtitleFileName = null
+                                if (exoTextTracks.isEmpty()) subtitlesEnabled = false
+                            },
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f))
+                        ) {
+                            Text("Clear", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Subtitle Sync Delay: ${if (subtitleSyncOffsetMs >= 0) "+$subtitleSyncOffsetMs" else "$subtitleSyncOffsetMs"} ms",
+                    color = Color.White.copy(alpha = 0.90f),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { subtitleSyncOffsetMs -= 100L },
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.42f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("-100ms", color = Color.White)
+                    }
+                    OutlinedButton(
+                        onClick = { subtitleSyncOffsetMs = 0L },
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.65f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Reset", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { subtitleSyncOffsetMs += 100L },
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.42f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("+100ms", color = Color.White)
+                    }
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { showSubtitleDialog = false }) {
+                    Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    // --- ENLARGED PLAYBACK SPEED SELECTOR OVERLAY (0.25x – 8.0x, Pure White Glass) ---
+    if (showSpeedDialog) {
+        val speedOptions = listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f, 6.0f, 8.0f)
+        PlayerInlineGlassOverlay(
+            visible = true,
+            isCurrentlyLandscape = isCurrentlyLandscape,
+            onDismiss = { showSpeedDialog = false }
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Speed,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Video Speed Control", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
-                            .background(dialogAccent.copy(alpha = 0.22f))
-                            .border(1.2.dp, dialogAccent, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .background(Color(0x2EFFFFFF))
+                            .border(1.1.dp, Color.White.copy(alpha = 0.78f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = String.format(Locale.US, "%.2fx", playbackSpeed),
                             color = Color.White,
                             fontWeight = FontWeight.Black,
-                            fontSize = 20.sp
+                            fontSize = 16.sp
                         )
                     }
+                    IconButton(onClick = { showSpeedDialog = false }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                    }
                 }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    LinearSpeedPrecisionHeader(
-                        speed = playbackSpeed,
-                        themeAccent = dialogAccent
-                    )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isCurrentlyLandscape) Modifier.weight(1f) else Modifier.heightIn(max = 400.dp))
+                    .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                LinearSpeedPrecisionHeader(
+                    speed = playbackSpeed,
+                    themeAccent = Color.White,
+                    pureWhiteGlass = true
+                )
 
-                    Text(
-                        text = "Tip: Double-tap & hold or long-press video & slide Left/Right for instant 0.25x – 8.0x speed!",
-                        color = dialogAccent.copy(alpha = 0.9f),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                Text(
+                    text = "Tip: Double-tap & hold or long-press video & slide Left/Right for instant 0.25x – 8.0x speed!",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = {
+                            val next = (Math.round((playbackSpeed - 0.25f) * 20f) / 20f).coerceIn(0.25f, 8.0f)
+                            baseUserSpeed = next
+                            playbackSpeed = next
+                            applyHardwarePlaybackSpeed(mediaPlayerRef, next)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0x28FFFFFF)),
+                        border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.36f)),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
                     ) {
-                        Button(
-                            onClick = {
-                                val next = (Math.round((playbackSpeed - 0.25f) * 20f) / 20f).coerceIn(0.25f, 8.0f)
-                                baseUserSpeed = next
-                                playbackSpeed = next
-                                applyHardwarePlaybackSpeed(mediaPlayerRef, next)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0x28FFFFFF)),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                        ) {
-                            Text("− 0.25x", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                baseUserSpeed = 1.0f
-                                playbackSpeed = 1.0f
-                                applyHardwarePlaybackSpeed(mediaPlayerRef, 1.0f)
-                            },
-                            modifier = Modifier.height(46.dp)
-                        ) {
-                            Text("1.0x Normal", color = dialogAccent, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
-                        }
-
-                        Button(
-                            onClick = {
-                                val next = (Math.round((playbackSpeed + 0.25f) * 20f) / 20f).coerceIn(0.25f, 8.0f)
-                                baseUserSpeed = next
-                                playbackSpeed = next
-                                applyHardwarePlaybackSpeed(mediaPlayerRef, next)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = dialogAccent),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                        ) {
-                            Text("+ 0.25x", color = contrastContentColor(dialogAccent), fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
-                        }
+                        Text("− 0.25x", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, maxLines = 1)
                     }
 
-                    Slider(
-                        value = playbackSpeed.coerceIn(0.25f, 8.0f),
-                        onValueChange = { newSp ->
-                            val rounded = (Math.round(newSp * 20f) / 20f).coerceIn(0.25f, 8.0f)
-                            baseUserSpeed = rounded
-                            playbackSpeed = rounded
-                            applyHardwarePlaybackSpeed(mediaPlayerRef, rounded)
+                    OutlinedButton(
+                        onClick = {
+                            baseUserSpeed = 1.0f
+                            playbackSpeed = 1.0f
+                            applyHardwarePlaybackSpeed(mediaPlayerRef, 1.0f)
                         },
-                        valueRange = 0.25f..8.0f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = dialogAccent,
-                            activeTrackColor = dialogAccent,
-                            inactiveTrackColor = Color(0x38FFFFFF)
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.65f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier.height(44.dp)
+                    ) {
+                        Text("1.0x Normal", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp, maxLines = 1)
+                    }
 
-                    for (row in speedOptions.chunked(4)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            row.forEach { sp ->
-                                val isSelected = kotlin.math.abs(playbackSpeed - sp) < 0.04f
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (isSelected) dialogAccent else Color(0x24FFFFFF))
-                                        .border(
-                                            1.2.dp,
-                                            if (isSelected) Color.White else Color(0x38FFFFFF),
-                                            RoundedCornerShape(12.dp)
-                                        )
-                                        .clickable {
-                                            baseUserSpeed = sp
-                                            playbackSpeed = sp
-                                            applyHardwarePlaybackSpeed(mediaPlayerRef, sp)
-                                            gestureOverlayText = "${sp}x Speed"
-                                        }
-                                        .padding(vertical = 11.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "${sp}x",
-                                        color = if (isSelected) contrastContentColor(dialogAccent) else Color.White,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 13.5.sp
+                    Button(
+                        onClick = {
+                            val next = (Math.round((playbackSpeed + 0.25f) * 20f) / 20f).coerceIn(0.25f, 8.0f)
+                            baseUserSpeed = next
+                            playbackSpeed = next
+                            applyHardwarePlaybackSpeed(mediaPlayerRef, next)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0x3EFFFFFF)),
+                        border = BorderStroke(1.dp, Color.White),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                    ) {
+                        Text("+ 0.25x", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, maxLines = 1)
+                    }
+                }
+
+                Slider(
+                    value = playbackSpeed.coerceIn(0.25f, 8.0f),
+                    onValueChange = { newSp ->
+                        val rounded = (Math.round(newSp * 20f) / 20f).coerceIn(0.25f, 8.0f)
+                        baseUserSpeed = rounded
+                        playbackSpeed = rounded
+                        applyHardwarePlaybackSpeed(mediaPlayerRef, rounded)
+                    },
+                    valueRange = 0.25f..8.0f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = Color.White,
+                        inactiveTrackColor = Color(0x38FFFFFF)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                for (row in speedOptions.chunked(4)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        row.forEach { sp ->
+                            val isSelected = kotlin.math.abs(playbackSpeed - sp) < 0.04f
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isSelected) Color(0x48FFFFFF) else Color(0x18FFFFFF))
+                                    .border(
+                                        if (isSelected) 1.4.dp else 0.9.dp,
+                                        if (isSelected) Color.White else Color.White.copy(alpha = 0.28f),
+                                        RoundedCornerShape(12.dp)
                                     )
-                                }
+                                    .clickable {
+                                        baseUserSpeed = sp
+                                        playbackSpeed = sp
+                                        applyHardwarePlaybackSpeed(mediaPlayerRef, sp)
+                                        gestureOverlayText = "${sp}x Speed"
+                                    }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${sp}x",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.5.sp
+                                )
                             }
                         }
                     }
                 }
-            },
-            confirmButton = {
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = { showSpeedDialog = false }) {
-                    Text("Done", color = dialogAccent, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                    Text("Done", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
                 }
             }
-        )
+        }
     }
 
-    // --- REAL MEDIA METADATA & CODEC INSPECTOR DIALOG ---
+    // --- REAL MEDIA METADATA & CODEC INSPECTOR OVERLAY ---
     if (showMediaInfoDialog) {
         val sizeMb = remember(videoPath) {
             try {
@@ -5116,32 +5275,47 @@ fun VideoPlayerView(
                 "Unknown"
             }
         }
-        AlertDialog(
-            onDismissRequest = { showMediaInfoDialog = false },
-            containerColor = Color(0xFF0B101B),
-            title = { Text("Hardware Codec & File Info", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text("Title: $displayTitle", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Resolution: ${nativeVideoWidth} × ${nativeVideoHeight}", color = accentColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                    Text("Video Codec: $realVideoCodecLabel", color = Color.White, fontSize = 12.sp)
-                    Text("Audio Codec: $realAudioCodecLabel", color = Color.White, fontSize = 12.sp)
-                    Text("Duration: ${formatVideoTime(totalDurationMs)}", color = accentColor, fontSize = 12.sp)
-                    Text("File Size: $sizeMb", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
-                    Text("Aspect / Zoom: $aspectRatioMode (${(zoomScale * 100).toInt()}%)", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
-                    Text("Volume / Brightness: $volumePercent% • $brightnessPercent%", color = Color(0xFFFFD54F), fontSize = 12.sp)
-                    Text("Source: $videoPath", color = Color.White.copy(alpha = 0.55f), fontSize = 10.5.sp)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showMediaInfoDialog = false }) {
-                    Text("Done", color = accentColor, fontWeight = FontWeight.Bold)
+        PlayerInlineGlassOverlay(
+            visible = true,
+            isCurrentlyLandscape = isCurrentlyLandscape,
+            onDismiss = { showMediaInfoDialog = false }
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Hardware Codec & File Info", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                IconButton(onClick = { showMediaInfoDialog = false }) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
                 }
             }
-        )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isCurrentlyLandscape) Modifier.weight(1f) else Modifier.heightIn(max = 360.dp))
+                    .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Text("Title: $displayTitle", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("Resolution: ${nativeVideoWidth} × ${nativeVideoHeight}", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                Text("Video Codec: $realVideoCodecLabel", color = Color.White, fontSize = 12.sp)
+                Text("Audio Codec: $realAudioCodecLabel", color = Color.White, fontSize = 12.sp)
+                Text("Duration: ${formatVideoTime(totalDurationMs)}", color = Color.White.copy(alpha = 0.90f), fontSize = 12.sp)
+                Text("File Size: $sizeMb", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
+                Text("Aspect / Zoom: $aspectRatioMode (${(zoomScale * 100).toInt()}%)", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
+                Text("Volume / Brightness: $volumePercent% • $brightnessPercent%", color = Color.White.copy(alpha = 0.90f), fontSize = 12.sp)
+                Text("Source: $videoPath", color = Color.White.copy(alpha = 0.68f), fontSize = 10.5.sp)
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { showMediaInfoDialog = false }) {
+                    Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 
-    // --- VIDEO PLAYING QUEUE DIALOG ---
+    // --- VIDEO PLAYING QUEUE OVERLAY (Transparent White Glass + Clean Background) ---
     if (showQueueDialog && allVideos.isNotEmpty()) {
         val queueListState = rememberLazyListState()
         val currentQueueIdx = remember(allVideos, videoPath) {
@@ -5155,10 +5329,16 @@ fun VideoPlayerView(
                 }
             }
         }
-        AlertDialog(
-            onDismissRequest = { showQueueDialog = false },
-            containerColor = Color(0xFF0B101B),
-            title = {
+        PlayerInlineGlassOverlay(
+            visible = true,
+            isCurrentlyLandscape = isCurrentlyLandscape,
+            onDismiss = { showQueueDialog = false }
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -5166,7 +5346,7 @@ fun VideoPlayerView(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
                         contentDescription = null,
-                        tint = accentColor,
+                        tint = Color.White,
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
@@ -5176,92 +5356,100 @@ fun VideoPlayerView(
                         fontSize = 18.sp
                     )
                 }
-            },
-            text = {
-                LazyColumn(
-                    state = queueListState,
-                    modifier = Modifier.heightIn(max = 340.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(allVideos, key = { it.id }) { item ->
-                        val isCurrent = item.path == videoPath
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (isCurrent) accentColor.copy(alpha = 0.16f) else Color(0xFF141C2B))
-                                .border(
-                                    1.dp,
-                                    if (isCurrent) accentColor else Color.White.copy(alpha = 0.08f),
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable {
-                                    showQueueDialog = false
-                                    onSelectVideo(item)
-                                }
-                                .padding(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(width = 52.dp, height = 34.dp)
-                                    .clip(RoundedCornerShape(7.dp))
-                            ) {
-                                GuaranteedVideoThumbnail(
-                                    video = item,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                if (isCurrent) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(Color(0x66000000)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.PlayArrow,
-                                            contentDescription = "Now Playing",
-                                            tint = accentColor,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.cleanTitle,
-                                    color = if (isCurrent) accentColor else Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = if (isCurrent) "Now Playing • ${item.folderName}" else item.folderName,
-                                    color = if (isCurrent) accentColor.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.55f),
-                                    fontSize = 10.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = item.formattedDuration,
-                                color = accentColor,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showQueueDialog = false }) {
-                    Text("Close", color = accentColor, fontWeight = FontWeight.Bold)
+                IconButton(onClick = { showQueueDialog = false }) {
+                    Icon(Icons.Default.Close, contentDescription = "Close Queue", tint = Color.White)
                 }
             }
-        )
+            LazyColumn(
+                state = queueListState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isCurrentlyLandscape) Modifier.weight(1f) else Modifier.heightIn(max = 360.dp)),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                itemsIndexed(allVideos, key = { idx, item -> "${item.id}_$idx" }) { _, item ->
+                    val isCurrent = item.path == videoPath
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isCurrent) Color(0x3EFFFFFF) else Color(0x28060A12))
+                            .border(
+                                if (isCurrent) 1.3.dp else 0.9.dp,
+                                if (isCurrent) Color.White else Color.White.copy(alpha = 0.24f),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable {
+                                showQueueDialog = false
+                                if (item.path == videoPath) {
+                                    seekVideoToMs(0L)
+                                    startVideoPlayback()
+                                } else {
+                                    onSelectVideo(item)
+                                }
+                            }
+                            .padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 52.dp, height = 34.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                        ) {
+                            GuaranteedVideoThumbnail(
+                                video = item,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (isCurrent) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color(0x66000000)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = "Now Playing",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.cleanTitle,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isCurrent) "Now Playing • ${item.folderName}" else item.folderName,
+                                color = if (isCurrent) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.65f),
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = item.formattedDuration,
+                            color = if (isCurrent) Color.White else Color.White.copy(alpha = 0.82f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { showQueueDialog = false }) {
+                    Text("Close", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 }
 
@@ -5575,6 +5763,95 @@ private class FullScreenStudioVideoView(context: Context) : android.view.Texture
 }
 
 @Composable
+private fun PlayerInlineGlassOverlay(
+    visible: Boolean,
+    isCurrentlyLandscape: Boolean,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    androidx.activity.compose.BackHandler(enabled = visible) {
+        onDismiss()
+    }
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Transparent)
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+        ) {
+            AnimatedVisibility(
+                visible = visible,
+                enter = if (isCurrentlyLandscape) {
+                    slideInHorizontally(initialOffsetX = { it }) + fadeIn()
+                } else {
+                    fadeIn() + scaleIn(initialScale = 0.94f)
+                },
+                exit = if (isCurrentlyLandscape) {
+                    slideOutHorizontally(targetOffsetX = { it }) + fadeOut()
+                } else {
+                    fadeOut() + scaleOut(targetScale = 0.94f)
+                },
+                modifier = if (isCurrentlyLandscape) {
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                        .navigationBarsPadding()
+                        .statusBarsPadding()
+                        .padding(vertical = 8.dp)
+                } else {
+                    Modifier
+                        .align(Alignment.Center)
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                }
+            ) {
+                val panelShape = if (isCurrentlyLandscape) {
+                    RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp, topEnd = 0.dp, bottomEnd = 0.dp)
+                } else {
+                    RoundedCornerShape(24.dp)
+                }
+                Surface(
+                    modifier = (if (isCurrentlyLandscape) {
+                        Modifier
+                            .widthIn(min = 320.dp, max = 395.dp)
+                            .fillMaxHeight()
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 460.dp)
+                    }).clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    ),
+                    shape = panelShape,
+                    color = Color(0x4E060A12),
+                    border = BorderStroke(1.1.dp, Color.White.copy(alpha = 0.48f)),
+                    shadowElevation = 0.dp
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        content = content
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ProPillButton(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -5583,7 +5860,7 @@ private fun ProPillButton(
 ) {
     LiquidGlassBox(
         cornerRadius = 20.dp,
-        tintColor = if (isActive) HybridEmerald else Color(0xFF00E5FF),
+        tintColor = Color.White,
         glassAlpha = if (isActive) 0.34f else 0.18f,
         onClick = onClick
     ) {
@@ -5594,13 +5871,13 @@ private fun ProPillButton(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (isActive) HybridEmerald else Color.White,
+                tint = Color.White,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = label,
-                color = if (isActive) HybridEmerald else Color.White,
+                color = Color.White,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
             )
@@ -5617,8 +5894,8 @@ private fun CinemaHudCircleButton(
     iconSize: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
     active: Boolean = false,
-    accentColor: Color = HybridEmerald,
-    borderWidth: androidx.compose.ui.unit.Dp = 0.9.dp,
+    accentColor: Color = Color.White,
+    borderWidth: androidx.compose.ui.unit.Dp = 1.dp,
     emphasized: Boolean = false,
     onClick: () -> Unit
 ) {
@@ -5635,17 +5912,17 @@ private fun CinemaHudCircleButton(
                 .clip(CircleShape)
                 .background(
                     when {
-                        active -> accentColor.copy(alpha = 0.24f)
-                        emphasized -> Color(0x880B1322)
-                        else -> Color(0x70080D16)
+                        active -> accentColor.copy(alpha = 0.34f)
+                        emphasized -> Color(0x46060A12)
+                        else -> Color(0x38060A12)
                     }
                 )
                 .border(
                     borderWidth,
                     when {
-                        active -> accentColor
-                        emphasized -> Color.White.copy(alpha = 0.56f)
-                        else -> Color.White.copy(alpha = 0.28f)
+                        active -> Color.White
+                        emphasized -> Color.White.copy(alpha = 0.62f)
+                        else -> Color.White.copy(alpha = 0.38f)
                     },
                     CircleShape
                 ),
@@ -5654,7 +5931,7 @@ private fun CinemaHudCircleButton(
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = if (active) accentColor else Color.White,
+                tint = Color.White,
                 modifier = Modifier.size(iconSize)
             )
         }
@@ -5748,14 +6025,14 @@ private fun ProToolButton(
     icon: ImageVector,
     title: String,
     subtitle: String,
-    accentColor: Color = Color(0xFF00E5FF),
+    accentColor: Color = Color.White,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0x46141F32))
+            .background(Color(0x2A060A12))
             .border(1.dp, accentColor.copy(alpha = 0.34f), RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 10.dp),
@@ -5788,7 +6065,7 @@ private fun ProToolButton(
             )
             Text(
                 text = subtitle,
-                color = accentColor.copy(alpha = 0.9f),
+                color = Color.White.copy(alpha = 0.78f),
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,

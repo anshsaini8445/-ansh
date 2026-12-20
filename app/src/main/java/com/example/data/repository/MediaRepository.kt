@@ -207,23 +207,60 @@ class MediaRepository(
         }
     }
 
+    fun getPrivateIdsFlow(): Flow<Set<String>> {
+        return kotlinx.coroutines.flow.combine(
+            mediaDao.getPrivateItems(),
+            userMediaDao.getPrivateMedia(),
+            mediaFileDao.getPrivateMediaFiles()
+        ) { vaultEntities, userPriv, filePriv ->
+            buildSet {
+                vaultEntities.forEach { add(it.mediaId) }
+                userPriv.forEach { add(it.id) }
+                filePriv.forEach { add(it.id) }
+            }
+        }
+    }
+
+    suspend fun getPrivateIdsSnapshot(): Set<String> = withContext(Dispatchers.IO) {
+        buildSet {
+            runCatching { mediaDao.getPrivateItemIdsList().forEach { add(it) } }
+            runCatching { userMediaDao.getPrivateMediaList().forEach { add(it.id) } }
+            runCatching { mediaFileDao.getPrivateMediaIdsList().forEach { add(it) } }
+        }
+    }
+
     fun getPrivateMediaFlow(allMediaList: List<MediaItem>): Flow<List<MediaItem>> {
-        return mediaDao.getPrivateItems().map { vaultEntities ->
-            val vaultIds = vaultEntities.map { it.mediaId }.toSet()
+        return getPrivateIdsFlow().map { vaultIds ->
             allMediaList.filter { it.id in vaultIds }
         }
     }
 
     suspend fun encryptToVault(mediaId: String) {
-        mediaDao.encryptToVault(com.example.data.model.PrivateItemEntity(mediaId))
-        userMediaDao.setPrivateStatus(mediaId, true)
-        mediaFileDao.setPrivateStatus(mediaId, true)
+        encryptBatchToVault(listOf(mediaId))
+    }
+
+    suspend fun encryptBatchToVault(mediaIds: List<String>) = withContext(Dispatchers.IO) {
+        val clean = mediaIds.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty()) return@withContext
+        clean.chunked(400).forEach { chunk ->
+            mediaDao.encryptBatchToVault(chunk.map { com.example.data.model.PrivateItemEntity(it) })
+            userMediaDao.setPrivateStatusBatch(chunk, true)
+            mediaFileDao.setPrivateStatusBatch(chunk, true)
+        }
     }
 
     suspend fun decryptFromVault(mediaId: String) {
-        mediaDao.decryptFromVault(mediaId)
-        userMediaDao.setPrivateStatus(mediaId, false)
-        mediaFileDao.setPrivateStatus(mediaId, false)
+        decryptBatchFromVault(listOf(mediaId))
+    }
+
+    suspend fun decryptBatchFromVault(mediaIds: List<String>) = withContext(Dispatchers.IO) {
+        val clean = mediaIds.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty()) return@withContext
+        clean.chunked(400).forEach { chunk ->
+            mediaDao.decryptBatchFromVault(chunk)
+            userMediaDao.setPrivateStatusBatch(chunk, false)
+            mediaFileDao.setPrivateStatusBatch(chunk, false)
+        }
     }
 
     suspend fun setMediaPrivateStatus(mediaId: String, isPrivate: Boolean) {

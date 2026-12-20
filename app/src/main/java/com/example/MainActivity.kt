@@ -216,6 +216,7 @@ class MainActivity : ComponentActivity() {
             val videos by viewModel.videoItems.collectAsState()
             val music by viewModel.musicItems.collectAsState()
             val allMedia by viewModel.allMediaItems.collectAsState()
+            val privateVaultItems by viewModel.privateItems.collectAsState()
             val globalFlagSecure by viewModel.globalFlagSecure.collectAsState()
 
             LaunchedEffect(globalFlagSecure) {
@@ -862,6 +863,7 @@ class MainActivity : ComponentActivity() {
                                         onSelectVideo = { nextVid ->
                                             activeVideoItem = nextVid
                                             activeVideoProgress = 0L
+                                            isFullVideoActivelyPlaying = true
                                         },
                                         onBackgroundAudioPlay = {
                                             viewModel.playVideoInBackground(video, activeVideoProgress, 1.0f)
@@ -1651,6 +1653,13 @@ class MainActivity : ComponentActivity() {
 
                         // 3. Upward-Sliding Playing Queue Sheet
                         if (showBgVideoQueueSheet) {
+                            val activeBgQueue = remember(bgVideoPlayingItem, videos, privateVaultItems) {
+                                if (privateVaultItems.any { it.id == bgVideoPlayingItem.id }) {
+                                    privateVaultItems.filter { it.isVideo }.ifEmpty { privateVaultItems }
+                                } else {
+                                    videos
+                                }
+                            }
                             AlertDialog(
                                 onDismissRequest = { showBgVideoQueueSheet = false },
                                 containerColor = Color(0xFF0B1522),
@@ -1661,7 +1670,7 @@ class MainActivity : ComponentActivity() {
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Text(
-                                            text = if (isHindi) "🎶 वीडियो ऑडियो प्लेइंग क्यू (${videos.size})" else "🎶 Video Audio Playing Queue (${videos.size})",
+                                            text = if (isHindi) "🎶 वीडियो ऑडियो प्लेइंग क्यू (${activeBgQueue.size})" else "🎶 Video Audio Playing Queue (${activeBgQueue.size})",
                                             color = Color.White,
                                             fontWeight = FontWeight.ExtraBold,
                                             fontSize = 16.sp
@@ -1682,8 +1691,8 @@ class MainActivity : ComponentActivity() {
                                             .heightIn(max = 360.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        items(count = videos.size, key = { idx -> videos[idx].id }) { idx ->
-                                            val vid = videos[idx]
+                                        items(count = activeBgQueue.size, key = { idx -> "${activeBgQueue[idx].id}_$idx" }) { idx ->
+                                            val vid = activeBgQueue[idx]
                                             val isCurrent = vid.id == bgVideoPlayingItem.id
                                             Row(
                                                 modifier = Modifier
@@ -1699,8 +1708,8 @@ class MainActivity : ComponentActivity() {
                                                         RoundedCornerShape(12.dp)
                                                     )
                                                     .clickable {
-                                                        viewModel.playVideoInBackground(vid, 0L, bgSpeed)
                                                         showBgVideoQueueSheet = false
+                                                        viewModel.playVideoInBackground(vid, 0L, bgSpeed)
                                                     }
                                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                                 verticalAlignment = Alignment.CenterVertically

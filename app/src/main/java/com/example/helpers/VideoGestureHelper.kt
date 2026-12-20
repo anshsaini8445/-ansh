@@ -687,7 +687,8 @@ fun Modifier.detectVideoPlayerGestures(
 fun VideoGestureHudOverlay(
     hudState: GestureHudState?,
     modifier: Modifier = Modifier,
-    accentColor: Color = HybridEmerald
+    accentColor: Color = HybridEmerald,
+    pureWhiteGlass: Boolean = false
 ) {
     AnimatedVisibility(
         visible = hudState != null && hudState.mode != LockedGestureMode.NONE,
@@ -699,13 +700,13 @@ fun VideoGestureHudOverlay(
 
         when (state.mode) {
             LockedGestureMode.DYNAMIC_SPEED_SLIDE -> {
-                LinearSpeedCapsuleHud(state = state, themeAccent = accentColor)
+                LinearSpeedCapsuleHud(state = state, themeAccent = accentColor, pureWhiteGlass = pureWhiteGlass)
             }
             LockedGestureMode.HORIZONTAL_SEEK -> {
-                SeekScrubHud(state = state, accentColor = accentColor)
+                SeekScrubHud(state = state, accentColor = accentColor, pureWhiteGlass = pureWhiteGlass)
             }
             else -> {
-                StandardLevelHud(state = state, accentColor = accentColor)
+                StandardLevelHud(state = state, accentColor = accentColor, pureWhiteGlass = pureWhiteGlass)
             }
         }
     }
@@ -719,15 +720,20 @@ fun VideoGestureHudOverlay(
 fun LinearSpeedPrecisionHeader(
     speed: Float,
     themeAccent: Color,
+    pureWhiteGlass: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val clamped = speed.coerceIn(0.25f, 8.0f)
     val fraction = ((clamped - 0.25f) / (8.0f - 0.25f)).coerceIn(0f, 1f)
-    val activeAccent = when {
-        fraction >= 0.70f -> Color(0xFFFF4D6D)
-        fraction >= 0.42f -> Color(0xFFFFB300)
-        fraction >= 0.22f -> themeAccent
-        else -> Color(0xFF38BDF8)
+    val activeAccent = if (pureWhiteGlass) {
+        Color.White
+    } else {
+        when {
+            fraction >= 0.70f -> Color(0xFFFF4D6D)
+            fraction >= 0.42f -> Color(0xFFFFB300)
+            fraction >= 0.22f -> themeAccent
+            else -> Color(0xFF38BDF8)
+        }
     }
     val animatedFraction by androidx.compose.animation.core.animateFloatAsState(
         targetValue = fraction,
@@ -749,8 +755,12 @@ fun LinearSpeedPrecisionHeader(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF131B2C))
-            .border(1.dp, activeAccent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+            .background(if (pureWhiteGlass) Color(0x28060A12) else Color(0xFF131B2C))
+            .border(
+                1.dp,
+                if (pureWhiteGlass) Color.White.copy(alpha = 0.36f) else activeAccent.copy(alpha = 0.35f),
+                RoundedCornerShape(16.dp)
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -769,7 +779,7 @@ fun LinearSpeedPrecisionHeader(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = tierLabel,
-                    color = activeAccent,
+                    color = if (pureWhiteGlass) Color.White.copy(alpha = 0.92f) else activeAccent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
@@ -797,7 +807,11 @@ fun LinearSpeedPrecisionHeader(
             val fillW = (w * animatedFraction).coerceIn(h, w)
             drawRoundRect(
                 brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
-                    listOf(Color(0xFF38BDF8), themeAccent, activeAccent)
+                    if (pureWhiteGlass) {
+                        listOf(Color.White.copy(alpha = 0.72f), Color.White)
+                    } else {
+                        listOf(Color(0xFF38BDF8), themeAccent, activeAccent)
+                    }
                 ),
                 size = Size(fillW, h),
                 cornerRadius = CornerRadius(h / 2f)
@@ -813,11 +827,11 @@ fun LinearSpeedPrecisionHeader(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("0.25x", color = Color.White.copy(alpha = 0.58f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Text("1.0x", color = Color.White.copy(alpha = 0.72f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Text("2.0x", color = themeAccent, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
-            Text("4.0x", color = Color(0xFFFFB300), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Text("8.0x", color = Color(0xFFFF4D6D), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("0.25x", color = Color.White.copy(alpha = 0.62f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("1.0x", color = Color.White.copy(alpha = 0.78f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("2.0x", color = if (pureWhiteGlass) Color.White else themeAccent, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
+            Text("4.0x", color = if (pureWhiteGlass) Color.White.copy(alpha = 0.85f) else Color(0xFFFFB300), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("8.0x", color = if (pureWhiteGlass) Color.White.copy(alpha = 0.85f) else Color(0xFFFF4D6D), fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -829,13 +843,18 @@ fun LinearSpeedPrecisionHeader(
 @Composable
 fun LinearSpeedCapsuleHud(
     state: GestureHudState,
-    themeAccent: Color
+    themeAccent: Color,
+    pureWhiteGlass: Boolean = false
 ) {
-    val activeAccent = when {
-        state.progressFraction >= 0.70f -> Color(0xFFFF4D6D)
-        state.progressFraction >= 0.42f -> Color(0xFFFFB300)
-        state.progressFraction >= 0.22f -> themeAccent
-        else -> Color(0xFF38BDF8)
+    val activeAccent = if (pureWhiteGlass) {
+        Color.White
+    } else {
+        when {
+            state.progressFraction >= 0.70f -> Color(0xFFFF4D6D)
+            state.progressFraction >= 0.42f -> Color(0xFFFFB300)
+            state.progressFraction >= 0.22f -> themeAccent
+            else -> Color(0xFF38BDF8)
+        }
     }
     val animatedFraction by androidx.compose.animation.core.animateFloatAsState(
         targetValue = state.progressFraction.coerceIn(0f, 1f),
@@ -850,8 +869,12 @@ fun LinearSpeedCapsuleHud(
         modifier = Modifier
             .widthIn(min = 216.dp, max = 276.dp)
             .clip(RoundedCornerShape(20.dp))
-            .background(Color(0x6E080D18))
-            .border(1.2.dp, activeAccent.copy(alpha = 0.78f), RoundedCornerShape(20.dp))
+            .background(if (pureWhiteGlass) Color(0x52060A12) else Color(0x6E080D18))
+            .border(
+                1.2.dp,
+                if (pureWhiteGlass) Color.White.copy(alpha = 0.68f) else activeAccent.copy(alpha = 0.78f),
+                RoundedCornerShape(20.dp)
+            )
             .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -876,7 +899,7 @@ fun LinearSpeedCapsuleHud(
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = state.subText.ifBlank { "Slide ← 0.25x – 8.0x →" },
-                color = activeAccent,
+                color = if (pureWhiteGlass) Color.White.copy(alpha = 0.86f) else activeAccent,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
@@ -898,7 +921,11 @@ fun LinearSpeedCapsuleHud(
             val fillW = (w * animatedFraction.coerceIn(0.03f, 1f))
             drawRoundRect(
                 brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
-                    listOf(Color(0xFF38BDF8), themeAccent, activeAccent)
+                    if (pureWhiteGlass) {
+                        listOf(Color.White.copy(alpha = 0.72f), Color.White)
+                    } else {
+                        listOf(Color(0xFF38BDF8), themeAccent, activeAccent)
+                    }
                 ),
                 size = Size(fillW, h),
                 cornerRadius = CornerRadius(h / 2f)
@@ -914,14 +941,20 @@ fun LinearSpeedCapsuleHud(
 @Composable
 private fun SeekScrubHud(
     state: GestureHudState,
-    accentColor: Color
+    accentColor: Color,
+    pureWhiteGlass: Boolean = false
 ) {
+    val tintColor = if (pureWhiteGlass) Color.White else accentColor
     Column(
         modifier = Modifier
             .widthIn(min = 236.dp, max = 290.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(Color(0x680A0F1A))
-            .border(1.4.dp, accentColor.copy(alpha = 0.72f), RoundedCornerShape(22.dp))
+            .background(if (pureWhiteGlass) Color(0x52060A12) else Color(0x680A0F1A))
+            .border(
+                if (pureWhiteGlass) 1.2.dp else 1.4.dp,
+                tintColor.copy(alpha = if (pureWhiteGlass) 0.68f else 0.72f),
+                RoundedCornerShape(22.dp)
+            )
             .padding(horizontal = 22.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -933,7 +966,7 @@ private fun SeekScrubHud(
             Icon(
                 imageVector = if (isForward) Icons.Default.FastForward else Icons.Default.FastRewind,
                 contentDescription = null,
-                tint = accentColor,
+                tint = tintColor,
                 modifier = Modifier.size(24.dp)
             )
             Spacer(modifier = Modifier.width(10.dp))
@@ -949,7 +982,7 @@ private fun SeekScrubHud(
 
         Text(
             text = state.titleText,
-            color = Color.White.copy(alpha = 0.80f),
+            color = Color.White.copy(alpha = 0.84f),
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold
         )
@@ -972,7 +1005,7 @@ private fun SeekScrubHud(
 
             val fillW = (barWidth * state.progressFraction.coerceIn(0f, 1f))
             drawRoundRect(
-                color = accentColor,
+                color = tintColor,
                 size = Size(fillW, barHeight),
                 cornerRadius = CornerRadius(barHeight / 2f)
             )
@@ -986,9 +1019,11 @@ private fun SeekScrubHud(
 @Composable
 private fun StandardLevelHud(
     state: GestureHudState,
-    accentColor: Color
+    accentColor: Color,
+    pureWhiteGlass: Boolean = false
 ) {
     val activeCol = when {
+        pureWhiteGlass -> Color.White
         state.isBoostZone -> Color(0xFFFFB300)
         state.mode == LockedGestureMode.VERTICAL_BRIGHTNESS -> Color(0xFFFFD54F)
         else -> accentColor
@@ -1006,8 +1041,12 @@ private fun StandardLevelHud(
         modifier = Modifier
             .widthIn(min = 216.dp, max = 266.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(Color(0x680A0F1A))
-            .border(1.4.dp, activeCol.copy(alpha = 0.68f), RoundedCornerShape(22.dp))
+            .background(if (pureWhiteGlass) Color(0x52060A12) else Color(0x680A0F1A))
+            .border(
+                if (pureWhiteGlass) 1.2.dp else 1.4.dp,
+                activeCol.copy(alpha = 0.68f),
+                RoundedCornerShape(22.dp)
+            )
             .padding(horizontal = 20.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {

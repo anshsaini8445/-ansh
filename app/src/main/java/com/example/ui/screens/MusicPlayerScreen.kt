@@ -102,13 +102,15 @@ fun MusicPlayerScreen(
     onOpenSyncMusicParty: () -> Unit = {},
     accentColor: Color = HybridEmerald,
     onBack: () -> Unit = onBackClick,
-    onOpenHybridShareForItem: (MediaItem) -> Unit = { _ -> onOpenTurboShare() }
+    onOpenHybridShareForItem: (MediaItem) -> Unit = { _ -> onOpenTurboShare() },
+    isPrivateVaultMode: Boolean = false
 ) {
     val context = LocalContext.current
     val syncPartyRole by com.example.helpers.HybridSyncMusicEngine.role.collectAsState()
     val nowPlaying by viewModel.nowPlaying.collectAsState()
     val musicItems by viewModel.musicItems.collectAsState()
     val videoItems by viewModel.videoItems.collectAsState()
+    val privateItems by viewModel.privateItems.collectAsState()
     val favoriteItems by viewModel.favoriteItems.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
     val playbackSpeed by viewModel.playbackSpeed.collectAsState()
@@ -146,8 +148,15 @@ fun MusicPlayerScreen(
 
     BackHandler(onBack = onBack)
 
-    val activeQueue = remember(nowPlaying, musicItems, videoItems) {
-        if (nowPlaying?.isVideo == true) {
+    val activeQueue = remember(nowPlaying, musicItems, videoItems, privateItems, isPrivateVaultMode) {
+        if (isPrivateVaultMode) {
+            val vaultPool = privateItems
+            if (nowPlaying?.isVideo == true) {
+                vaultPool.filter { it.isVideo }.ifEmpty { vaultPool }
+            } else {
+                vaultPool.filter { !it.isVideo }.ifEmpty { vaultPool }
+            }
+        } else if (nowPlaying?.isVideo == true) {
             (musicItems + videoItems).distinctBy { it.id }
         } else {
             musicItems.ifEmpty { videoItems }
@@ -2089,7 +2098,7 @@ fun MusicPlayerScreen(
                         .heightIn(max = 380.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    itemsIndexed(activeQueue, key = { _, item -> item.id }) { idx, item ->
+                    itemsIndexed(activeQueue, key = { idx, item -> "${item.id}_$idx" }) { idx, item ->
                         val isCurrent = item.id == currentTrack?.id
                         LiquidGlassBox(
                             modifier = Modifier.fillMaxWidth(),
@@ -2303,7 +2312,7 @@ fun MusicPlayerScreen(
             onToggleFavorite = { viewModel.toggleFavorite(it) },
             onLockInVault = { viewModel.toggleVaultLock(it) },
             onPermanentDeleteConfirmed = {
-                viewModel.deletePermanently(it)
+                viewModel.notifyExternalPermanentDeleteSuccess(listOf(it))
                 showFileActionDialog = false
             },
             onMoveToRecycleBin = {

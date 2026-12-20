@@ -85,4 +85,42 @@ class ExampleRobolectricTest {
             assertEquals(payload, decoded)
         }
     }
+
+    @Test
+    fun `permanentDeleteHelper hides deleted items instantaneously in memory and unhides on restore`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val testItem = com.example.data.model.MediaItem(
+            id = "test_instant_del_991",
+            title = "Instant_Delete_Test_Clip",
+            artist = "Hybrid Studio",
+            duration = 95_000L,
+            size = 4_096_000L,
+            path = "/storage/emulated/0/Download/instant_delete_test_991.mp4",
+            isVideo = true
+        )
+
+        com.example.helpers.PermanentDeleteHelper.hideItemsImmediatelyInMemory(listOf(testItem))
+        assertTrue(
+            "Item should be hidden immediately in 0ms",
+            com.example.helpers.PermanentDeleteHelper.isHiddenByTrash(context, testItem.id, testItem.path)
+        )
+
+        com.example.helpers.PermanentDeleteHelper.unhideItemsInMemory(listOf(testItem))
+        org.junit.Assert.assertFalse(
+            "Item should unhide immediately after restore",
+            com.example.helpers.PermanentDeleteHelper.isHiddenByTrash(context, testItem.id, testItem.path)
+        )
+
+        com.example.helpers.PermanentDeleteHelper.moveBatchToRecycleBin(context, listOf(testItem))
+        assertTrue(
+            "Item moved to Recycle Bin must stay hidden",
+            com.example.helpers.PermanentDeleteHelper.isHiddenByTrash(context, testItem.id, testItem.path)
+        )
+
+        com.example.helpers.PermanentDeleteHelper.restoreFromRecycleBin(context, testItem.id)
+        org.junit.Assert.assertFalse(
+            "Restored item from Recycle Bin must unhide immediately",
+            com.example.helpers.PermanentDeleteHelper.isHiddenByTrash(context, testItem.id, testItem.path)
+        )
+    }
 }

@@ -2333,15 +2333,21 @@ object WifiDirectTransferEngine {
     }
 
     @SuppressLint("MissingPermission")
-    fun startShareLocalHotspot(context: Context) {
+    fun startShareLocalHotspot(context: Context, openSettingsOnFail: Boolean = true) {
         val appCtx = context.applicationContext
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            openHotspotOrWifiSettings(appCtx)
+            if (openSettingsOnFail) openHotspotOrWifiSettings(appCtx)
+            return
+        }
+        val canStartHotspot = hasWifiPermissions(appCtx) &&
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || hasLocationPermissions(appCtx))
+        if (!canStartHotspot) {
+            if (openSettingsOnFail) openHotspotOrWifiSettings(appCtx)
             return
         }
         val wifiMgr = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         if (wifiMgr == null) {
-            openHotspotOrWifiSettings(appCtx)
+            if (openSettingsOnFail) openHotspotOrWifiSettings(appCtx)
             return
         }
         if (shareHotspotReservation != null && _isShareHotspotActive.value) return
@@ -2378,13 +2384,15 @@ object WifiDirectTransferEngine {
                     override fun onFailed(reason: Int) {
                         shareHotspotReservation = null
                         _isShareHotspotActive.value = false
-                        openHotspotOrWifiSettings(appCtx)
+                        if (openSettingsOnFail) {
+                            openHotspotOrWifiSettings(appCtx)
+                        }
                     }
                 },
-                null
+                android.os.Handler(android.os.Looper.getMainLooper())
             )
         }.onFailure {
-            openHotspotOrWifiSettings(appCtx)
+            if (openSettingsOnFail) openHotspotOrWifiSettings(appCtx)
         }
     }
 

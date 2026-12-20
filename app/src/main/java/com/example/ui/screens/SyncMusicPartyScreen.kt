@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -355,6 +356,18 @@ fun SyncMusicPartyScreen(
                 )
             )
         }
+        val radiosReady = isBtRadioOn && isLocationServiceOn && (isWifiRadioOn || isLocalHotspotActive)
+        if (!radiosReady && "SYNC_RADIO_SETUP" !in answeredSyncPermKeys) {
+            steps.add(
+                SequentialSyncPermStep(
+                    key = "SYNC_RADIO_SETUP",
+                    icon = Icons.Default.WifiTethering,
+                    title = if (isHindi) "Wi-Fi, हॉटस्पॉट और ब्लूटूथ तैयार करें" else "Turn On Wi-Fi, Hotspot & Bluetooth",
+                    subtitle = if (isHindi) "सब फ़ोन पर सिंक म्यूज़िक चलाने के लिए ज़रूरी रेडियो चालू करें" else "Enable wireless radios here for instant multi-phone audio sync",
+                    permissions = emptyArray()
+                )
+            )
+        }
         return steps
     }
 
@@ -368,13 +381,17 @@ fun SyncMusicPartyScreen(
         pending?.invoke()
     }
 
-    // Auto-hide sequential permission wizard & auto-advance the instant all required steps are granted or answered!
+    // Auto-hide sequential permission wizard & auto-advance the instant all required steps + radios are ready or answered!
     LaunchedEffect(
         showSequentialPermWizard,
         hasBtPermission,
         hasWifiPermission,
         hasLocationPermission,
         hasCameraPermission,
+        isBtRadioOn,
+        isLocationServiceOn,
+        isWifiRadioOn,
+        isLocalHotspotActive,
         answeredSyncPermKeys.size,
         pendingPermForJoin
     ) {
@@ -684,11 +701,15 @@ fun SyncMusicPartyScreen(
                                 lastAutoPromptedSyncPermKey = currentStep.key
                                 activePromptingSyncPermKey = currentStep.key
                                 kotlinx.coroutines.delay(110L)
-                                runCatching {
-                                    multiPermLauncher.launch(currentStep.permissions)
-                                }.onFailure {
-                                    if (currentStep.key !in answeredSyncPermKeys) {
-                                        answeredSyncPermKeys.add(currentStep.key)
+                                if (currentStep.key == "SYNC_RADIO_SETUP") {
+                                    ensureBluetoothRadioOnIfPermitted()
+                                } else if (currentStep.permissions.isNotEmpty()) {
+                                    runCatching {
+                                        multiPermLauncher.launch(currentStep.permissions)
+                                    }.onFailure {
+                                        if (currentStep.key !in answeredSyncPermKeys) {
+                                            answeredSyncPermKeys.add(currentStep.key)
+                                        }
                                     }
                                 }
                             } else if (currentStep == null) {
@@ -718,9 +739,9 @@ fun SyncMusicPartyScreen(
                                     ) {
                                         Text(
                                             text = if (isHindi) {
-                                                "स्टेप 1 / ${missingSteps.size} बाकी • एक-एक करके ऑटो अनुमति"
+                                                "स्टेप 1 / ${missingSteps.size} बाकी • तैयार करें"
                                             } else {
-                                                "1-BY-1 AUTO SETUP • ${missingSteps.size} REMAINING"
+                                                "SETUP • ${missingSteps.size} STEP${if (missingSteps.size > 1) "S" else ""} LEFT"
                                             },
                                             color = gateAccent,
                                             fontWeight = FontWeight.Black,
@@ -759,9 +780,9 @@ fun SyncMusicPartyScreen(
                                     )
                                     Text(
                                         text = if (isHindi) {
-                                            "अनुमति देते ही यह अपने-आप हट जाएगा और अगली स्क्रीन तुरंत खुल जाएगी"
+                                            "चालू होते ही यह अपने-आप हट जाएगा और अगली स्क्रीन खुल जाएगी"
                                         } else {
-                                            "Auto-hides immediately when allowed and advances automatically"
+                                            "Auto-hides immediately when ready and opens cleanly"
                                         },
                                         color = gateAccent,
                                         fontSize = 11.sp,
@@ -769,61 +790,128 @@ fun SyncMusicPartyScreen(
                                         textAlign = TextAlign.Center
                                     )
 
-                                    Button(
-                                        onClick = {
-                                            activePromptingSyncPermKey = currentStep.key
-                                            runCatching {
-                                                multiPermLauncher.launch(currentStep.permissions)
-                                            }.onFailure {
-                                                if (currentStep.key !in answeredSyncPermKeys) {
-                                                    answeredSyncPermKeys.add(currentStep.key)
+                                    if (currentStep.key == "SYNC_RADIO_SETUP") {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            SyncWizardRadioToggleBtn(
+                                                label = if (isBtRadioOn) (if (isHindi) "ब्लूटूथ चालू ✓" else "Bluetooth ON ✓") else (if (isHindi) "ब्लूटूथ चालू करें" else "Turn On Bluetooth"),
+                                                isReady = isBtRadioOn,
+                                                tint = Color(0xFF448AFF),
+                                                modifier = Modifier.weight(1f).testTag("sync_wizard_bt_btn"),
+                                                onClick = { requestBluetoothPermissionsAndRefresh() }
+                                            )
+                                            SyncWizardRadioToggleBtn(
+                                                label = if (isWifiRadioOn) (if (isHindi) "Wi-Fi चालू ✓" else "Wi-Fi ON ✓") else (if (isHindi) "Wi-Fi चालू करें" else "Turn On Wi-Fi"),
+                                                isReady = isWifiRadioOn,
+                                                tint = gateAccent,
+                                                modifier = Modifier.weight(1f).testTag("sync_wizard_wifi_btn"),
+                                                onClick = { HybridSyncMusicEngine.openWifiSettings(context) }
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            SyncWizardRadioToggleBtn(
+                                                label = if (isLocalHotspotActive) (if (isHindi) "हॉटस्पॉट चालू ✓" else "Hotspot ON ✓") else (if (isHindi) "हॉटस्पॉट चालू करें" else "Hotspot Setup"),
+                                                isReady = isLocalHotspotActive,
+                                                tint = HybridCyan,
+                                                modifier = Modifier.weight(1f).testTag("sync_wizard_hotspot_btn"),
+                                                onClick = { HybridSyncMusicEngine.startLocalPartyHotspot(context) }
+                                            )
+                                            SyncWizardRadioToggleBtn(
+                                                label = if (isLocationServiceOn) (if (isHindi) "लोकेशन चालू ✓" else "Location ON ✓") else (if (isHindi) "लोकेशन (GPS) ऑन" else "Turn On Location"),
+                                                isReady = isLocationServiceOn,
+                                                tint = HybridGold,
+                                                modifier = Modifier.weight(1f).testTag("sync_wizard_location_btn"),
+                                                onClick = { WifiDirectTransferEngine.openLocationSettings(context) }
+                                            )
+                                        }
+
+                                        Button(
+                                            onClick = {
+                                                if ("SYNC_RADIO_SETUP" !in answeredSyncPermKeys) {
+                                                    answeredSyncPermKeys.add("SYNC_RADIO_SETUP")
                                                 }
-                                            }
-                                        },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = gateAccent,
-                                            contentColor = contrastContentColor(gateAccent)
-                                        ),
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(48.dp)
-                                            .testTag("sync_allow_permission_step_btn")
-                                    ) {
-                                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = if (isHindi) "अनुमति दें (Allow)" else "Allow This Permission",
-                                            fontWeight = FontWeight.Black,
-                                            fontSize = 13.5.sp
-                                        )
-                                    }
+                                                finishSequentialPermWizardAndProceed()
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = gateAccent,
+                                                contentColor = contrastContentColor(gateAccent)
+                                            ),
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("sync_allow_permission_step_btn")
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = if (isHindi) "आगे बढ़ें →" else "Continue →",
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = 13.5.sp
+                                            )
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = {
+                                                activePromptingSyncPermKey = currentStep.key
+                                                runCatching {
+                                                    multiPermLauncher.launch(currentStep.permissions)
+                                                }.onFailure {
+                                                    if (currentStep.key !in answeredSyncPermKeys) {
+                                                        answeredSyncPermKeys.add(currentStep.key)
+                                                    }
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = gateAccent,
+                                                contentColor = contrastContentColor(gateAccent)
+                                            ),
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("sync_allow_permission_step_btn")
+                                        ) {
+                                            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = if (isHindi) "अनुमति दें (Allow)" else "Allow This Permission",
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = 13.5.sp
+                                            )
+                                        }
 
-                                    OutlinedButton(
-                                        onClick = { WifiDirectTransferEngine.openAppPermissionSettings(context) },
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, gateAccent.copy(alpha = 0.45f)),
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(44.dp)
-                                            .testTag("sync_open_app_settings_btn")
-                                    ) {
-                                        Icon(Icons.Default.Settings, contentDescription = null, tint = gateAccent, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = if (isHindi) "फ़ोन सेटिंग्स से अनुमति दें" else "Open App Settings",
-                                            color = gateAccent,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 12.5.sp
-                                        )
-                                    }
+                                        OutlinedButton(
+                                            onClick = { WifiDirectTransferEngine.openAppPermissionSettings(context) },
+                                            border = androidx.compose.foundation.BorderStroke(1.dp, gateAccent.copy(alpha = 0.45f)),
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(44.dp)
+                                                .testTag("sync_open_app_settings_btn")
+                                        ) {
+                                            Icon(Icons.Default.Settings, contentDescription = null, tint = gateAccent, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (isHindi) "फ़ोन सेटिंग्स से अनुमति दें" else "Open App Settings",
+                                                color = gateAccent,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.5.sp
+                                            )
+                                        }
 
-                                    TextButton(onClick = { finishSequentialPermWizardAndProceed() }) {
-                                        Text(
-                                            text = if (isHindi) "आगे बढ़ें →" else "Skip & Continue →",
-                                            color = Color.White.copy(alpha = 0.62f),
-                                            fontSize = 11.5.sp
-                                        )
+                                        TextButton(onClick = { finishSequentialPermWizardAndProceed() }) {
+                                            Text(
+                                                text = if (isHindi) "आगे बढ़ें →" else "Skip & Continue →",
+                                                color = Color.White.copy(alpha = 0.62f),
+                                                fontSize = 11.5.sp
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1069,30 +1157,7 @@ fun SyncMusicPartyScreen(
                             }
                         }
 
-                        // 1.5 WI-FI / HOTSPOT / BLUETOOTH / LOCATION & PERMISSIONS QUICK STRIP
-                        item(key = "host_radio_perm_strip") {
-                            SyncRadioPermQuickFixStrip(
-                                isHindi = isHindi,
-                                accentColor = HybridEmerald,
-                                hasMissingPerms = !hasBtPermission || !hasWifiPermission || !hasLocationPermission,
-                                isBtOn = isBtRadioOn,
-                                isLocationOn = isLocationServiceOn,
-                                isWifiOn = isWifiRadioOn,
-                                onGrantPerms = {
-                                    val missing = WifiDirectTransferEngine.getMissingHybridSharePermissions(context)
-                                    if (missing.isNotEmpty()) {
-                                        multiPermLauncher.launch(missing)
-                                    } else {
-                                        WifiDirectTransferEngine.openAppPermissionSettings(context)
-                                    }
-                                },
-                                onOpenAppSettings = { WifiDirectTransferEngine.openAppPermissionSettings(context) },
-                                onTurnOnBt = { requestBluetoothPermissionsAndRefresh() },
-                                onTurnOnLocation = { WifiDirectTransferEngine.openLocationSettings(context) },
-                                onOpenWifi = { HybridSyncMusicEngine.openWifiSettings(context) },
-                                onOpenHotspot = { HybridSyncMusicEngine.openHotspotSettings(context) }
-                            )
-                        }
+                        // Strictly 2 things on Host Waiting Screen: (1) Live QR Card + (2) Interactive Sonar Radar!
 
                         // 2. INTERACTIVE SONAR RADAR SYSTEM (Right below QR code with live clickable phone blips!)
                         item(key = "host_bottom_compact_radar") {
@@ -1930,30 +1995,7 @@ fun SyncMusicPartyScreen(
                         }
                     }
 
-                    // 1.5 WI-FI / HOTSPOT / BLUETOOTH / LOCATION & PERMISSIONS QUICK STRIP
-                    item(key = "join_radio_perm_strip") {
-                        SyncRadioPermQuickFixStrip(
-                            isHindi = isHindi,
-                            accentColor = HybridCyan,
-                            hasMissingPerms = !hasBtPermission || !hasWifiPermission || !hasLocationPermission || !hasCameraPermission,
-                            isBtOn = isBtRadioOn,
-                            isLocationOn = isLocationServiceOn,
-                            isWifiOn = isWifiRadioOn,
-                            onGrantPerms = {
-                                val missing = WifiDirectTransferEngine.getMissingHybridSharePermissions(context)
-                                if (missing.isNotEmpty()) {
-                                    multiPermLauncher.launch(missing)
-                                } else {
-                                    WifiDirectTransferEngine.openAppPermissionSettings(context)
-                                }
-                            },
-                            onOpenAppSettings = { WifiDirectTransferEngine.openAppPermissionSettings(context) },
-                            onTurnOnBt = { requestBluetoothPermissionsAndRefresh() },
-                            onTurnOnLocation = { WifiDirectTransferEngine.openLocationSettings(context) },
-                            onOpenWifi = { HybridSyncMusicEngine.openWifiSettings(context) },
-                            onOpenHotspot = { HybridSyncMusicEngine.openHotspotSettings(context) }
-                        )
-                    }
+                    // Strictly 2 things on Join Screen: (1) Live Camera QR Scanner + (2) Interactive Sonar Radar!
 
                     // 2. INTERACTIVE SONAR RADAR SYSTEM + 1-TAP NEARBY PHONES (Wi-Fi/Hotspot + BLE/Bluetooth)
                     item(key = "compact_join_radar_bar") {
@@ -2096,7 +2138,7 @@ fun SyncMusicPartyScreen(
                         }
                     }
 
-                    // Pro Capabilities + Quick Room Code / Host IP Connect Card
+                    // Clean Single-Row Room Code / Host IP Quick Connect Bar (Zero cramped top chips)
                     item(key = "sync_home_pro_connect_bar") {
                         LiquidGlassBox(
                             modifier = Modifier.fillMaxWidth(),
@@ -2104,98 +2146,63 @@ fun SyncMusicPartyScreen(
                             tintColor = HybridCyan,
                             glassAlpha = 0.16f
                         ) {
-                            Column(
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    listOf(
-                                        (if (isHindi) "5 फ़ोन एक साथ" else "Up to 5 Phones") to HybridEmerald,
-                                        (if (isHindi) "जीरो-ड्रिफ्ट बीट" else "Sub-20ms Lock") to HybridCyan,
-                                        (if (isHindi) "Wi-Fi • BT • वेब" else "Wi-Fi • BT • Web") to HybridGold
-                                    ).forEach { (badgeText, badgeColor) ->
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(badgeColor.copy(alpha = 0.14f))
-                                                .border(1.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                                .padding(vertical = 6.dp, horizontal = 4.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = badgeText,
-                                                color = badgeColor,
-                                                fontWeight = FontWeight.Black,
-                                                fontSize = 10.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedTextField(
-                                        value = manualCodeOrIp,
-                                        onValueChange = { manualCodeOrIp = it },
-                                        singleLine = true,
-                                        placeholder = {
-                                            Text(
-                                                text = if (isHindi) "रूम कोड (4 अंक) या होस्ट IP डालें..." else "Room Code (4-digit) or Host IP...",
-                                                fontSize = 12.sp
-                                            )
-                                        },
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = HybridCyan,
-                                            unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
-                                            focusedTextColor = Color.White,
-                                            unfocusedTextColor = Color.White
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("sync_manual_room_input")
-                                    )
-                                    val connectBg = if (isSimpleMode) simpleAccent else HybridCyan
-                                    Button(
-                                        onClick = {
-                                            val parsed = HybridSyncMusicEngine.parseQrOrManualInput(manualCodeOrIp)
-                                            if (parsed != null) {
-                                                runWithCorePartyPermissions(forJoin = true) {
-                                                    HybridSyncMusicEngine.joinPartyFromQrSmart(context, parsed)
-                                                }
-                                            } else {
-                                                Toast.makeText(
-                                                    context,
-                                                    if (isHindi) "सही 4-अंक कोड या IP डालें" else "Enter valid 4-digit Room Code or Host IP",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
-                                        },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = connectBg,
-                                            contentColor = contrastContentColor(connectBg)
-                                        ),
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier
-                                            .height(52.dp)
-                                            .testTag("sync_manual_join_btn")
-                                    ) {
+                                OutlinedTextField(
+                                    value = manualCodeOrIp,
+                                    onValueChange = { manualCodeOrIp = it },
+                                    singleLine = true,
+                                    placeholder = {
                                         Text(
-                                            text = if (isHindi) "जुड़ें" else "Join",
-                                            fontWeight = FontWeight.Black,
-                                            fontSize = 13.sp
+                                            text = if (isHindi) "रूम कोड (4 अंक) या होस्ट IP डालें..." else "Room Code (4-digit) or Host IP...",
+                                            fontSize = 12.sp
                                         )
-                                    }
+                                    },
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = HybridCyan,
+                                        unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
+                                        focusedTextColor = Color.White,
+                                        unfocusedTextColor = Color.White
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("sync_manual_room_input")
+                                )
+                                val connectBg = if (isSimpleMode) simpleAccent else HybridCyan
+                                Button(
+                                    onClick = {
+                                        val parsed = HybridSyncMusicEngine.parseQrOrManualInput(manualCodeOrIp)
+                                        if (parsed != null) {
+                                            runWithCorePartyPermissions(forJoin = true) {
+                                                HybridSyncMusicEngine.joinPartyFromQrSmart(context, parsed)
+                                            }
+                                        } else {
+                                            Toast.makeText(
+                                                context,
+                                                if (isHindi) "सही 4-अंक कोड या IP डालें" else "Enter valid 4-digit Room Code or Host IP",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = connectBg,
+                                        contentColor = contrastContentColor(connectBg)
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .height(52.dp)
+                                        .testTag("sync_manual_join_btn")
+                                ) {
+                                    Text(
+                                        text = if (isHindi) "जुड़ें" else "Join",
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 13.sp
+                                    )
                                 }
                             }
                         }
@@ -2644,28 +2651,6 @@ private fun SyncPartyReactionBar(
     }
 }
 
-@Composable
-private fun SyncRadioQuickChip(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    tint: Color,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(50))
-            .background(tint.copy(alpha = 0.14f))
-            .border(1.dp, tint.copy(alpha = 0.55f), RoundedCornerShape(50))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
-        Text(text = label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
-    }
-}
 
 @Composable
 private fun DiscoveredPartyCard(
@@ -3125,6 +3110,10 @@ private fun SyncCameraQrScannerBox(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 val previewView = PreviewView(ctx).apply {
+                    layoutParams = android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                    )
                     implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                     scaleType = PreviewView.ScaleType.FILL_CENTER
                 }
@@ -3166,18 +3155,17 @@ private fun SyncCameraQrScannerBox(
             }
         )
 
-        // Glowing Laser & Corner Reticle Overlay
+        // Square Glowing Laser & Corner Reticle Overlay (generously inset so Flash icon never overlaps)
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val boxW = w * 0.78f
-            val boxH = h * 0.80f
-            val left = (w - boxW) / 2f
-            val top = (h - boxH) / 2f
-            val right = left + boxW
-            val bottom = top + boxH
-            val cornerLen = 28.dp.toPx()
-            val strokeW = 3.2.dp.toPx()
+            val boxSize = minOf(w * 0.68f, h * 0.64f)
+            val left = (w - boxSize) / 2f
+            val top = (h - boxSize) / 2f - 6.dp.toPx()
+            val right = left + boxSize
+            val bottom = top + boxSize
+            val cornerLen = 26.dp.toPx()
+            val strokeW = 3.dp.toPx()
 
             drawLine(HybridCyan, Offset(left, top), Offset(left + cornerLen, top), strokeW, StrokeCap.Round)
             drawLine(HybridCyan, Offset(left, top), Offset(left, top + cornerLen), strokeW, StrokeCap.Round)
@@ -3188,12 +3176,12 @@ private fun SyncCameraQrScannerBox(
             drawLine(HybridCyan, Offset(right, bottom), Offset(right - cornerLen, bottom), strokeW, StrokeCap.Round)
             drawLine(HybridCyan, Offset(right, bottom), Offset(right, bottom - cornerLen), strokeW, StrokeCap.Round)
 
-            val y = top + boxH * laserPos
+            val y = top + boxSize * laserPos
             drawLine(
                 brush = Brush.horizontalGradient(listOf(Color.Transparent, HybridEmerald, HybridCyan, Color.Transparent)),
                 start = Offset(left + 6f, y),
                 end = Offset(right - 6f, y),
-                strokeWidth = 2.8.dp.toPx(),
+                strokeWidth = 2.6.dp.toPx(),
                 cap = StrokeCap.Round
             )
         }
@@ -3251,156 +3239,38 @@ private fun SyncCameraQrScannerBox(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SyncRadioPermQuickFixStrip(
-    isHindi: Boolean,
-    accentColor: Color,
-    hasMissingPerms: Boolean,
-    isBtOn: Boolean,
-    isLocationOn: Boolean,
-    isWifiOn: Boolean,
-    onGrantPerms: () -> Unit,
-    onOpenAppSettings: () -> Unit,
-    onTurnOnBt: () -> Unit,
-    onTurnOnLocation: () -> Unit,
-    onOpenWifi: () -> Unit,
-    onOpenHotspot: () -> Unit
+private fun SyncWizardRadioToggleBtn(
+    label: String,
+    isReady: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
 ) {
-    val isSimpleMode = SimpleModeUiState.isEnabled
-    val resolvedAccent = if (isSimpleMode) SimpleModeUiState.accentColor() else accentColor
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (isSimpleMode) SimpleModeUiState.surfaceColor() else Color(0xFF121C2E))
-            .border(1.dp, resolvedAccent.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+    val activeColor = if (isReady) HybridEmerald else tint
+    Surface(
+        onClick = onClick,
+        color = activeColor.copy(alpha = if (isReady) 0.18f else 0.22f),
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+            .height(44.dp)
+            .border(1.dp, activeColor.copy(alpha = 0.72f), RoundedCornerShape(14.dp))
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center
         ) {
             Text(
-                text = if (isHindi) "Wi-Fi, हॉटस्पॉट, ब्लूटूथ और अनुमतियाँ:" else "Wi-Fi, Hotspot, Bluetooth & Permissions:",
-                color = resolvedAccent,
+                text = label,
+                color = if (isReady) HybridEmerald else Color.White,
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 11.sp,
-                modifier = Modifier.weight(1f),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
             )
-            if (!hasMissingPerms && isBtOn && isLocationOn && isWifiOn) {
-                Text(
-                    text = if (isHindi) "सब चालू ✓" else "All Ready ✓",
-                    color = HybridEmerald,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 10.5.sp
-                )
-            }
-        }
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (hasMissingPerms) {
-                Surface(
-                    onClick = onGrantPerms,
-                    color = resolvedAccent,
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.testTag("sync_quick_grant_perms_chip")
-                ) {
-                    Text(
-                        text = if (isHindi) "सभी अनुमतियाँ दें" else "Allow Permissions",
-                        color = contrastContentColor(resolvedAccent),
-                        fontWeight = FontWeight.Black,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-                Surface(
-                    onClick = onOpenAppSettings,
-                    color = Color.White.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.testTag("sync_quick_settings_chip")
-                ) {
-                    Text(
-                        text = if (isHindi) "ऐप सेटिंग्स" else "App Settings",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-            }
-            Surface(
-                onClick = onOpenWifi,
-                color = if (isWifiOn) HybridEmerald.copy(alpha = 0.16f) else accentColor.copy(alpha = 0.18f),
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.border(
-                    1.dp,
-                    if (isWifiOn) HybridEmerald.copy(alpha = 0.65f) else accentColor.copy(alpha = 0.7f),
-                    RoundedCornerShape(50)
-                )
-            ) {
-                Text(
-                    text = if (isWifiOn) (if (isHindi) "Wi-Fi चालू ✓" else "Wi-Fi ON ✓") else (if (isHindi) "Wi-Fi चालू करें" else "Turn On Wi-Fi"),
-                    color = if (isWifiOn) HybridEmerald else Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
-            Surface(
-                onClick = onOpenHotspot,
-                color = HybridCyan.copy(alpha = 0.16f),
-                shape = RoundedCornerShape(50),
-                modifier = Modifier
-                    .border(1.dp, HybridCyan.copy(alpha = 0.65f), RoundedCornerShape(50))
-                    .testTag("sync_quick_hotspot_chip")
-            ) {
-                Text(
-                    text = if (isHindi) "हॉटस्पॉट चालू करें" else "Hotspot Settings",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
-            Surface(
-                onClick = onTurnOnBt,
-                color = if (isBtOn) Color(0xFF448AFF).copy(alpha = 0.18f) else Color(0xFF448AFF).copy(alpha = 0.28f),
-                shape = RoundedCornerShape(50),
-                modifier = Modifier
-                    .border(1.dp, Color(0xFF448AFF), RoundedCornerShape(50))
-                    .testTag("sync_quick_bt_chip")
-            ) {
-                Text(
-                    text = if (isBtOn) (if (isHindi) "ब्लूटूथ चालू ✓" else "Bluetooth ON ✓") else (if (isHindi) "ब्लूटूथ चालू करें" else "Turn On Bluetooth"),
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
-            if (!isLocationOn) {
-                Surface(
-                    onClick = onTurnOnLocation,
-                    color = Color(0xFFFFD54F).copy(alpha = 0.22f),
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.border(1.dp, Color(0xFFFFD54F), RoundedCornerShape(50))
-                ) {
-                    Text(
-                        text = if (isHindi) "लोकेशन (GPS) चालू करें" else "Turn On Location",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-            }
         }
     }
 }

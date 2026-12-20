@@ -42,11 +42,20 @@ interface MediaDao {
     @Query("SELECT * FROM private_vault ORDER BY addedAt DESC")
     fun getPrivateItems(): Flow<List<PrivateItemEntity>>
 
+    @Query("SELECT mediaId FROM private_vault")
+    suspend fun getPrivateItemIdsList(): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun encryptToVault(vaultItem: PrivateItemEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun encryptBatchToVault(vaultItems: List<PrivateItemEntity>)
+
     @Query("DELETE FROM private_vault WHERE mediaId = :mediaId")
     suspend fun decryptFromVault(mediaId: String)
+
+    @Query("DELETE FROM private_vault WHERE mediaId IN (:mediaIds)")
+    suspend fun decryptBatchFromVault(mediaIds: List<String>)
 
     @Query("SELECT EXISTS(SELECT 1 FROM private_vault WHERE mediaId = :mediaId)")
     suspend fun isPrivateItem(mediaId: String): Boolean

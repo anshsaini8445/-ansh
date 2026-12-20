@@ -198,14 +198,15 @@ fun VideoSectionScreen(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            PermanentDeleteHelper.markItemsPermanentlyDeleted(context, pendingSystemBatchDeleteItems)
+            val deletedItems = pendingSystemBatchDeleteItems.toList()
+            PermanentDeleteHelper.markItemsPermanentlyDeleted(context, deletedItems)
+            viewModel.notifyExternalPermanentDeleteSuccess(deletedItems)
             selectedIds.clear()
             Toast.makeText(
                 context,
-                if (isHindi) "${pendingSystemBatchDeleteItems.size} वीडियो हमेशा के लिए हटा दिए गए" else "Deleted ${pendingSystemBatchDeleteItems.size} Video(s) Permanently",
+                if (isHindi) "${deletedItems.size} वीडियो हमेशा के लिए हटा दिए गए" else "Deleted ${deletedItems.size} Video(s) Permanently",
                 Toast.LENGTH_SHORT
             ).show()
-            viewModel.loadMedia()
         } else {
             Toast.makeText(
                 context,
@@ -1414,12 +1415,15 @@ fun VideoSectionScreen(
                             val batchToDelete = pendingDeleteItems.toList()
                             pendingDeleteItems = emptyList()
                             coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val deletedNow = mutableListOf<MediaItem>()
                                 val remainingItems = batchToDelete.filter { item ->
-                                    !PermanentDeleteHelper.deletePermanently(context, item)
+                                    val deleted = PermanentDeleteHelper.deletePermanently(context, item)
+                                    if (deleted) deletedNow.add(item)
+                                    !deleted
                                 }
                                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                    if (remainingItems.size < batchToDelete.size) {
-                                        viewModel.loadMedia()
+                                    if (deletedNow.isNotEmpty()) {
+                                        viewModel.notifyExternalPermanentDeleteSuccess(deletedNow)
                                     }
                                     if (remainingItems.isNotEmpty()) {
                                         val sysPending = PermanentDeleteHelper.createSystemPermanentDeleteRequest(context, remainingItems)
@@ -1502,7 +1506,7 @@ fun VideoSectionScreen(
                 ).show()
             },
             onPermanentDeleteConfirmed = { vid ->
-                viewModel.deletePermanently(vid)
+                viewModel.notifyExternalPermanentDeleteSuccess(listOf(vid))
             },
             onMoveToRecycleBin = { vid ->
                 viewModel.moveToRecycleBin(vid)
@@ -1713,7 +1717,7 @@ fun VideoSectionScreen(
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color(0xFF192436))
                             .clickable {
-                                selectedItems.forEach { vid -> viewModel.toggleVaultLock(vid) }
+                                viewModel.lockItemsInVault(selectedItems)
                                 showMultiSelectMoreDialog = false
                                 selectedIds.clear()
                                 Toast.makeText(

@@ -53,6 +53,12 @@ interface MediaFileDao {
     @Query("UPDATE media_files SET is_private = :isPrivate, timestamp = :updatedTimestamp WHERE id = :id")
     suspend fun setPrivateStatus(id: String, isPrivate: Boolean, updatedTimestamp: Long = System.currentTimeMillis())
 
+    @Query("UPDATE media_files SET is_private = :isPrivate, timestamp = :updatedTimestamp WHERE id IN (:ids)")
+    suspend fun setPrivateStatusBatch(ids: List<String>, isPrivate: Boolean, updatedTimestamp: Long = System.currentTimeMillis())
+
+    @Query("SELECT id FROM media_files WHERE is_private = 1")
+    suspend fun getPrivateMediaIdsList(): List<String>
+
     @Transaction
     suspend fun toggleAndGetPrivateStatus(id: String): Boolean {
         togglePrivateStatus(id, System.currentTimeMillis())

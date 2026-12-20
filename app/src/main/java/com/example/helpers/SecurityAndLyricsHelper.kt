@@ -908,6 +908,7 @@ fun VerticalVolumeBrightnessPillHud(
     percentValue: Int, // 0..200 for Volume, 2..100 for Brightness
     maxValue: Int = if (isVolume) 200 else 100,
     accentColor: Color = HybridEmerald,
+    pureWhiteGlass: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     AnimatedVisibility(
@@ -919,6 +920,7 @@ fun VerticalVolumeBrightnessPillHud(
         val isBoostZone = isVolume && percentValue > 100
         val fillFraction = (percentValue.toFloat() / maxValue.toFloat()).coerceIn(0f, 1f)
         val activeBarColor = when {
+            pureWhiteGlass -> Color.White
             isBoostZone -> HybridGold
             isVolume -> accentColor
             else -> Color(0xFFFFD54F) // Warm Sun Gold for Brightness
@@ -943,10 +945,10 @@ fun VerticalVolumeBrightnessPillHud(
                 .width(62.dp)
                 .height(228.dp)
                 .clip(RoundedCornerShape(32.dp))
-                .background(Color(0xE60B101B))
+                .background(if (pureWhiteGlass) Color(0x52060A12) else Color(0xE60B101B))
                 .border(
-                    width = 1.5.dp,
-                    color = activeBarColor.copy(alpha = 0.75f),
+                    width = if (pureWhiteGlass) 1.2.dp else 1.5.dp,
+                    color = if (pureWhiteGlass) Color.White.copy(alpha = 0.65f) else activeBarColor.copy(alpha = 0.75f),
                     shape = RoundedCornerShape(32.dp)
                 )
                 .padding(vertical = 14.dp, horizontal = 10.dp),
@@ -957,7 +959,7 @@ fun VerticalVolumeBrightnessPillHud(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = "$percentValue%",
-                    color = if (isBoostZone) HybridGold else Color.White,
+                    color = if (isBoostZone && !pureWhiteGlass) HybridGold else Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.ExtraBold,
                     maxLines = 1
@@ -965,7 +967,7 @@ fun VerticalVolumeBrightnessPillHud(
                 if (isBoostZone) {
                     Text(
                         text = "BOOST",
-                        color = HybridGold,
+                        color = if (pureWhiteGlass) Color.White.copy(alpha = 0.85f) else HybridGold,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
@@ -990,10 +992,10 @@ fun VerticalVolumeBrightnessPillHud(
                     // Active Vertical Gradient Fill from bottom up
                     drawRoundRect(
                         brush = Brush.verticalGradient(
-                            colors = if (isBoostZone) {
+                            colors = if (isBoostZone && !pureWhiteGlass) {
                                 listOf(Color(0xFFFF6D00), HybridGold, activeBarColor)
                             } else {
-                                listOf(activeBarColor, activeBarColor.copy(alpha = 0.75f))
+                                listOf(activeBarColor, activeBarColor.copy(alpha = 0.78f))
                             },
                             startY = trackH - fillH,
                             endY = trackH
@@ -1029,13 +1031,13 @@ fun VerticalVolumeBrightnessPillHud(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(activeBarColor.copy(alpha = 0.18f)),
+                    .background(if (pureWhiteGlass) Color(0x28FFFFFF) else activeBarColor.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = bottomIcon,
                     contentDescription = if (isVolume) "Volume" else "Brightness",
-                    tint = activeBarColor,
+                    tint = if (pureWhiteGlass) Color.White else activeBarColor,
                     modifier = Modifier.size(20.dp)
                 )
             }

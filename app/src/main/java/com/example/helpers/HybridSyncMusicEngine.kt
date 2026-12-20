@@ -627,13 +627,19 @@ object HybridSyncMusicEngine {
         appContext = context.applicationContext
         _role.value = SyncPartyRole.HOST
 
-        val localIp = WifiDirectTransferEngine.getLocalWifiIpAddress(context).ifBlank { "192.168.43.1" }
+        val realLanIp = WifiDirectTransferEngine.getLocalWifiIpAddress(context)
+        val localIp = realLanIp.ifBlank { "192.168.43.1" }
         _hostIpAddress.value = localIp
         val generatedCode = ((abs((localIp + getLocalBluetoothName(context)).hashCode()) % 9000) + 1000).toString()
         _roomCode.value = generatedCode
 
         updateHostTrackSnapshot(initialTrack, isPlaying, positionMs, speed)
         _statusMessage.value = "Host Party LIVE • Waiting for Hybrid Player phones (0/$MAX_GUEST_DEVICES)"
+
+        // If offline without an active Wi-Fi/Hotspot IP, automatically engage Local Party Hotspot using granted Wi-Fi/Location permissions
+        if (realLanIp.isBlank() && !_isLocalHotspotActive.value) {
+            startLocalPartyHotspot(context.applicationContext, openSettingsOnFail = false)
+        }
 
         // 1. Start HTTP Range Audio Stream Server (Port 49322)
         hostJobs += engineScope.launch { runHttpAudioStreamServer() }
@@ -644,10 +650,10 @@ object HybridSyncMusicEngine {
         // 3. Start UDP Discovery Beacon (Port 49323)
         hostJobs += engineScope.launch { runUdpHostBeacon(context.applicationContext) }
 
-        // 4. Start Bluetooth RFCOMM Host Server (if Bluetooth radio & permission are available)
+        // 4. Start Bluetooth RFCOMM + BLE L2CAP Host Server (if Bluetooth radio & permission are available)
         hostJobs += engineScope.launch { runBluetoothHostServer(context.applicationContext) }
 
-        // 5. Precision Heartbeat + IP Refresh + Auto-Start Bluetooth Server if Bluetooth was turned on after Host started
+        // 5. Precision Heartbeat + IP Refresh + Auto-Start Bluetooth/BLE Server if Bluetooth was turned on after Host started
         hostJobs += engineScope.launch {
             var tick = 0
             while (isActive && _role.value == SyncPartyRole.HOST) {
@@ -2968,17 +2974,25 @@ object HybridSyncMusicEngine {
     }
 
     @SuppressLint("MissingPermission")
-    fun startLocalPartyHotspot(context: Context) {
+    fun startLocalPartyHotspot(context: Context, openSettingsOnFail: Boolean = true) {
         val appCtx = context.applicationContext
         appContext = appCtx
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            _statusMessage.value = "Opening Phone Hotspot Settings..."
-            openHotspotSettings(appCtx)
+            if (openSettingsOnFail) {
+                _statusMessage.value = "Opening Phone Hotspot Settings..."
+                openHotspotSettings(appCtx)
+            }
+            return
+        }
+        val canStartHotspot = WifiDirectTransferEngine.hasWifiPermissions(appCtx) &&
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || WifiDirectTransferEngine.hasLocationPermissions(appCtx))
+        if (!canStartHotspot) {
+            if (openSettingsOnFail) openHotspotSettings(appCtx)
             return
         }
         val wifiMgr = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         if (wifiMgr == null) {
-            openHotspotSettings(appCtx)
+            if (openSettingsOnFail) openHotspotSettings(appCtx)
             return
         }
         if (localHotspotReservation != null && _isLocalHotspotActive.value) {
@@ -3029,13 +3043,15 @@ object HybridSyncMusicEngine {
                     override fun onFailed(reason: Int) {
                         localHotspotReservation = null
                         _isLocalHotspotActive.value = false
-                        openHotspotSettings(appCtx)
+                        if (openSettingsOnFail) {
+                            openHotspotSettings(appCtx)
+                        }
                     }
                 },
-                null
+                android.os.Handler(android.os.Looper.getMainLooper())
             )
         }.onFailure {
-            openHotspotSettings(appCtx)
+            if (openSettingsOnFail) openHotspotSettings(appCtx)
         }
     }
 

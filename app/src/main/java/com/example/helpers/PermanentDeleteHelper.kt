@@ -34,7 +34,39 @@ object PermanentDeleteHelper {
     @Volatile
     private var cachedPermDeletedPaths: Set<String>? = null
 
+    private val optimisticHiddenIds: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf())
+    private val optimisticHiddenPaths: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf())
+
+    fun hideItemsImmediatelyInMemory(items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        synchronized(optimisticHiddenIds) {
+            items.forEach { optimisticHiddenIds.add(it.id) }
+        }
+        synchronized(optimisticHiddenPaths) {
+            items.forEach { item ->
+                if (item.path.isNotBlank()) optimisticHiddenPaths.add(item.path)
+            }
+        }
+        com.example.data.scanner.DeepMediaScanner.invalidateMemoryCache()
+    }
+
+    fun unhideItemsInMemory(items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        synchronized(optimisticHiddenIds) {
+            items.forEach { optimisticHiddenIds.remove(it.id) }
+        }
+        synchronized(optimisticHiddenPaths) {
+            items.forEach { item ->
+                if (item.path.isNotBlank()) optimisticHiddenPaths.remove(item.path)
+            }
+        }
+        com.example.data.scanner.DeepMediaScanner.invalidateMemoryCache()
+    }
+
     fun moveToRecycleBin(context: Context, item: MediaItem) {
+        hideItemsImmediatelyInMemory(listOf(item))
         val current = getRecycledItems(context).toMutableList()
         if (current.none { it.mediaItem.id == item.id }) {
             current.add(0, RecycledMediaItem(mediaItem = item, deletedAt = System.currentTimeMillis()))
@@ -44,6 +76,7 @@ object PermanentDeleteHelper {
     }
 
     fun moveBatchToRecycleBin(context: Context, items: List<MediaItem>) {
+        hideItemsImmediatelyInMemory(items)
         val current = getRecycledItems(context).toMutableList()
         val now = System.currentTimeMillis()
         items.forEach { item ->
@@ -56,12 +89,19 @@ object PermanentDeleteHelper {
     }
 
     fun restoreFromRecycleBin(context: Context, mediaId: String) {
-        val current = getRecycledItems(context).filterNot { it.mediaItem.id == mediaId }
-        saveRecycledItems(context, current)
+        val current = getRecycledItems(context)
+        val restored = current.filter { it.mediaItem.id == mediaId }.map { it.mediaItem }
+        unhideItemsInMemory(restored)
+        if (restored.isEmpty()) {
+            synchronized(optimisticHiddenIds) { optimisticHiddenIds.remove(mediaId) }
+        }
+        saveRecycledItems(context, current.filterNot { it.mediaItem.id == mediaId })
         com.example.data.scanner.DeepMediaScanner.invalidateMemoryCache()
     }
 
     fun restoreAll(context: Context) {
+        val current = getRecycledItems(context).map { it.mediaItem }
+        unhideItemsInMemory(current)
         saveRecycledItems(context, emptyList())
         com.example.data.scanner.DeepMediaScanner.invalidateMemoryCache()
     }
@@ -134,6 +174,7 @@ object PermanentDeleteHelper {
 
     fun markItemsPermanentlyDeleted(context: Context, items: List<MediaItem>) {
         if (items.isEmpty()) return
+        hideItemsImmediatelyInMemory(items)
         val targetIdSet = items.map { it.id }.toSet()
         val current = getRecycledItems(context).filterNot { it.mediaItem.id in targetIdSet }
         saveRecycledItems(context, current)
@@ -263,6 +304,8 @@ object PermanentDeleteHelper {
     }
 
     fun isHiddenByTrash(context: Context, mediaId: String, mediaPath: String? = null): Boolean {
+        if (mediaId in optimisticHiddenIds) return true
+        if (!mediaPath.isNullOrBlank() && mediaPath in optimisticHiddenPaths) return true
         val permIds = cachedPermDeletedIds ?: run {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             (prefs.getStringSet(KEY_PERMANENTLY_DELETED_IDS, emptySet()) ?: emptySet()).toSet().also {

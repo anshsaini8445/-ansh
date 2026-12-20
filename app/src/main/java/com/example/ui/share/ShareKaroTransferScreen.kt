@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -445,6 +446,19 @@ fun ShareKaroTransferScreen(
             )
         }
 
+        // Hardware Radios Readiness (Bluetooth + Wi-Fi/Hotspot + Location GPS) handled cleanly BEFORE entering!
+        val radiosReady = isBtRadioOn && isLocationServiceOn && (isWifiRadioOn || isShareHotspotActive)
+        if (!radiosReady && "RADIO_SETUP" !in answeredPermStepKeys) {
+            raw.add(
+                Triple(
+                    "RADIO_SETUP",
+                    Icons.Default.WifiTethering to emptyArray(),
+                    (if (isHindi) "Wi-Fi, हॉटस्पॉट और ब्लूटूथ तैयार करें" else "Turn On Wi-Fi, Hotspot & Bluetooth") to
+                        (if (isHindi) "तेज़ ऑफ़लाइन ट्रांसफर के लिए ज़रूरी रेडियो चालू करें" else "Enable wireless radios here for instant offline QR & Radar transfer")
+                )
+            )
+        }
+
         val total = raw.size.coerceAtLeast(1)
         return raw.mapIndexed { idx, item ->
             SequentialSharePermStep(
@@ -467,6 +481,9 @@ fun ShareKaroTransferScreen(
         ensureBluetoothRadioOnIfPermitted()
         if (target == HybridShareStage.SEND_CONNECT_RADAR) {
             connectMethodTab = 0
+            if (!isWifiRadioOn && !isShareHotspotActive) {
+                WifiDirectTransferEngine.startShareLocalHotspot(context, openSettingsOnFail = false)
+            }
         } else if (target == HybridShareStage.RECEIVE_LIVE_QR) {
             receiveSubTab = 1
         }
@@ -474,7 +491,7 @@ fun ShareKaroTransferScreen(
     }
 
     // AUTO-ADVANCE & AUTO-HIDE PERMISSION GATE:
-    // The instant all sequential permissions for the target display are granted or answered, remove PERMISSION_GATE
+    // The instant all sequential permissions + radios for the target display are ready or answered, remove PERMISSION_GATE
     // and transition automatically to the next display!
     LaunchedEffect(
         stage,
@@ -482,6 +499,10 @@ fun ShareKaroTransferScreen(
         hasWifiPerm,
         hasLocationPerm,
         hasCameraPermission,
+        isBtRadioOn,
+        isLocationServiceOn,
+        isWifiRadioOn,
+        isShareHotspotActive,
         answeredPermStepKeys.size,
         pendingTargetStageAfterPerm
     ) {
@@ -508,8 +529,8 @@ fun ShareKaroTransferScreen(
     }
 
     // Sequential 1-by-1 Permission Gate Entry:
-    // If all required permissions for targetStage are already granted -> jumps immediately (0ms).
-    // Otherwise opens PERMISSION_GATE which prompts one permission at a time, hides each as answered,
+    // If all required permissions + radios for targetStage are already ready -> jumps immediately (0ms).
+    // Otherwise opens PERMISSION_GATE which prompts one step at a time, hides each as answered,
     // and auto-navigates to targetStage once complete!
     fun enterStageWithPermissionGate(targetStage: HybridShareStage) {
         refreshAllPermissionsAndRadios()
@@ -519,6 +540,9 @@ fun ShareKaroTransferScreen(
             ensureBluetoothRadioOnIfPermitted()
             if (targetStage == HybridShareStage.SEND_CONNECT_RADAR) {
                 connectMethodTab = 0
+                if (!isWifiRadioOn && !isShareHotspotActive) {
+                    WifiDirectTransferEngine.startShareLocalHotspot(context, openSettingsOnFail = false)
+                }
             } else if (targetStage == HybridShareStage.RECEIVE_LIVE_QR) {
                 receiveSubTab = 1
             }
@@ -1225,258 +1249,178 @@ fun ShareKaroTransferScreen(
 
                 Column(
                     modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = if (isHindi) "ऑफ़लाइन सुपर-फास्ट शेयरिंग" else "Offline High-Speed Transfer",
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 20.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (isHindi) "बिना इंटरनेट • डायरेक्ट QR और रडार" else "No internet • Direct QR & Radar Transfer",
+                        color = Color.White.copy(alpha = 0.65f),
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    )
 
-                    Column(
+                    Spacer(modifier = Modifier.height(28.dp))
+
+                    // Strictly 2 Clean Flagship Cards: SEND & RECEIVE ONLY
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Text(
-                            text = if (isHindi) "ऑफ़लाइन सुपर-फास्ट शेयरिंग" else "Offline High-Speed Transfer",
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 20.sp,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = if (isHindi) "बिना इंटरनेट • 45 MB/s तक • लाइव QR कोड (5 फ़ोन तक)" else "No internet • Up to 45 MB/s • Live QR Code (Up to 5 Phones)",
-                            color = Color.White.copy(alpha = 0.65f),
-                            fontSize = 12.sp,
-                            textAlign = TextAlign.Center
-                        )
-
-                        Spacer(modifier = Modifier.height(28.dp))
-
-                        // Spacious Dual Flagship Cards: SEND & RECEIVE
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            // SEND CARD -> Goes directly to clean File Picker
-                            LiquidGlassBox(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(236.dp)
-                                    .testTag("share_send_big_btn"),
-                                cornerRadius = 28.dp,
-                                tintColor = accent,
-                                glassAlpha = 0.22f,
-                                isActive = true,
-                                onClick = {
-                                    stage = HybridShareStage.SEND_MEDIA_PICKER
-                                }
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(16.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.SpaceEvenly
-                                ) {
-                                    Box(
-                                        modifier = Modifier.size(90.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Canvas(modifier = Modifier.fillMaxSize()) {
-                                            drawCircle(
-                                                color = accent.copy(alpha = 0.20f),
-                                                radius = (size.minDimension / 2f) * orbPulse
-                                            )
-                                            drawCircle(
-                                                color = accent.copy(alpha = 0.50f),
-                                                radius = (size.minDimension / 2f) * 0.84f,
-                                                style = Stroke(width = 2.dp.toPx())
-                                            )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(68.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    Brush.linearGradient(
-                                                        listOf(accent, Color(0xFF2979FF))
-                                                    )
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.ArrowUpward,
-                                                contentDescription = "Send",
-                                                tint = contrastContentColor(accent),
-                                                modifier = Modifier.size(34.dp)
-                                            )
-                                        }
-                                    }
-
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(
-                                            text = if (isHindi) "भेजें" else "SEND",
-                                            style = MaterialTheme.typography.titleLarge,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Black
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = "${videos.size} $videosLabel • ${audios.size} $musicLabel",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = accent,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 11.sp
-                                        )
-                                    }
-                                }
+                        // SEND CARD -> Goes directly to clean File Picker
+                        LiquidGlassBox(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(248.dp)
+                                .testTag("share_send_big_btn"),
+                            cornerRadius = 28.dp,
+                            tintColor = accent,
+                            glassAlpha = 0.22f,
+                            isActive = true,
+                            onClick = {
+                                stage = HybridShareStage.SEND_MEDIA_PICKER
                             }
-
-                            // RECEIVE CARD -> Checks permissions cleanly (auto-hides on grant) -> Opens Live Barcode/QR
-                            LiquidGlassBox(
+                        ) {
+                            Column(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(236.dp)
-                                    .testTag("share_receive_big_btn"),
-                                cornerRadius = 28.dp,
-                                tintColor = secondary,
-                                glassAlpha = 0.22f,
-                                isActive = true,
-                                onClick = {
-                                    enterStageWithPermissionGate(HybridShareStage.RECEIVE_LIVE_QR)
-                                }
+                                    .fillMaxSize()
+                                    .padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.SpaceEvenly
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(16.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.SpaceEvenly
+                                Box(
+                                    modifier = Modifier.size(90.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        drawCircle(
+                                            color = accent.copy(alpha = 0.20f),
+                                            radius = (size.minDimension / 2f) * orbPulse
+                                        )
+                                        drawCircle(
+                                            color = accent.copy(alpha = 0.50f),
+                                            radius = (size.minDimension / 2f) * 0.84f,
+                                            style = Stroke(width = 2.dp.toPx())
+                                        )
+                                    }
                                     Box(
-                                        modifier = Modifier.size(90.dp),
+                                        modifier = Modifier
+                                            .size(68.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(accent, Color(0xFF2979FF))
+                                                )
+                                            ),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Canvas(modifier = Modifier.fillMaxSize()) {
-                                            drawCircle(
-                                                color = secondary.copy(alpha = 0.20f),
-                                                radius = (size.minDimension / 2f) * orbPulse
-                                            )
-                                            drawCircle(
-                                                color = secondary.copy(alpha = 0.50f),
-                                                radius = (size.minDimension / 2f) * 0.84f,
-                                                style = Stroke(width = 2.dp.toPx())
-                                            )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(68.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    Brush.linearGradient(
-                                                        listOf(secondary, Color(0xFF00BFA5))
-                                                    )
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.ArrowDownward,
-                                                contentDescription = "Receive",
-                                                tint = contrastContentColor(secondary),
-                                                modifier = Modifier.size(34.dp)
-                                            )
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowUpward,
+                                            contentDescription = "Send",
+                                            tint = contrastContentColor(accent),
+                                            modifier = Modifier.size(34.dp)
+                                        )
                                     }
+                                }
 
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(
-                                            text = if (isHindi) "प्राप्त करें" else "RECEIVE",
-                                            style = MaterialTheme.typography.titleLarge,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Black
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = if (isHindi) "स्कैनर + लाइव रडार" else "QR Scanner + Live Radar",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = secondary,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 11.sp
-                                        )
-                                    }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = if (isHindi) "भेजें" else "SEND",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "${videos.size} $videosLabel • ${audios.size} $musicLabel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(18.dp))
-
-                        // Turbo Speed & Multi-Transport Feature Strip
+                        // RECEIVE CARD -> Checks permissions & radios cleanly -> Opens Scanner + Radar
                         LiquidGlassBox(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 20.dp,
-                            tintColor = accent,
-                            glassAlpha = 0.14f,
-                            isActive = false
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(248.dp)
+                                .testTag("share_receive_big_btn"),
+                            cornerRadius = 28.dp,
+                            tintColor = secondary,
+                            glassAlpha = 0.22f,
+                            isActive = true,
+                            onClick = {
+                                enterStageWithPermissionGate(HybridShareStage.RECEIVE_LIVE_QR)
+                            }
                         ) {
                             Column(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    .fillMaxSize()
+                                    .padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.SpaceEvenly
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                Box(
+                                    modifier = Modifier.size(90.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    listOf(
-                                        Triple(Icons.Default.Bolt, if (isHindi) "512KB टर्बो TCP" else "512KB Turbo TCP", secondary),
-                                        Triple(Icons.Default.Language, if (isHindi) "iPhone / PC लिंक" else "Web / PC Portal", accent),
-                                        Triple(Icons.Default.Bluetooth, if (isHindi) "BLE + L2CAP स्मार्ट" else "Smart Bluetooth", bluetoothBlue)
-                                    ).forEach { (ic, lbl, col) ->
-                                        Row(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(col.copy(alpha = 0.14f))
-                                                .border(1.dp, col.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                                .padding(horizontal = 6.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center
-                                        ) {
-                                            Icon(ic, contentDescription = null, tint = col, modifier = Modifier.size(13.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = lbl,
-                                                color = Color.White,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 9.8.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        drawCircle(
+                                            color = secondary.copy(alpha = 0.20f),
+                                            radius = (size.minDimension / 2f) * orbPulse
+                                        )
+                                        drawCircle(
+                                            color = secondary.copy(alpha = 0.50f),
+                                            radius = (size.minDimension / 2f) * 0.84f,
+                                            style = Stroke(width = 2.dp.toPx())
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(68.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(secondary, Color(0xFF00BFA5))
+                                                )
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowDownward,
+                                            contentDescription = "Receive",
+                                            tint = contrastContentColor(secondary),
+                                            modifier = Modifier.size(34.dp)
+                                        )
                                     }
                                 }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Folder,
-                                        contentDescription = null,
-                                        tint = amberGold,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(
-                                        text = if (isHindi) {
-                                            "सेव फ़ोल्डर: Downloads/HybridShare • 4K/8K बिना क्वालिटी घटे"
-                                        } else {
-                                            "Saves to Downloads/HybridShare • Lossless 4K/8K Original Quality"
-                                        },
-                                        color = Color.White.copy(alpha = 0.78f),
-                                        fontSize = 11.sp,
+                                        text = if (isHindi) "प्राप्त करें" else "RECEIVE",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = if (isHindi) "स्कैनर + रडार" else "QR Scanner + Radar",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = secondary,
                                         fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1485,13 +1429,13 @@ fun ShareKaroTransferScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(24.dp))
                 }
             }
 
             // =====================================================================
-            // 1B. SEQUENTIAL ONE-BY-ONE PERMISSION WIZARD
-            //     (Asks 1 permission at a time -> hides immediately on answer -> auto-opens target display!)
+            // 1B. SEQUENTIAL ONE-BY-ONE PERMISSION & RADIO SETUP WIZARD
+            //     (Handles Bluetooth, Wi-Fi/Hotspot, Location & Camera cleanly BEFORE entering Send/Receive!)
             // =====================================================================
             HybridShareStage.PERMISSION_GATE -> {
                 val target = pendingTargetStageAfterPerm ?: HybridShareStage.RECEIVE_LIVE_QR
@@ -1500,17 +1444,21 @@ fun ShareKaroTransferScreen(
                 val missingSteps = getMissingSequentialPermSteps(target)
                 val currentStep = missingSteps.firstOrNull()
 
-                // Automatically request the current single permission step one-by-one!
+                // Automatically request the current single permission or radio toggle one-by-one!
                 LaunchedEffect(currentStep?.key) {
                     if (currentStep != null && lastAutoPromptedStepKey != currentStep.key) {
                         lastAutoPromptedStepKey = currentStep.key
                         activePromptingStepKey = currentStep.key
                         delay(110L)
-                        runCatching {
-                            multiPermissionLauncher.launch(currentStep.permissions)
-                        }.onFailure {
-                            if (currentStep.key !in answeredPermStepKeys) {
-                                answeredPermStepKeys.add(currentStep.key)
+                        if (currentStep.key == "RADIO_SETUP") {
+                            ensureBluetoothRadioOnIfPermitted()
+                        } else if (currentStep.permissions.isNotEmpty()) {
+                            runCatching {
+                                multiPermissionLauncher.launch(currentStep.permissions)
+                            }.onFailure {
+                                if (currentStep.key !in answeredPermStepKeys) {
+                                    answeredPermStepKeys.add(currentStep.key)
+                                }
                             }
                         }
                     } else if (currentStep == null) {
@@ -1545,9 +1493,9 @@ fun ShareKaroTransferScreen(
                                 ) {
                                     Text(
                                         text = if (isHindi) {
-                                            "स्टेप 1 / ${missingSteps.size} बाकी • एक-एक करके ऑटो अनुमति"
+                                            "स्टेप 1 / ${missingSteps.size} बाकी • तैयार करें"
                                         } else {
-                                            "1-BY-1 AUTO SETUP • ${missingSteps.size} REMAINING"
+                                            "SETUP • ${missingSteps.size} STEP${if (missingSteps.size > 1) "S" else ""} LEFT"
                                         },
                                         color = gateAccent,
                                         fontWeight = FontWeight.Black,
@@ -1593,9 +1541,9 @@ fun ShareKaroTransferScreen(
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
                                     text = if (isHindi) {
-                                        "अनुमति देते ही यह अपने-आप हट जाएगा और अगली स्क्रीन तुरंत खुल जाएगी"
+                                        "चालू होते ही यह अपने-आप हट जाएगा और अगली स्क्रीन खुल जाएगी"
                                     } else {
-                                        "Auto-hides immediately when allowed and advances automatically"
+                                        "Auto-hides immediately when ready and opens cleanly"
                                     },
                                     color = gateAccent.copy(alpha = 0.90f),
                                     fontSize = 11.sp,
@@ -1605,77 +1553,148 @@ fun ShareKaroTransferScreen(
 
                                 Spacer(modifier = Modifier.height(18.dp))
 
-                                Button(
-                                    onClick = {
-                                        activePromptingStepKey = currentStep.key
-                                        runCatching {
-                                            multiPermissionLauncher.launch(currentStep.permissions)
-                                        }.onFailure {
-                                            if (currentStep.key !in answeredPermStepKeys) {
-                                                answeredPermStepKeys.add(currentStep.key)
+                                if (currentStep.key == "RADIO_SETUP") {
+                                    // Clean 2x2 Radio Readiness Grid right inside Setup Wizard (moved out of QR/Radar!)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        ShareWizardRadioToggleBtn(
+                                            label = if (isBtRadioOn) (if (isHindi) "ब्लूटूथ चालू ✓" else "Bluetooth ON ✓") else (if (isHindi) "ब्लूटूथ चालू करें" else "Turn On Bluetooth"),
+                                            isReady = isBtRadioOn,
+                                            tint = bluetoothBlue,
+                                            modifier = Modifier.weight(1f).testTag("share_wizard_bt_btn"),
+                                            onClick = { promptTurnOnBluetoothRadio() }
+                                        )
+                                        ShareWizardRadioToggleBtn(
+                                            label = if (isWifiRadioOn) (if (isHindi) "Wi-Fi चालू ✓" else "Wi-Fi ON ✓") else (if (isHindi) "Wi-Fi चालू करें" else "Turn On Wi-Fi"),
+                                            isReady = isWifiRadioOn,
+                                            tint = gateAccent,
+                                            modifier = Modifier.weight(1f).testTag("share_wizard_wifi_btn"),
+                                            onClick = { WifiDirectTransferEngine.openWifiPanelOrSettings(context) }
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        ShareWizardRadioToggleBtn(
+                                            label = if (isShareHotspotActive) (if (isHindi) "हॉटस्पॉट चालू ✓" else "Hotspot ON ✓") else (if (isHindi) "हॉटस्पॉट चालू करें" else "Hotspot Setup"),
+                                            isReady = isShareHotspotActive,
+                                            tint = HybridCyan,
+                                            modifier = Modifier.weight(1f).testTag("share_wizard_hotspot_btn"),
+                                            onClick = { WifiDirectTransferEngine.startShareLocalHotspot(context) }
+                                        )
+                                        ShareWizardRadioToggleBtn(
+                                            label = if (isLocationServiceOn) (if (isHindi) "लोकेशन चालू ✓" else "Location ON ✓") else (if (isHindi) "लोकेशन (GPS) ऑन" else "Turn On Location"),
+                                            isReady = isLocationServiceOn,
+                                            tint = amberGold,
+                                            modifier = Modifier.weight(1f).testTag("share_wizard_location_btn"),
+                                            onClick = { WifiDirectTransferEngine.openLocationSettings(context) }
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(14.dp))
+
+                                    Button(
+                                        onClick = {
+                                            if ("RADIO_SETUP" !in answeredPermStepKeys) {
+                                                answeredPermStepKeys.add("RADIO_SETUP")
                                             }
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = gateAccent,
-                                        contentColor = contrastContentColor(gateAccent)
-                                    ),
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(50.dp)
-                                        .testTag("share_allow_permissions_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.CheckCircle,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = if (isHindi) "अनुमति दें (Allow)" else "Allow This Permission",
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 14.sp
-                                    )
-                                }
+                                            finishPermissionGateAndOpenTarget()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = gateAccent,
+                                            contentColor = contrastContentColor(gateAccent)
+                                        ),
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(50.dp)
+                                            .testTag("share_allow_permissions_btn")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (isHindi) "आगे बढ़ें →" else "Continue →",
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 14.sp
+                                        )
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = {
+                                            activePromptingStepKey = currentStep.key
+                                            runCatching {
+                                                multiPermissionLauncher.launch(currentStep.permissions)
+                                            }.onFailure {
+                                                if (currentStep.key !in answeredPermStepKeys) {
+                                                    answeredPermStepKeys.add(currentStep.key)
+                                                }
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = gateAccent,
+                                            contentColor = contrastContentColor(gateAccent)
+                                        ),
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(50.dp)
+                                            .testTag("share_allow_permissions_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (isHindi) "अनुमति दें (Allow)" else "Allow This Permission",
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 14.sp
+                                        )
+                                    }
 
-                                Spacer(modifier = Modifier.height(8.dp))
+                                    Spacer(modifier = Modifier.height(8.dp))
 
-                                OutlinedButton(
-                                    onClick = { WifiDirectTransferEngine.openAppPermissionSettings(context) },
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, gateAccent.copy(alpha = 0.45f)),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(44.dp)
-                                        .testTag("share_open_app_settings_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Settings,
-                                        contentDescription = null,
-                                        tint = gateAccent,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (isHindi) "फ़ोन सेटिंग्स से अनुमति दें" else "Open App Settings",
-                                        color = gateAccent,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.5.sp
-                                    )
-                                }
+                                    OutlinedButton(
+                                        onClick = { WifiDirectTransferEngine.openAppPermissionSettings(context) },
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, gateAccent.copy(alpha = 0.45f)),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(44.dp)
+                                            .testTag("share_open_app_settings_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Settings,
+                                            contentDescription = null,
+                                            tint = gateAccent,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isHindi) "फ़ोन सेटिंग्स से अनुमति दें" else "Open App Settings",
+                                            color = gateAccent,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp
+                                        )
+                                    }
 
-                                Spacer(modifier = Modifier.height(4.dp))
+                                    Spacer(modifier = Modifier.height(4.dp))
 
-                                TextButton(
-                                    onClick = { finishPermissionGateAndOpenTarget() }
-                                ) {
-                                    Text(
-                                        text = if (isHindi) "आगे बढ़ें →" else "Skip & Continue →",
-                                        color = Color.White.copy(alpha = 0.60f),
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                    TextButton(
+                                        onClick = { finishPermissionGateAndOpenTarget() }
+                                    ) {
+                                        Text(
+                                            text = if (isHindi) "आगे बढ़ें →" else "Skip & Continue →",
+                                            color = Color.White.copy(alpha = 0.60f),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2146,41 +2165,7 @@ fun ShareKaroTransferScreen(
                         }
                     }
 
-                    // 1.5 WI-FI / HOTSPOT / BLUETOOTH / LOCATION & PERMISSIONS QUICK STRIP
-                    item(key = "sender_radio_perm_strip") {
-                        ShareRadioPermQuickFixStrip(
-                            isHindi = isHindi,
-                            accentColor = accent,
-                            hasMissingPerms = !hasBtPerm || !hasWifiPerm || !hasLocationPerm,
-                            isBtOn = isBtRadioOn,
-                            isLocationOn = isLocationServiceOn,
-                            isWifiOn = isWifiRadioOn,
-                            onGrantPerms = {
-                                val missing = WifiDirectTransferEngine.getMissingHybridSharePermissions(context)
-                                if (missing.isNotEmpty()) {
-                                    multiPermissionLauncher.launch(missing)
-                                } else {
-                                    WifiDirectTransferEngine.openAppPermissionSettings(context)
-                                }
-                            },
-                            onOpenAppSettings = { WifiDirectTransferEngine.openAppPermissionSettings(context) },
-                            onTurnOnBt = {
-                                if (!hasBtPerm) {
-                                    val btPerms = WifiDirectTransferEngine.getRequiredBluetoothPermissions()
-                                    if (btPerms.isNotEmpty()) {
-                                        multiPermissionLauncher.launch(btPerms)
-                                    } else {
-                                        promptTurnOnBluetoothRadio()
-                                    }
-                                } else {
-                                    promptTurnOnBluetoothRadio()
-                                }
-                            },
-                            onTurnOnLocation = { WifiDirectTransferEngine.openLocationSettings(context) },
-                            onOpenWifi = { WifiDirectTransferEngine.openWifiPanelOrSettings(context) },
-                            onOpenHotspot = { WifiDirectTransferEngine.openHotspotOrWifiSettings(context) }
-                        )
-                    }
+                    // Strictly 2 things on Ready to Send: (1) Single Square Live QR Card + (2) Interactive Sonar Radar!
 
                     if (!connectionErrorText.isNullOrBlank()) {
                         item(key = "sender_error_banner") {
@@ -2320,41 +2305,7 @@ fun ShareKaroTransferScreen(
                         }
                     }
 
-                    // 1.5 WI-FI / HOTSPOT / BLUETOOTH / LOCATION & PERMISSIONS QUICK STRIP
-                    item(key = "recv_radio_perm_strip") {
-                        ShareRadioPermQuickFixStrip(
-                            isHindi = isHindi,
-                            accentColor = secondary,
-                            hasMissingPerms = !hasBtPerm || !hasWifiPerm || !hasLocationPerm || !hasCameraPermission,
-                            isBtOn = isBtRadioOn,
-                            isLocationOn = isLocationServiceOn,
-                            isWifiOn = isWifiRadioOn,
-                            onGrantPerms = {
-                                val missing = WifiDirectTransferEngine.getMissingHybridSharePermissions(context)
-                                if (missing.isNotEmpty()) {
-                                    multiPermissionLauncher.launch(missing)
-                                } else {
-                                    WifiDirectTransferEngine.openAppPermissionSettings(context)
-                                }
-                            },
-                            onOpenAppSettings = { WifiDirectTransferEngine.openAppPermissionSettings(context) },
-                            onTurnOnBt = {
-                                if (!hasBtPerm) {
-                                    val btPerms = WifiDirectTransferEngine.getRequiredBluetoothPermissions()
-                                    if (btPerms.isNotEmpty()) {
-                                        multiPermissionLauncher.launch(btPerms)
-                                    } else {
-                                        promptTurnOnBluetoothRadio()
-                                    }
-                                } else {
-                                    promptTurnOnBluetoothRadio()
-                                }
-                            },
-                            onTurnOnLocation = { WifiDirectTransferEngine.openLocationSettings(context) },
-                            onOpenWifi = { WifiDirectTransferEngine.openWifiPanelOrSettings(context) },
-                            onOpenHotspot = { WifiDirectTransferEngine.openHotspotOrWifiSettings(context) }
-                        )
-                    }
+                    // Strictly 2 things on Ready to Receive: (1) Live Camera QR Scanner + (2) Interactive Sonar Radar!
 
                     if (!connectionErrorText.isNullOrBlank()) {
                         item(key = "recv_error_banner") {
@@ -2750,6 +2701,10 @@ private fun LiveCameraQrBarcodeScannerView(
             AndroidView(
                 factory = { ctx ->
                     val previewView = PreviewView(ctx).apply {
+                        layoutParams = android.view.ViewGroup.LayoutParams(
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                        )
                         implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                         scaleType = PreviewView.ScaleType.FILL_CENTER
                     }
@@ -2800,18 +2755,17 @@ private fun LiveCameraQrBarcodeScannerView(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Laser Scan Reticle & Corner Target Brackets Overlay
+            // Square Laser Scan Reticle & Corner Target Brackets (generously inset so Flash icon never overlaps)
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
-                val boxW = w * 0.78f
-                val boxH = h * 0.80f
-                val left = (w - boxW) / 2f
-                val top = (h - boxH) / 2f
-                val right = left + boxW
-                val bottom = top + boxH
-                val cornerLen = 28.dp.toPx()
-                val strokeW = 3.2.dp.toPx()
+                val boxSize = minOf(w * 0.68f, h * 0.64f)
+                val left = (w - boxSize) / 2f
+                val top = (h - boxSize) / 2f - 6.dp.toPx()
+                val right = left + boxSize
+                val bottom = top + boxSize
+                val cornerLen = 26.dp.toPx()
+                val strokeW = 3.dp.toPx()
 
                 drawLine(accentColor, Offset(left, top), Offset(left + cornerLen, top), strokeW, StrokeCap.Round)
                 drawLine(accentColor, Offset(left, top), Offset(left, top + cornerLen), strokeW, StrokeCap.Round)
@@ -2822,14 +2776,14 @@ private fun LiveCameraQrBarcodeScannerView(
                 drawLine(accentColor, Offset(right, bottom), Offset(right - cornerLen, bottom), strokeW, StrokeCap.Round)
                 drawLine(accentColor, Offset(right, bottom), Offset(right, bottom - cornerLen), strokeW, StrokeCap.Round)
 
-                val laserY = top + boxH * laserFraction
+                val laserY = top + boxSize * laserFraction
                 drawLine(
                     brush = Brush.horizontalGradient(
                         listOf(Color.Transparent, accentColor, Color.White, accentColor, Color.Transparent)
                     ),
                     start = Offset(left + 6f, laserY),
                     end = Offset(right - 6f, laserY),
-                    strokeWidth = 2.8.dp.toPx(),
+                    strokeWidth = 2.6.dp.toPx(),
                     cap = StrokeCap.Round
                 )
             }
@@ -3219,155 +3173,38 @@ private fun DeviceNameRadarView(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ShareRadioPermQuickFixStrip(
-    isHindi: Boolean,
-    accentColor: Color,
-    hasMissingPerms: Boolean,
-    isBtOn: Boolean,
-    isLocationOn: Boolean,
-    isWifiOn: Boolean,
-    onGrantPerms: () -> Unit,
-    onOpenAppSettings: () -> Unit,
-    onTurnOnBt: () -> Unit,
-    onTurnOnLocation: () -> Unit,
-    onOpenWifi: () -> Unit,
-    onOpenHotspot: () -> Unit
+private fun ShareWizardRadioToggleBtn(
+    label: String,
+    isReady: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
 ) {
-    val isSimpleStrip = SimpleModeUiState.isEnabled
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (isSimpleStrip) SimpleModeUiState.surfaceColor() else Color(0xFF121C2E))
-            .border(1.dp, accentColor.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+    val activeColor = if (isReady) HybridEmerald else tint
+    Surface(
+        onClick = onClick,
+        color = activeColor.copy(alpha = if (isReady) 0.18f else 0.22f),
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+            .height(44.dp)
+            .border(1.dp, activeColor.copy(alpha = 0.72f), RoundedCornerShape(14.dp))
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center
         ) {
             Text(
-                text = if (isHindi) "Wi-Fi, हॉटस्पॉट, ब्लूटूथ और अनुमतियाँ:" else "Wi-Fi, Hotspot, Bluetooth & Permissions:",
-                color = accentColor,
+                text = label,
+                color = if (isReady) HybridEmerald else Color.White,
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 11.sp,
-                modifier = Modifier.weight(1f),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
             )
-            if (!hasMissingPerms && isBtOn && isLocationOn && isWifiOn) {
-                Text(
-                    text = if (isHindi) "सब चालू ✓" else "All Ready ✓",
-                    color = HybridEmerald,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 10.5.sp
-                )
-            }
-        }
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (hasMissingPerms) {
-                Surface(
-                    onClick = onGrantPerms,
-                    color = accentColor,
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.testTag("share_quick_grant_perms_chip")
-                ) {
-                    Text(
-                        text = if (isHindi) "सभी अनुमतियाँ दें" else "Allow Permissions",
-                        color = contrastContentColor(accentColor),
-                        fontWeight = FontWeight.Black,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-                Surface(
-                    onClick = onOpenAppSettings,
-                    color = Color.White.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.testTag("share_quick_settings_chip")
-                ) {
-                    Text(
-                        text = if (isHindi) "ऐप सेटिंग्स" else "App Settings",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-            }
-            Surface(
-                onClick = onOpenWifi,
-                color = if (isWifiOn) HybridEmerald.copy(alpha = 0.16f) else accentColor.copy(alpha = 0.18f),
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.border(
-                    1.dp,
-                    if (isWifiOn) HybridEmerald.copy(alpha = 0.65f) else accentColor.copy(alpha = 0.7f),
-                    RoundedCornerShape(50)
-                )
-            ) {
-                Text(
-                    text = if (isWifiOn) (if (isHindi) "Wi-Fi चालू ✓" else "Wi-Fi ON ✓") else (if (isHindi) "Wi-Fi चालू करें" else "Turn On Wi-Fi"),
-                    color = if (isWifiOn) HybridEmerald else Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
-            Surface(
-                onClick = onOpenHotspot,
-                color = HybridCyan.copy(alpha = 0.16f),
-                shape = RoundedCornerShape(50),
-                modifier = Modifier
-                    .border(1.dp, HybridCyan.copy(alpha = 0.65f), RoundedCornerShape(50))
-                    .testTag("share_quick_hotspot_chip")
-            ) {
-                Text(
-                    text = if (isHindi) "हॉटस्पॉट चालू करें" else "Hotspot Settings",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
-            Surface(
-                onClick = onTurnOnBt,
-                color = if (isBtOn) Color(0xFF448AFF).copy(alpha = 0.18f) else Color(0xFF448AFF).copy(alpha = 0.28f),
-                shape = RoundedCornerShape(50),
-                modifier = Modifier
-                    .border(1.dp, Color(0xFF448AFF), RoundedCornerShape(50))
-                    .testTag("share_quick_bt_chip")
-            ) {
-                Text(
-                    text = if (isBtOn) (if (isHindi) "ब्लूटूथ चालू ✓" else "Bluetooth ON ✓") else (if (isHindi) "ब्लूटूथ चालू करें" else "Turn On Bluetooth"),
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
-            if (!isLocationOn) {
-                Surface(
-                    onClick = onTurnOnLocation,
-                    color = Color(0xFFFFD54F).copy(alpha = 0.22f),
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier.border(1.dp, Color(0xFFFFD54F), RoundedCornerShape(50))
-                ) {
-                    Text(
-                        text = if (isHindi) "लोकेशन (GPS) चालू करें" else "Turn On Location",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-            }
         }
     }
 }
