@@ -142,8 +142,62 @@ class HybridCoreEngineTests {
         val codePeer = WifiDirectTransferEngine.parsePairingInput("87", localIp)
         assertEquals("192.168.43.87", codePeer?.ipAddress)
 
+        val builtHotspotQr = WifiDirectTransferEngine.buildShareQrPayload(
+            deviceName = "Hybrid Host",
+            ip = "192.168.43.1",
+            port = 49218,
+            hotspotSsid = "AndroidShare_5G",
+            hotspotPass = "pass#9988"
+        )
+        // Own QR payload with matching localNodeId is safely ignored against self-loop
+        assertNull(WifiDirectTransferEngine.parsePairingInput(builtHotspotQr, localIp))
+
+        val remotePeerQr = builtHotspotQr.replace(Regex("\\|NID:[^|]+$"), "|NID:peer9999")
+        val parsedHotspotPeer = WifiDirectTransferEngine.parsePairingInput(remotePeerQr, localIp)
+        assertNotNull(parsedHotspotPeer)
+        assertEquals("Hybrid Host", parsedHotspotPeer?.deviceName)
+        assertEquals("192.168.43.1", parsedHotspotPeer?.ipAddress)
+        assertEquals(49218, parsedHotspotPeer?.port)
+        assertEquals("AndroidShare_5G", parsedHotspotPeer?.hotspotSsid)
+        assertEquals("pass#9988", parsedHotspotPeer?.hotspotPass)
+
+        assertEquals("application/vnd.android.package-archive", WifiDirectTransferEngine.guessMimeType("HybridApp.apk"))
+        assertEquals("application/pdf", WifiDirectTransferEngine.guessMimeType("notes.PDF"))
+        assertEquals("video/mp4", WifiDirectTransferEngine.guessMimeType("clip.mp4"))
+
         assertNull(WifiDirectTransferEngine.parsePairingInput("", localIp))
         assertNull(WifiDirectTransferEngine.parsePairingInput("not-an-ip-or-code", localIp))
+
+        assertTrue(WifiDirectTransferEngine.shouldAutoStartHotspot(emptyList(), hotspotActive = false))
+        assertTrue(WifiDirectTransferEngine.shouldAutoStartHotspot(listOf("127.0.0.1", "0.0.0.0"), hotspotActive = false))
+        assertTrue(!WifiDirectTransferEngine.shouldAutoStartHotspot(listOf("192.168.43.1"), hotspotActive = false))
+        assertTrue(!WifiDirectTransferEngine.shouldAutoStartHotspot(emptyList(), hotspotActive = true))
+
+        val nsdAttrs = WifiDirectTransferEngine.buildNsdAttributes(
+            deviceName = "Realme|Pro",
+            ip = "192.168.49.1",
+            tcpPort = 49218,
+            blePsm = 144,
+            hotspotSsid = "AndroidShare_5G",
+            hotspotPass = "pass#99",
+            roomCode = "4567"
+        )
+        assertEquals("Realme Pro", nsdAttrs["name"])
+        assertEquals("192.168.49.1", nsdAttrs["ip"])
+        assertEquals("49218", nsdAttrs["port"])
+        assertEquals("144", nsdAttrs["psm"])
+        assertEquals("AndroidShare_5G", nsdAttrs["hs"])
+        assertEquals("pass#99", nsdAttrs["hp"])
+        assertEquals("4567", nsdAttrs["room"])
+
+        val p2pPeer = com.example.helpers.DiscoveredPeerDevice(
+            deviceName = "OnePlus 5G",
+            ipAddress = "192.168.49.1",
+            port = 49218,
+            discoveryMethod = "Wi-Fi Direct 5G",
+            p2pDeviceAddress = "02:11:22:33:44:55"
+        )
+        assertEquals("02:11:22:33:44:55", p2pPeer.p2pDeviceAddress)
     }
 
     @Test

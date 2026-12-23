@@ -62,6 +62,7 @@ import com.example.data.repository.MediaRepository
 import com.example.data.scanner.DeepMediaScanner
 import com.example.helpers.AudioService
 import com.example.helpers.FakeVaultHelper
+import com.example.helpers.HybridMediaEngineFactory
 import com.example.helpers.HybridSyncMusicEngine
 import com.example.helpers.IntruderLogEntry
 import com.example.helpers.MascotCompanionStateMachine
@@ -118,13 +119,23 @@ class PlayerViewModel(application: Application) :
     } catch (_: Throwable) {
         null
     }
+    private val linearAccelerometer: Sensor? = try {
+        sensorManager?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+    } catch (_: Throwable) {
+        null
+    }
     private val gyroscope: Sensor? = try {
         sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
     } catch (_: Throwable) {
         null
     }
+    private val proximitySensor: Sensor? = try {
+        sensorManager?.getDefaultSensor(Sensor.TYPE_PROXIMITY)
+    } catch (_: Throwable) {
+        null
+    }
     val hasAccelerometerHardware: Boolean
-        get() = accelerometer != null || gyroscope != null
+        get() = accelerometer != null || linearAccelerometer != null || gyroscope != null
 
     // --- Universal Demographic & Global Experience Mode (Kids, Seniors, Youth, Bharat, Global) ---
     private val _demographicMode = MutableStateFlow(
@@ -1003,6 +1014,20 @@ class PlayerViewModel(application: Application) :
                     applyChannelVolumeMultiplier(1.0f)
                 }
             }
+
+            override fun onManualOffsetAdjusted(deltaMs: Int) {
+                viewModelScope.launch(Dispatchers.Main) {
+                    if (HybridSyncMusicEngine.role.value != SyncPartyRole.GUEST) return@launch
+                    val liveLocalPos = try {
+                        mediaPlayer?.takeIf { isMediaPlayerPrepared }?.currentPosition?.toLong()
+                            ?: bgExoPlayer?.currentPosition
+                            ?: _playbackPosition.value
+                    } catch (_: Exception) {
+                        _playbackPosition.value
+                    }
+                    seekTo((liveLocalPos + deltaMs).coerceAtLeast(0L))
+                }
+            }
         })
         registerBecomingNoisyReceiver()
         checkVaultPinStatus()
@@ -1162,11 +1187,47 @@ class PlayerViewModel(application: Application) :
         }
     }
 
-    // --- Hardware Accelerometer Double-Shake Registration & Orientation-Free 3D DSP Filter ---
+    // --- Hardware Multi-IMU Shake Registration & Monotonic Timestamp Alignment ---
     private var isShakeSensorRegistered = false
     private var registeredSensorDelay: Int = -1
     @Volatile
     private var isAppInBackground = false
+    @Volatile
+    private var isPocketProximityNear = false
+    @Volatile
+    private var linearAccelSampleCount = 0
+    @Volatile
+    private var lastLinearAccelEventElapsedMs = 0L
+    private var accelClockOffsetMs = Long.MIN_VALUE
+    private var linearClockOffsetMs = Long.MIN_VALUE
+    private var gyroClockOffsetMs = Long.MIN_VALUE
+
+    private fun resetSensorClockAnchors() {
+        isPocketProximityNear = false
+        linearAccelSampleCount = 0
+        lastLinearAccelEventElapsedMs = 0L
+        accelClockOffsetMs = Long.MIN_VALUE
+        linearClockOffsetMs = Long.MIN_VALUE
+        gyroClockOffsetMs = Long.MIN_VALUE
+    }
+
+    private inline fun resolveMonotonicSensorMs(
+        eventTimestampNs: Long,
+        currentOffset: Long,
+        saveOffset: (Long) -> Unit
+    ): Long {
+        val elapsedNow = SystemClock.elapsedRealtime()
+        if (eventTimestampNs <= 0L) return elapsedNow
+        val hwMs = eventTimestampNs / 1_000_000L
+        val offset = if (currentOffset == Long.MIN_VALUE) {
+            val anchored = elapsedNow - hwMs
+            saveOffset(anchored)
+            anchored
+        } else {
+            currentOffset
+        }
+        return offset + hwMs
+    }
 
     val ultraBatterySaverEnabled: StateFlow<Boolean> =
         com.example.helpers.HybridPerformanceGuard.ultraBatterySaverEnabled
@@ -1202,20 +1263,24 @@ class PlayerViewModel(application: Application) :
             !_isForegroundVideoActive.value &&
             (!isAppInBackground || _isPlaying.value)
         val shouldListen = vaultShakeNeeded || musicShakeNeeded
-        val desiredDelay = if (isAppInBackground) {
-            SensorManager.SENSOR_DELAY_UI
-        } else {
+        // Keep responsive 50Hz GAME polling even when screen is off during active music playback
+        val desiredDelay = if (!isAppInBackground || _isPlaying.value || vaultShakeNeeded) {
             SensorManager.SENSOR_DELAY_GAME
+        } else {
+            SensorManager.SENSOR_DELAY_UI
         }
         try {
-            if (shouldListen && (accelerometer != null || gyroscope != null)) {
+            if (shouldListen && hasAccelerometerHardware) {
                 if (!isShakeSensorRegistered || registeredSensorDelay != desiredDelay) {
                     if (isShakeSensorRegistered) {
                         sensorManager?.unregisterListener(this)
                     }
                     shakeDetectorEngine.reset()
-                    accelerometer?.let { sensorManager?.registerListener(this, it, desiredDelay) }
-                    gyroscope?.let { sensorManager?.registerListener(this, it, desiredDelay) }
+                    resetSensorClockAnchors()
+                    linearAccelerometer?.let { sensorManager?.registerListener(this, it, desiredDelay, 0) }
+                    accelerometer?.let { sensorManager?.registerListener(this, it, desiredDelay, 0) }
+                    gyroscope?.let { sensorManager?.registerListener(this, it, desiredDelay, 0) }
+                    proximitySensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, 0) }
                     isShakeSensorRegistered = true
                     registeredSensorDelay = desiredDelay
                 }
@@ -1224,6 +1289,7 @@ class PlayerViewModel(application: Application) :
                 isShakeSensorRegistered = false
                 registeredSensorDelay = -1
                 shakeDetectorEngine.reset()
+                resetSensorClockAnchors()
             }
         } catch (_: Exception) {
         }
@@ -1231,30 +1297,63 @@ class PlayerViewModel(application: Application) :
 
     override fun onSensorChanged(event: SensorEvent?) {
         val sensorType = event?.sensor?.type ?: return
+        if (sensorType == Sensor.TYPE_PROXIMITY) {
+            val maxNearThreshold = (proximitySensor?.maximumRange ?: 5.0f).coerceAtMost(3.5f)
+            isPocketProximityNear = event.values.isNotEmpty() && event.values[0] < maxNearThreshold
+            return
+        }
+
         val vaultPanicActive = _vaultUnlocked.value && _panicShakeVaultLock.value
         val musicShakeActive = _doubleShakeEnabled.value && !_isForegroundVideoActive.value && _nowPlaying.value != null
         if (!vaultPanicActive && !musicShakeActive) return
 
-        val nowMs = System.currentTimeMillis()
+        val pocketProtected = isPocketProximityNear
         val outcome = when (sensorType) {
-            Sensor.TYPE_ACCELEROMETER -> shakeDetectorEngine.processSample(
-                rawX = event.values[0],
-                rawY = event.values[1],
-                rawZ = event.values[2],
-                timestampMs = nowMs,
-                sensitivity = _shakeSensitivity.value,
-                doubleShakeEnabled = musicShakeActive,
-                vaultPanicActive = vaultPanicActive
-            )
-            Sensor.TYPE_GYROSCOPE -> shakeDetectorEngine.processGyroSample(
-                gyroX = event.values[0],
-                gyroY = event.values[1],
-                gyroZ = event.values[2],
-                timestampMs = nowMs,
-                sensitivity = _shakeSensitivity.value,
-                doubleShakeEnabled = musicShakeActive,
-                vaultPanicActive = vaultPanicActive
-            )
+            Sensor.TYPE_LINEAR_ACCELERATION -> {
+                if (linearAccelSampleCount < 10) linearAccelSampleCount++
+                lastLinearAccelEventElapsedMs = SystemClock.elapsedRealtime()
+                val nowMs = resolveMonotonicSensorMs(event.timestamp, linearClockOffsetMs) { linearClockOffsetMs = it }
+                shakeDetectorEngine.processLinearAccelSample(
+                    lx = event.values[0],
+                    ly = event.values[1],
+                    lz = event.values[2],
+                    timestampMs = nowMs,
+                    sensitivity = _shakeSensitivity.value,
+                    doubleShakeEnabled = musicShakeActive,
+                    vaultPanicActive = vaultPanicActive,
+                    isPocketProtected = pocketProtected
+                )
+            }
+            Sensor.TYPE_ACCELEROMETER -> {
+                val hardwareLinearHealthy = linearAccelerometer != null &&
+                    linearAccelSampleCount >= 3 &&
+                    (SystemClock.elapsedRealtime() - lastLinearAccelEventElapsedMs) < 600L
+                if (hardwareLinearHealthy) return
+                val nowMs = resolveMonotonicSensorMs(event.timestamp, accelClockOffsetMs) { accelClockOffsetMs = it }
+                shakeDetectorEngine.processSample(
+                    rawX = event.values[0],
+                    rawY = event.values[1],
+                    rawZ = event.values[2],
+                    timestampMs = nowMs,
+                    sensitivity = _shakeSensitivity.value,
+                    doubleShakeEnabled = musicShakeActive,
+                    vaultPanicActive = vaultPanicActive,
+                    isPocketProtected = pocketProtected
+                )
+            }
+            Sensor.TYPE_GYROSCOPE -> {
+                val nowMs = resolveMonotonicSensorMs(event.timestamp, gyroClockOffsetMs) { gyroClockOffsetMs = it }
+                shakeDetectorEngine.processGyroSample(
+                    gyroX = event.values[0],
+                    gyroY = event.values[1],
+                    gyroZ = event.values[2],
+                    timestampMs = nowMs,
+                    sensitivity = _shakeSensitivity.value,
+                    doubleShakeEnabled = musicShakeActive,
+                    vaultPanicActive = vaultPanicActive,
+                    isPocketProtected = pocketProtected
+                )
+            }
             else -> return
         }
 
@@ -1354,7 +1453,7 @@ class PlayerViewModel(application: Application) :
         updateShakeSensorRegistration()
         if (enabled) {
             triggerDoubleShakeVibration(isSingleTick = false)
-            if (accelerometer == null) {
+            if (!hasAccelerometerHardware) {
                 Toast.makeText(
                     getApplication(),
                     "Accelerometer sensor unavailable on this device",
@@ -1470,6 +1569,94 @@ class PlayerViewModel(application: Application) :
         if (savedPos > 0L && (match.duration <= 0L || savedPos < match.duration - 1500L)) {
             _playbackPosition.value = savedPos
         }
+    }
+
+    /**
+     * Synchronously recovers the active track from memory or persisted notification snapshot
+     * so notification actions (Play/Pause/Next/Prev/Shuffle/Repeat) and notification body taps
+     * succeed on the very first tap even after swiping the app from Recent Apps.
+     */
+    fun restoreSnapshotTrackSynchronouslyIfNeeded(
+        preferredPath: String? = null,
+        preferredIsBgVideo: Boolean? = null
+    ): MediaItem? {
+        val current = _nowPlaying.value
+        if (current != null && (preferredPath.isNullOrBlank() || current.path == preferredPath)) {
+            return current
+        }
+
+        val combinedPool = (getActiveAudioPool() + _allMediaItems.value).distinctBy { it.id }
+        if (!preferredPath.isNullOrBlank()) {
+            val byPath = combinedPool.firstOrNull { it.path == preferredPath }
+            if (byPath != null) {
+                _nowPlaying.value = byPath
+                return byPath
+            }
+        }
+
+        val snap = MediaNotificationHelper.loadSnapshot(getApplication())
+        val savedId = prefs.getString("last_played_music_id", null)
+        val poolMatch = combinedPool.firstOrNull { item ->
+            (!snap?.mediaId.isNullOrBlank() && item.id == snap?.mediaId) ||
+                (!snap?.mediaPath.isNullOrBlank() && item.path == snap?.mediaPath) ||
+                (!savedId.isNullOrBlank() && item.id == savedId)
+        } ?: combinedPool.firstOrNull()
+
+        if (poolMatch != null && (preferredPath.isNullOrBlank() || poolMatch.path == preferredPath)) {
+            _nowPlaying.value = poolMatch
+            val snapPos = snap?.positionMs ?: prefs.getLong("last_played_music_pos_ms", 0L).coerceAtLeast(0L)
+            if (_playbackPosition.value <= 0L && snapPos > 0L) {
+                _playbackPosition.value = snapPos
+            }
+            return poolMatch
+        }
+
+        if (snap != null && (snap.mediaPath.isNotBlank() || snap.title.isNotBlank())) {
+            val restored = MediaItem(
+                id = snap.mediaId.ifBlank { snap.mediaPath.ifBlank { "restored_notif_track" } },
+                title = snap.title.ifBlank { "Hybrid Audio" },
+                artist = snap.subtitle,
+                duration = snap.durationMs,
+                size = 0L,
+                path = snap.mediaPath,
+                isVideo = preferredIsBgVideo ?: snap.isVideo
+            )
+            _nowPlaying.value = restored
+            if (_playbackPosition.value <= 0L && snap.positionMs > 0L) {
+                _playbackPosition.value = snap.positionMs
+            }
+            _playbackSpeed.value = snap.playbackSpeed.coerceIn(0.25f, 4.0f)
+            _isShuffleMode.value = snap.isShuffle
+            _repeatMode.value = snap.repeatMode.coerceIn(0, 2)
+            if (_rawMusicItems.value.isEmpty() && _rawVideoItems.value.isEmpty()) {
+                loadMedia()
+            }
+            return restored
+        }
+
+        if (!preferredPath.isNullOrBlank()) {
+            val guessedTitle = File(preferredPath).nameWithoutExtension.ifBlank { "Hybrid Audio" }
+            val fallbackItem = MediaItem(
+                id = preferredPath,
+                title = guessedTitle,
+                artist = if (preferredIsBgVideo == true) "Video Audio" else "Hybrid Audio",
+                duration = 0L,
+                size = 0L,
+                path = preferredPath,
+                isVideo = preferredIsBgVideo ?: false
+            )
+            _nowPlaying.value = fallbackItem
+            return fallbackItem
+        }
+
+        return current
+    }
+
+    fun ensureTrackLoadedFromNotificationIfNeeded(mediaPath: String, isBgVideo: Boolean): MediaItem? {
+        return restoreSnapshotTrackSynchronouslyIfNeeded(
+            preferredPath = mediaPath.takeIf { it.isNotBlank() },
+            preferredIsBgVideo = isBgVideo
+        )
     }
 
     fun saveCustomLyricsForCurrentTrack(rawLrc: String) {
@@ -1626,12 +1813,16 @@ class PlayerViewModel(application: Application) :
             _playbackSpeed.value = initialSpeed.coerceIn(0.25f, 4.0f)
         }
         _nowPlaying.value = item
+        _isPlaying.value = true
         if (initialSeekMs >= 0L) {
             _playbackPosition.value = initialSeekMs
         } else {
             _playbackPosition.value = 0L
         }
-        prefs.edit().putString("last_played_music_id", item.id).apply()
+        prefs.edit()
+            .putString("last_played_music_id", item.id)
+            .putLong("last_played_music_pos_ms", _playbackPosition.value)
+            .apply()
         viewModelScope.launch(Dispatchers.IO) {
             val loadedLyrics = SyncedLyricsEngine.loadLyricsForTrack(getApplication(), item)
             if (_nowPlaying.value?.id == item.id) {
@@ -1639,11 +1830,13 @@ class PlayerViewModel(application: Application) :
             }
         }
 
-        // Start foreground service ONLY when audio playback is explicitly requested
+        // Start foreground service ONLY when audio playback is explicitly requested;
+        // populate notification & persistent snapshot BEFORE starting foreground service so 1st tap never races.
         val myGeneration = playbackSessionGeneration.incrementAndGet()
         MediaNotificationHelper.isSessionStoppedByUser = false
         MediaNotificationHelper.setPersistentAudioDelegate(this@PlayerViewModel)
         MediaNotificationHelper.setControlDelegate(this@PlayerViewModel)
+        syncMediaNotification()
         AudioService.startServiceSafely(getApplication())
 
         // Use unified Media3 ExoPlayer engine (reuses active ExoPlayer cleanly across queue switches
@@ -1654,6 +1847,14 @@ class PlayerViewModel(application: Application) :
             return
         }
 
+        playWithLegacyMediaPlayerFallback(item, initialSeekMs, myGeneration)
+    }
+
+    private fun playWithLegacyMediaPlayerFallback(
+        item: MediaItem,
+        initialSeekMs: Long,
+        myGeneration: Int
+    ) {
         releaseActiveAudioEngines()
         mediaPlayer = MediaPlayer().apply {
             try {
@@ -1793,6 +1994,9 @@ class PlayerViewModel(application: Application) :
     private var activeBgExoSessionGen: Int = 0
     private var activeBgExoDidApplyInitialResume: Boolean = false
     private var activeBgExoRetriedContentUri: Boolean = false
+    private var activeBgExoTriedSwAudioCodec: Boolean = false
+    private var activeBgExoTriedLegacyFallback: Boolean = false
+    private var activeBgExoUsingSoftwareAudio: Boolean = false
 
     private fun releaseLegacyMediaPlayerOnly() {
         try {
@@ -1821,6 +2025,7 @@ class PlayerViewModel(application: Application) :
         bgExoPlayer = null
         bgExoStereoProcessor = null
         activeBgExoTrack = null
+        activeBgExoUsingSoftwareAudio = false
     }
 
     @OptIn(UnstableApi::class)
@@ -1866,14 +2071,23 @@ class PlayerViewModel(application: Application) :
     }
 
     @OptIn(UnstableApi::class)
-    private fun playWithBackgroundExoPlayer(item: MediaItem, initialSeekMs: Long, sessionGeneration: Int) {
+    private fun playWithBackgroundExoPlayer(
+        item: MediaItem,
+        initialSeekMs: Long,
+        sessionGeneration: Int,
+        preferSoftwareAudio: Boolean = false
+    ) {
         try {
             val app = getApplication<Application>()
             activeBgExoTrack = item
             activeBgExoInitialSeekMs = initialSeekMs
             activeBgExoSessionGen = sessionGeneration
             activeBgExoDidApplyInitialResume = false
-            activeBgExoRetriedContentUri = false
+            if (!preferSoftwareAudio) {
+                activeBgExoRetriedContentUri = false
+                activeBgExoTriedSwAudioCodec = false
+                activeBgExoTriedLegacyFallback = false
+            }
 
             val sourceUri = when {
                 item.path.startsWith("content://") ||
@@ -1886,7 +2100,7 @@ class PlayerViewModel(application: Application) :
             }
 
             val existingExo = bgExoPlayer
-            if (existingExo != null) {
+            if (existingExo != null && activeBgExoUsingSoftwareAudio == preferSoftwareAudio) {
                 existingExo.stop()
                 existingExo.clearMediaItems()
                 existingExo.setMediaItem(Media3MediaItem.fromUri(sourceUri))
@@ -1904,6 +2118,19 @@ class PlayerViewModel(application: Application) :
                 return
             }
 
+            if (existingExo != null) {
+                try {
+                    existingExo.playWhenReady = false
+                    existingExo.stop()
+                    existingExo.clearMediaItems()
+                    existingExo.release()
+                } catch (_: Exception) {
+                }
+                bgExoPlayer = null
+                bgExoStereoProcessor = null
+            }
+
+            activeBgExoUsingSoftwareAudio = preferSoftwareAudio
             val stereoProc = StereoChannelAudioProcessor()
             bgExoStereoProcessor = stereoProc
             val httpFactory = DefaultHttpDataSource.Factory()
@@ -1912,20 +2139,23 @@ class PlayerViewModel(application: Application) :
                 .setConnectTimeoutMs(12_000)
                 .setReadTimeoutMs(15_000)
             val dataSourceFactory = DefaultDataSource.Factory(app, httpFactory)
-            val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
-            val renderersFactory = object : DefaultRenderersFactory(app) {
-                override fun buildAudioSink(
-                    context: Context,
-                    enableFloatOutput: Boolean,
-                    enableAudioTrackPlaybackParams: Boolean
-                ): AudioSink {
-                    return DefaultAudioSink.Builder(context)
-                        .setAudioProcessors(arrayOf(stereoProc))
-                        .build()
-                }
+            val extractorsFactory = HybridMediaEngineFactory.createUniversalExtractorsFactory()
+            val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+            val renderersFactory = HybridMediaEngineFactory.createAudioRenderersFactory(
+                context = app,
+                stereoProcessor = stereoProc,
+                preferSoftwareAudio = preferSoftwareAudio
+            )
+            val isRemoteStream = item.path.startsWith("http://", ignoreCase = true) ||
+                item.path.startsWith("https://", ignoreCase = true)
+            val targetBufferBytes = if (item.isVideo) {
+                com.example.helpers.HybridPerformanceGuard.videoTargetBufferBytesForSource(
+                    app,
+                    isNetworkStream = isRemoteStream
+                )
+            } else {
+                16 * 1024 * 1024
             }
-                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
-                .setEnableDecoderFallback(true)
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     com.example.helpers.HybridPerformanceGuard.audioMinBufferMs(app),
@@ -1933,6 +2163,7 @@ class PlayerViewModel(application: Application) :
                     1_000,
                     2_000
                 )
+                .setTargetBufferBytes(targetBufferBytes)
                 .setBackBuffer(0, false)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
@@ -1949,7 +2180,7 @@ class PlayerViewModel(application: Application) :
                 .setWakeMode(C.WAKE_MODE_LOCAL)
                 .build()
 
-            // Disable video decoding track so 4K/WEBM background audio consumes minimal CPU/battery with zero glitches
+            // Disable video decoding track so 8K/4K/2K/WEBM background audio consumes minimal CPU/battery with zero glitches
             exo.trackSelectionParameters = exo.trackSelectionParameters
                 .buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
@@ -2042,13 +2273,13 @@ class PlayerViewModel(application: Application) :
                 override fun onPlayerError(error: PlaybackException) {
                     if (bgExoPlayer !== exo || playbackSessionGeneration.get() != activeBgExoSessionGen) return
                     val currentTrack = activeBgExoTrack
+                    val genAtErr = activeBgExoSessionGen
                     if (
                         currentTrack != null &&
                         !activeBgExoRetriedContentUri &&
                         !currentTrack.path.startsWith("http", ignoreCase = true)
                     ) {
                         activeBgExoRetriedContentUri = true
-                        val genAtErr = activeBgExoSessionGen
                         viewModelScope.launch(Dispatchers.IO) {
                             val fallbackUri = PermanentDeleteHelper.resolveMediaStoreUri(getApplication(), currentTrack)
                             withContext(Dispatchers.Main) {
@@ -2061,26 +2292,20 @@ class PlayerViewModel(application: Application) :
                                     exo.prepare()
                                     exo.playWhenReady = true
                                 } else {
-                                    isMediaPlayerPrepared = false
-                                    _isPlaying.value = false
-                                    _isDjCrossfadingNow.value = false
-                                    progressJob?.cancel()
-                                    syncMediaNotification()
-                                    mascotStateMachine.dispatch(
-                                        MascotPlaybackEvent.PlaybackError(error.message ?: "Background audio playback error")
+                                    retryAudioWithSoftwareOrLegacy(
+                                        failedTrack = currentTrack,
+                                        sessionGen = genAtErr,
+                                        error = error
                                     )
                                 }
                             }
                         }
                         return
                     }
-                    isMediaPlayerPrepared = false
-                    _isPlaying.value = false
-                    _isDjCrossfadingNow.value = false
-                    progressJob?.cancel()
-                    syncMediaNotification()
-                    mascotStateMachine.dispatch(
-                        MascotPlaybackEvent.PlaybackError(error.message ?: "Background audio playback error")
+                    retryAudioWithSoftwareOrLegacy(
+                        failedTrack = currentTrack,
+                        sessionGen = genAtErr,
+                        error = error
                     )
                 }
             })
@@ -2102,6 +2327,42 @@ class PlayerViewModel(application: Application) :
             _isPlaying.value = false
             mascotStateMachine.dispatch(MascotPlaybackEvent.PlaybackError(e.message ?: "Background ExoPlayer failed"))
         }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun retryAudioWithSoftwareOrLegacy(
+        failedTrack: MediaItem?,
+        sessionGen: Int,
+        error: PlaybackException
+    ) {
+        if (playbackSessionGeneration.get() != sessionGen) return
+        if (failedTrack != null && !activeBgExoTriedSwAudioCodec && HybridMediaEngineFactory.isDecoderOrFormatError(error)) {
+            activeBgExoTriedSwAudioCodec = true
+            playWithBackgroundExoPlayer(
+                item = failedTrack,
+                initialSeekMs = activeBgExoInitialSeekMs,
+                sessionGeneration = sessionGen,
+                preferSoftwareAudio = true
+            )
+            return
+        }
+        if (failedTrack != null && !activeBgExoTriedLegacyFallback) {
+            activeBgExoTriedLegacyFallback = true
+            playWithLegacyMediaPlayerFallback(
+                item = failedTrack,
+                initialSeekMs = activeBgExoInitialSeekMs,
+                myGeneration = sessionGen
+            )
+            return
+        }
+        isMediaPlayerPrepared = false
+        _isPlaying.value = false
+        _isDjCrossfadingNow.value = false
+        progressJob?.cancel()
+        syncMediaNotification()
+        mascotStateMachine.dispatch(
+            MascotPlaybackEvent.PlaybackError(error.message ?: "Background audio playback error")
+        )
     }
 
     private fun applyChannelVolumeMultiplier(fadeMultiplier: Float) {
@@ -2203,6 +2464,7 @@ class PlayerViewModel(application: Application) :
     }
 
     fun toggleShuffleMode() {
+        restoreSnapshotTrackSynchronouslyIfNeeded()
         val next = !_isShuffleMode.value
         _isShuffleMode.value = next
         prefs.edit().putBoolean("music_shuffle_mode_v3", next).apply()
@@ -2216,6 +2478,7 @@ class PlayerViewModel(application: Application) :
     }
 
     fun cycleRepeatMode() {
+        restoreSnapshotTrackSynchronouslyIfNeeded()
         val next = (_repeatMode.value + 1) % 3
         _repeatMode.value = next
         prefs.edit().putInt("music_repeat_mode", next).apply()
@@ -2292,7 +2555,8 @@ class PlayerViewModel(application: Application) :
     }
 
     private fun resumeMusicInternal() {
-        val currentTrack = _nowPlaying.value
+        MediaNotificationHelper.isSessionStoppedByUser = false
+        val currentTrack = restoreSnapshotTrackSynchronouslyIfNeeded()
             ?: getActiveAudioPool().firstOrNull()
             ?: _allMediaItems.value.firstOrNull()
         val exo = bgExoPlayer
@@ -2555,9 +2819,17 @@ class PlayerViewModel(application: Application) :
     }
 
     fun playNext(fromAutoCompletion: Boolean = false) {
+        MediaNotificationHelper.isSessionStoppedByUser = false
+        val restoredFallback = if (_nowPlaying.value == null) restoreSnapshotTrackSynchronouslyIfNeeded() else null
         val currentList = getActiveAudioPool()
-        if (currentList.isEmpty()) return
-        val current = _nowPlaying.value
+        if (currentList.isEmpty()) {
+            if (restoredFallback != null && restoredFallback.path.isNotBlank()) {
+                mascotStateMachine.dispatch(MascotPlaybackEvent.SkipNext)
+                playMusic(restoredFallback, recordHistory = false, emitMascotPlayEvent = false)
+            }
+            return
+        }
+        val current = _nowPlaying.value ?: restoredFallback
 
         // Repeat One mode: replay current song when track finishes naturally
         if (fromAutoCompletion && _repeatMode.value == 2 && current != null) {
@@ -2608,8 +2880,16 @@ class PlayerViewModel(application: Application) :
     }
 
     fun playPrevious() {
+        MediaNotificationHelper.isSessionStoppedByUser = false
+        val restoredFallback = if (_nowPlaying.value == null) restoreSnapshotTrackSynchronouslyIfNeeded() else null
         val currentList = getActiveAudioPool()
-        if (currentList.isEmpty()) return
+        if (currentList.isEmpty()) {
+            if (restoredFallback != null && restoredFallback.path.isNotBlank()) {
+                mascotStateMachine.dispatch(MascotPlaybackEvent.SkipPrevious)
+                playMusic(restoredFallback, recordHistory = false, emitMascotPlayEvent = false)
+            }
+            return
+        }
 
         while (playedHistoryIds.isNotEmpty()) {
             val prevId = playedHistoryIds.removeLast()
@@ -2851,7 +3131,8 @@ class PlayerViewModel(application: Application) :
             isShuffle = _isShuffleMode.value,
             repeatMode = _repeatMode.value,
             isFavorite = isFav,
-            contentIntentActivity = com.example.MainActivity::class.java
+            contentIntentActivity = com.example.MainActivity::class.java,
+            mediaId = current.id
         )
     }
 
@@ -2899,7 +3180,7 @@ class PlayerViewModel(application: Application) :
     }
 
     override fun onNotificationToggleFavorite() {
-        val current = _nowPlaying.value ?: return
+        val current = _nowPlaying.value ?: restoreSnapshotTrackSynchronouslyIfNeeded() ?: return
         val nextFav = !favoriteItems.value.any { it.id == current.id }
         toggleFavorite(current)
         syncMediaNotification(isFavoriteOverride = nextFav)

@@ -11,8 +11,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.SurfaceOrientedMeteringPointFactory
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
@@ -38,6 +43,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -132,6 +138,9 @@ fun ShareKaroTransferScreen(
     val shareHotspotSsid by WifiDirectTransferEngine.shareHotspotSsid.collectAsState()
     val shareHotspotPass by WifiDirectTransferEngine.shareHotspotPassword.collectAsState()
     val isShareHotspotActive by WifiDirectTransferEngine.isShareHotspotActive.collectAsState()
+    val shareHotspotIp by WifiDirectTransferEngine.shareHotspotIp.collectAsState()
+    val wifiP2pGroupIp by WifiDirectTransferEngine.wifiP2pGroupOwnerIp.collectAsState()
+    val isWifiP2pConnected by WifiDirectTransferEngine.isWifiP2pConnected.collectAsState()
     val isSimpleMode = SimpleModeUiState.isEnabled
     val videosLabel = if (isHindi) "वीडियो" else "Videos"
     val musicLabel = if (isHindi) "ऑडियो" else "Songs"
@@ -142,6 +151,10 @@ fun ShareKaroTransferScreen(
 
     val videos = remember(allMedia) { allMedia.filter { it.isVideo } }
     val audios = remember(allMedia) { allMedia.filter { !it.isVideo } }
+    val extraPickedMedia = remember { mutableStateListOf<MediaItem>() }
+    val combinedShareMedia = remember(allMedia, extraPickedMedia.size) {
+        allMedia + extraPickedMedia
+    }
 
     var stage by remember {
         mutableStateOf(
@@ -160,10 +173,87 @@ fun ShareKaroTransferScreen(
     }
     var mediaPickerSearch by remember { mutableStateOf("") }
 
+    val anyFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                val resolved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    uris.mapNotNull { uri ->
+                        val uriStr = uri.toString()
+                        var fileName = "File_${uriStr.hashCode()}"
+                        var fileSize = 0L
+                        runCatching {
+                            context.contentResolver.query(
+                                uri,
+                                arrayOf(
+                                    android.provider.OpenableColumns.DISPLAY_NAME,
+                                    android.provider.OpenableColumns.SIZE
+                                ),
+                                null,
+                                null,
+                                null
+                            )?.use { c ->
+                                if (c.moveToFirst()) {
+                                    val nameIdx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                    val sizeIdx = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                                    if (nameIdx >= 0) fileName = c.getString(nameIdx) ?: fileName
+                                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) fileSize = c.getLong(sizeIdx)
+                                }
+                            }
+                            if (fileSize <= 0L) {
+                                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                                    if (afd.length > 0L) fileSize = afd.length
+                                }
+                            }
+                        }
+                        val lower = fileName.lowercase(Locale.US)
+                        val isVid = lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".webm") || lower.endsWith(".mov")
+                        MediaItem(
+                            id = uriStr,
+                            title = fileName,
+                            artist = "Picked File",
+                            path = uriStr,
+                            duration = 0L,
+                            size = fileSize,
+                            isVideo = isVid,
+                            folderName = "Files"
+                        )
+                    }
+                }
+                resolved.forEach { item ->
+                    if (extraPickedMedia.none { it.id == item.id }) {
+                        extraPickedMedia.add(item)
+                    }
+                    if (item.id !in selectedIds) {
+                        selectedIds.add(item.id)
+                    }
+                }
+                if (resolved.isNotEmpty()) {
+                    Toast.makeText(
+                        context,
+                        if (isHindi) "${resolved.size} फ़ाइलें शेयर लिस्ट में जोड़ी गईं" else "Added ${resolved.size} file(s) to send",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
     val localDeviceName = remember {
         "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
     }
     var localIpAddress by remember { mutableStateOf("") }
+    LaunchedEffect(shareHotspotIp, wifiP2pGroupIp, isShareHotspotActive) {
+        val resolved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            WifiDirectTransferEngine.getLocalWifiIpAddress(context)
+        }
+        if (resolved.isNotBlank()) {
+            localIpAddress = resolved
+        } else if (shareHotspotIp.isNotBlank()) {
+            localIpAddress = shareHotspotIp
+        }
+    }
     val displayQrIp = localIpAddress.ifBlank { "192.168.43.1" }
     val localPairingCode = remember(displayQrIp) {
         displayQrIp.substringAfterLast('.', "1")
@@ -174,15 +264,12 @@ fun ShareKaroTransferScreen(
     val maxSharePhones = 5
     var connectedDeviceName by remember { mutableStateOf("") }
     val connectedPeersList = remember { mutableStateListOf<String>() }
+    val connectedPeerObjects = remember { mutableStateListOf<DiscoveredPeerDevice>() }
     var showSuccessConnectBanner by remember { mutableStateOf(false) }
     var successConnectText by remember { mutableStateOf("") }
-    // Mode in SEND_CONNECT_RADAR: 0 = Live Square QR (no radar!), 1 = Compact Radar & QR Scanner, 2 = Code / IP
-    var connectMethodTab by remember { mutableIntStateOf(0) }
-    var scannedCodeInput by remember { mutableStateOf("") }
     var isConnectingHandshake by remember { mutableStateOf(false) }
     var isScanningSubnet by remember { mutableStateOf(false) }
     var connectionErrorText by remember { mutableStateOf<String?>(null) }
-    var opticalPatternDetectedCount by remember { mutableIntStateOf(0) }
 
     var isReceivingSession by remember { mutableStateOf(false) }
     var isHttpSharingSession by remember { mutableStateOf(false) }
@@ -247,14 +334,32 @@ fun ShareKaroTransferScreen(
                 pendingTargetStageAfterPerm = null
             }
             HybridShareStage.SEND_MEDIA_PICKER -> stage = HybridShareStage.HOME_CHOICE
-            HybridShareStage.SEND_CONNECT_RADAR -> stage = HybridShareStage.SEND_MEDIA_PICKER
+            HybridShareStage.SEND_CONNECT_RADAR -> {
+                WifiDirectTransferEngine.unregisterNsdService(context, WifiDirectTransferEngine.NSD_SHARE_TYPE)
+                WifiDirectTransferEngine.stopWifiP2p(context, removeGroup = false)
+                WifiDirectTransferEngine.stopShareLocalHotspot()
+                stage = HybridShareStage.SEND_MEDIA_PICKER
+            }
             HybridShareStage.RECEIVE_LIVE_QR -> {
                 isReceivingSession = false
+                WifiDirectTransferEngine.unregisterNsdService(context, WifiDirectTransferEngine.NSD_SHARE_TYPE)
+                WifiDirectTransferEngine.stopWifiP2p(context, removeGroup = false)
+                WifiDirectTransferEngine.cancelAllActiveTransfers()
+                WifiDirectTransferEngine.stopShareLocalHotspot()
+                WifiDirectTransferEngine.releaseBoundHotspotNetwork(context)
                 stage = HybridShareStage.HOME_CHOICE
             }
             HybridShareStage.CONNECTED_TRANSFER -> {
                 isReceivingSession = false
                 isHttpSharingSession = false
+                WifiDirectTransferEngine.unregisterNsdService(context, WifiDirectTransferEngine.NSD_SHARE_TYPE)
+                WifiDirectTransferEngine.stopWifiP2p(context, removeGroup = false)
+                WifiDirectTransferEngine.cancelAllActiveTransfers()
+                WifiDirectTransferEngine.stopShareLocalHotspot()
+                WifiDirectTransferEngine.releaseBoundHotspotNetwork(context)
+                connectedPeersList.clear()
+                connectedPeerObjects.clear()
+                connectedDeviceName = ""
                 stage = HybridShareStage.HOME_CHOICE
             }
             HybridShareStage.HOME_CHOICE -> onBackClick()
@@ -334,8 +439,6 @@ fun ShareKaroTransferScreen(
     var lastAutoPromptedStepKey by remember { mutableStateOf<String?>(null) }
     var activePromptingStepKey by remember { mutableStateOf<String?>(null) }
     val answeredPermStepKeys = remember { mutableStateListOf<String>() }
-    // Sub-tab inside RECEIVE_LIVE_QR: 0 = Single Live Square QR Code (default, no radar!), 1 = Scan / Mini Radar
-    var receiveSubTab by remember { mutableIntStateOf(0) }
 
     val multiPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -384,7 +487,10 @@ fun ShareKaroTransferScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             WifiDirectTransferEngine.clearBluetoothDiscoveryCache()
+            WifiDirectTransferEngine.unregisterNsdService(context, WifiDirectTransferEngine.NSD_SHARE_TYPE)
+            WifiDirectTransferEngine.stopWifiP2p(context, removeGroup = false)
             WifiDirectTransferEngine.stopShareLocalHotspot()
+            WifiDirectTransferEngine.releaseBoundHotspotNetwork(context)
         }
     }
 
@@ -446,19 +552,8 @@ fun ShareKaroTransferScreen(
             )
         }
 
-        // Hardware Radios Readiness (Bluetooth + Wi-Fi/Hotspot + Location GPS) handled cleanly BEFORE entering!
-        val radiosReady = isBtRadioOn && isLocationServiceOn && (isWifiRadioOn || isShareHotspotActive)
-        if (!radiosReady && "RADIO_SETUP" !in answeredPermStepKeys) {
-            raw.add(
-                Triple(
-                    "RADIO_SETUP",
-                    Icons.Default.WifiTethering to emptyArray(),
-                    (if (isHindi) "Wi-Fi, हॉटस्पॉट और ब्लूटूथ तैयार करें" else "Turn On Wi-Fi, Hotspot & Bluetooth") to
-                        (if (isHindi) "तेज़ ऑफ़लाइन ट्रांसफर के लिए ज़रूरी रेडियो चालू करें" else "Enable wireless radios here for instant offline QR & Radar transfer")
-                )
-            )
-        }
-
+        // Hardware radios (Bluetooth & Offline Hotspot) are auto-engaged silently right upon entry,
+        // without blocking the user on a radio-setup wall screen.
         val total = raw.size.coerceAtLeast(1)
         return raw.mapIndexed { idx, item ->
             SequentialSharePermStep(
@@ -473,6 +568,18 @@ fun ShareKaroTransferScreen(
         }
     }
 
+    fun ensureSenderHotspotReadyIfOffline() {
+        scope.launch {
+            val shouldStart = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val lanIps = WifiDirectTransferEngine.getAllLocalLanIps(context)
+                WifiDirectTransferEngine.shouldAutoStartHotspot(lanIps, isShareHotspotActive)
+            }
+            if (shouldStart) {
+                WifiDirectTransferEngine.startShareLocalHotspot(context, openSettingsOnFail = false)
+            }
+        }
+    }
+
     fun finishPermissionGateAndOpenTarget() {
         val target = pendingTargetStageAfterPerm ?: HybridShareStage.RECEIVE_LIVE_QR
         pendingTargetStageAfterPerm = null
@@ -480,12 +587,7 @@ fun ShareKaroTransferScreen(
         activePromptingStepKey = null
         ensureBluetoothRadioOnIfPermitted()
         if (target == HybridShareStage.SEND_CONNECT_RADAR) {
-            connectMethodTab = 0
-            if (!isWifiRadioOn && !isShareHotspotActive) {
-                WifiDirectTransferEngine.startShareLocalHotspot(context, openSettingsOnFail = false)
-            }
-        } else if (target == HybridShareStage.RECEIVE_LIVE_QR) {
-            receiveSubTab = 1
+            ensureSenderHotspotReadyIfOffline()
         }
         stage = target
     }
@@ -539,12 +641,7 @@ fun ShareKaroTransferScreen(
         if (missingSteps.isEmpty()) {
             ensureBluetoothRadioOnIfPermitted()
             if (targetStage == HybridShareStage.SEND_CONNECT_RADAR) {
-                connectMethodTab = 0
-                if (!isWifiRadioOn && !isShareHotspotActive) {
-                    WifiDirectTransferEngine.startShareLocalHotspot(context, openSettingsOnFail = false)
-                }
-            } else if (targetStage == HybridShareStage.RECEIVE_LIVE_QR) {
-                receiveSubTab = 1
+                ensureSenderHotspotReadyIfOffline()
             }
             stage = targetStage
         } else {
@@ -624,8 +721,22 @@ fun ShareKaroTransferScreen(
             delay(600L)
         }
     }
-    val liveQrPayload = remember(localBluetoothName, displayQrIp, senderBlePsm) {
-        "HYBRIDSHARE|$localBluetoothName|$displayQrIp|$transferPort|$senderBlePsm"
+    val liveQrPayload = remember(
+        localBluetoothName,
+        displayQrIp,
+        senderBlePsm,
+        isShareHotspotActive,
+        shareHotspotSsid,
+        shareHotspotPass
+    ) {
+        WifiDirectTransferEngine.buildShareQrPayload(
+            deviceName = localBluetoothName,
+            ip = displayQrIp,
+            port = transferPort,
+            blePsm = senderBlePsm,
+            hotspotSsid = if (isShareHotspotActive) shareHotspotSsid else "",
+            hotspotPass = if (isShareHotspotActive) shareHotspotPass else ""
+        )
     }
     val qrMatrix = remember(liveQrPayload) {
         WifiDirectTransferEngine.generateLiveQrMatrix(liveQrPayload, 0)
@@ -634,7 +745,8 @@ fun ShareKaroTransferScreen(
     fun registerDiscoveredPeer(peer: DiscoveredPeerDevice) {
         if (peer.ipAddress.isBlank() || peer.ipAddress == "127.0.0.1") return
         val isBtPeer = peer.ipAddress.startsWith("bt://")
-        if (!isBtPeer) {
+        val isP2pPeer = peer.ipAddress.startsWith("p2p://")
+        if (!isBtPeer && !isP2pPeer) {
             val ownIps = ownIpv4Set + localIpAddress
             if (peer.ipAddress in ownIps) return
         }
@@ -644,8 +756,10 @@ fun ShareKaroTransferScreen(
         }
         if (existingIdx >= 0) {
             val existing = discoveredPeers[existingIdx]
-            val existingIsTcp = !existing.ipAddress.startsWith("bt://") && existing.bluetoothDevice == null
-            if (existingIsTcp && isBtPeer) return // Preserve faster Wi-Fi/TCP peer over Bluetooth blip
+            val existingIsTcp = !existing.ipAddress.startsWith("bt://") &&
+                !existing.ipAddress.startsWith("p2p://") &&
+                existing.bluetoothDevice == null
+            if (existingIsTcp && (isBtPeer || isP2pPeer)) return // Preserve direct TCP peer over BT/unformed P2P
             discoveredPeers[existingIdx] = peer
         } else {
             discoveredPeers.add(peer)
@@ -678,13 +792,24 @@ fun ShareKaroTransferScreen(
         }
     }
 
+    fun rememberConnectedPeerObject(peer: DiscoveredPeerDevice) {
+        val exists = connectedPeerObjects.any {
+            it.ipAddress == peer.ipAddress ||
+                (it.deviceName.equals(peer.deviceName, ignoreCase = true) && peer.deviceName.isNotBlank())
+        }
+        if (!exists && connectedPeerObjects.size < maxSharePhones) {
+            connectedPeerObjects.add(peer)
+        }
+    }
+
     fun connectAndSendToRealPeer(peer: DiscoveredPeerDevice) {
-        val chosenMedia = allMedia.filter { it.id in selectedIds }
+        val chosenMedia = combinedShareMedia.filter { it.id in selectedIds }
         if (chosenMedia.isEmpty()) return
         if (isConnectingHandshake) return
 
         isConnectingHandshake = true
         connectionErrorText = null
+        rememberConnectedPeerObject(peer)
 
         scope.launch {
             val preparedQueue = chosenMedia.map { item ->
@@ -700,79 +825,38 @@ fun ShareKaroTransferScreen(
                 )
             }
 
-            val isBtPeer = peer.bluetoothDevice != null || peer.ipAddress.startsWith("bt://")
-            var success = false
-
-            if (!isBtPeer) {
-                success = WifiDirectTransferEngine.sendFilesOverTcpSocket(
-                    context = context,
-                    senderDeviceName = localBluetoothName,
-                    targetIp = peer.ipAddress,
-                    port = peer.port,
-                    items = chosenMedia,
-                    onHandshakeConnected = { receiverAckName ->
-                        isConnectingHandshake = false
-                        peakSpeedMbps = 0f
-                        transferItems.clear()
-                        transferItems.addAll(preparedQueue)
-                        registerConnectedPeerAndCelebrate("$receiverAckName (${peer.ipAddress})")
-                        Toast.makeText(
-                            context,
-                            if (isHindi) "✅ सफलतापूर्वक कनेक्ट हो गया! ट्रांसफर शुरू..." else "✅ Successfully Connected! Transfer started...",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    },
-                    onProgress = { idx, transferred, total, speedMbps ->
-                        val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
-                        currentSpeedMbps = speedMbps
-                        if (speedMbps > peakSpeedMbps) peakSpeedMbps = speedMbps
-                        if (idx in transferItems.indices) {
-                            val old = transferItems[idx]
-                            transferItems[idx] = old.copy(
-                                progress = progress,
-                                bytesTransferred = transferred,
-                                totalBytes = total,
-                                statusText = if (progress >= 1f) "Sent • 100%" else "Sending • ${(progress * 100).toInt()}%"
-                            )
-                        }
+            val success = WifiDirectTransferEngine.connectAndSendToPeerSmart(
+                context = context,
+                targetPeer = peer,
+                senderDeviceName = localBluetoothName,
+                items = chosenMedia,
+                onHandshakeConnected = { receiverAckName ->
+                    isConnectingHandshake = false
+                    peakSpeedMbps = 0f
+                    transferItems.clear()
+                    transferItems.addAll(preparedQueue)
+                    registerConnectedPeerAndCelebrate(receiverAckName)
+                    Toast.makeText(
+                        context,
+                        if (isHindi) "✅ सफलतापूर्वक कनेक्ट हो गया! ट्रांसफर शुरू..." else "✅ Successfully Connected! Transfer started...",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onProgress = { idx, transferred, total, speedMbps ->
+                    val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
+                    currentSpeedMbps = speedMbps
+                    if (speedMbps > peakSpeedMbps) peakSpeedMbps = speedMbps
+                    if (idx in transferItems.indices) {
+                        val old = transferItems[idx]
+                        transferItems[idx] = old.copy(
+                            progress = progress,
+                            bytesTransferred = transferred,
+                            totalBytes = total,
+                            statusText = if (progress >= 1f) "Sent • 100%" else "Sending • ${(progress * 100).toInt()}%"
+                        )
                     }
-                )
-            }
-
-            if (!success && (isBtPeer || (hasBtPerm && isBtRadioOn))) {
-                success = WifiDirectTransferEngine.sendFilesOverBluetoothSmart(
-                    context = context,
-                    targetPeer = peer,
-                    senderDeviceName = localBluetoothName,
-                    items = chosenMedia,
-                    onHandshakeConnected = { receiverAckName ->
-                        isConnectingHandshake = false
-                        peakSpeedMbps = 0f
-                        transferItems.clear()
-                        transferItems.addAll(preparedQueue)
-                        registerConnectedPeerAndCelebrate(receiverAckName)
-                        Toast.makeText(
-                            context,
-                            if (isHindi) "✅ ब्लूटूथ से कनेक्ट हो गया! ट्रांसफर शुरू..." else "✅ Connected via Bluetooth! Transfer started...",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    },
-                    onProgress = { idx, transferred, total, speedMbps ->
-                        val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
-                        currentSpeedMbps = speedMbps
-                        if (speedMbps > peakSpeedMbps) peakSpeedMbps = speedMbps
-                        if (idx in transferItems.indices) {
-                            val old = transferItems[idx]
-                            transferItems[idx] = old.copy(
-                                progress = progress,
-                                bytesTransferred = transferred,
-                                totalBytes = total,
-                                statusText = if (progress >= 1f) "Sent • 100%" else "Sending (BT) • ${(progress * 100).toInt()}%"
-                            )
-                        }
-                    }
-                )
-            }
+                }
+            )
 
             isConnectingHandshake = false
             if (!success && stage != HybridShareStage.CONNECTED_TRANSFER) {
@@ -793,6 +877,13 @@ fun ShareKaroTransferScreen(
         if (isConnectingHandshake) return
         isConnectingHandshake = true
         connectionErrorText = null
+        if (senderPeer.hotspotSsid.isNotBlank()) {
+            Toast.makeText(
+                context,
+                if (isHindi) "हॉटस्पॉट (${senderPeer.hotspotSsid}) से ऑटो-कनेक्ट हो रहा है..." else "Auto-joining Hotspot (${senderPeer.hotspotSsid})...",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
         scope.launch {
             val freshIp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 WifiDirectTransferEngine.getLocalWifiIpAddress(context)
@@ -863,9 +954,11 @@ fun ShareKaroTransferScreen(
                 val progress = if (total > 0L) (transferred.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 1f
                 currentSpeedMbps = speedMbps
                 if (speedMbps > peakSpeedMbps) peakSpeedMbps = speedMbps
-                val idx = transferItems.indexOfFirst { it.id == fileName }
+                val idx = transferItems.indexOfLast { it.title == fileName && it.progress < 1f }
+                    .takeIf { it >= 0 }
+                    ?: transferItems.indexOfLast { it.title == fileName }
                 val entry = TransferQueueEntry(
-                    id = fileName,
+                    id = if (idx >= 0) transferItems[idx].id else "${fileName}_${System.currentTimeMillis()}",
                     title = fileName,
                     sizeText = String.format(Locale.US, "%.1f MB", total / (1024.0 * 1024.0)),
                     isVideo = fileName.endsWith(".mp4", true) || fileName.endsWith(".mkv", true) || fileName.endsWith(".webm", true),
@@ -874,7 +967,7 @@ fun ShareKaroTransferScreen(
                     bytesTransferred = transferred,
                     totalBytes = total
                 )
-                if (idx >= 0) {
+                if (idx >= 0 && (transferItems[idx].progress < 1f || progress >= 1f)) {
                     transferItems[idx] = entry
                 } else {
                     transferItems.add(entry)
@@ -930,16 +1023,65 @@ fun ShareKaroTransferScreen(
         }
     }
 
-    // 2. UDP Presence Broadcast + Background Discovery on BOTH Send & Receive screens!
+    // 2. UDP Presence Broadcast + mDNS Zero-Conf + Wi-Fi Direct 5GHz + Subnet TCP + BLE Radar
     LaunchedEffect(
         stage == HybridShareStage.RECEIVE_LIVE_QR || stage == HybridShareStage.SEND_CONNECT_RADAR,
         localIpAddress,
+        isShareHotspotActive,
+        shareHotspotSsid,
         hasBtPerm,
         isBtRadioOn
     ) {
         if (stage == HybridShareStage.RECEIVE_LIVE_QR || stage == HybridShareStage.SEND_CONNECT_RADAR) {
             connectionErrorText = null
-            // A. Broadcast our presence over UDP + direct gateway unicasts
+            // A0. Register Android NsdManager Zero-Conf Service (_hybridshare._tcp.)
+            WifiDirectTransferEngine.registerNsdService(
+                context = context,
+                serviceType = WifiDirectTransferEngine.NSD_SHARE_TYPE,
+                serviceName = "HybridShare_${localBluetoothName.take(20)}",
+                port = transferPort,
+                attributes = WifiDirectTransferEngine.buildNsdAttributes(
+                    deviceName = localBluetoothName,
+                    ip = displayQrIp,
+                    tcpPort = transferPort,
+                    blePsm = senderBlePsm.takeIf { it > 0 } ?: WifiDirectTransferEngine.activeReceiverBleL2capPsm,
+                    hotspotSsid = if (isShareHotspotActive) shareHotspotSsid else "",
+                    hotspotPass = if (isShareHotspotActive) shareHotspotPass else ""
+                )
+            )
+            // A1. Discover mDNS peers on local Wi-Fi / Hotspot / Wi-Fi Direct interfaces
+            launch {
+                WifiDirectTransferEngine.discoverNsdServices(
+                    context = context,
+                    serviceType = WifiDirectTransferEngine.NSD_SHARE_TYPE
+                ) { hostIp, port, resolvedName, attrs ->
+                    registerDiscoveredPeer(
+                        DiscoveredPeerDevice(
+                            deviceName = resolvedName.ifBlank { "Peer ($hostIp)" },
+                            ipAddress = hostIp,
+                            port = port,
+                            discoveryMethod = if (!attrs["hs"].isNullOrBlank()) "Hotspot mDNS" else "Wi-Fi mDNS",
+                            bleL2capPsm = attrs["psm"]?.toIntOrNull() ?: 0,
+                            hotspotSsid = attrs["hs"].orEmpty(),
+                            hotspotPass = attrs["hp"].orEmpty()
+                        )
+                    )
+                }
+            }
+            // A2. Discover Wi-Fi Direct 5 GHz peers (WifiP2pManager) even without shared router
+            launch {
+                WifiDirectTransferEngine.startWifiP2pDiscovery(
+                    context = context,
+                    onPeerDiscovered = { p2pPeer -> registerDiscoveredPeer(p2pPeer) },
+                    onConnectedGroupIp = { goIp ->
+                        if (goIp.isNotBlank()) {
+                            val fresh = WifiDirectTransferEngine.getLocalWifiIpAddress(context)
+                            if (fresh.isNotBlank()) localIpAddress = fresh
+                        }
+                    }
+                )
+            }
+            // A3. Broadcast our presence over UDP + direct gateway unicasts
             launch {
                 WifiDirectTransferEngine.broadcastReceiverPresence(
                     deviceName = localBluetoothName,
@@ -958,14 +1100,14 @@ fun ShareKaroTransferScreen(
                     }
                 )
             }
-            // C. Continuously sweep priority DHCP gateway + active LAN /24 + Bluetooth devices for BOTH Sender & Receiver Radar!
+            // C. Sweep BLE beacons gently (classic discovery throttled internally) + Priority LAN TCP Radar
             launch {
                 while (stage == HybridShareStage.RECEIVE_LIVE_QR || stage == HybridShareStage.SEND_CONNECT_RADAR) {
                     WifiDirectTransferEngine.scanBluetoothDevicesForRadar(
                         context = context,
                         onPeerDiscovered = { btPeer -> registerDiscoveredPeer(btPeer) }
                     )
-                    delay(4500L)
+                    delay(6500L)
                 }
             }
             launch {
@@ -984,28 +1126,32 @@ fun ShareKaroTransferScreen(
                         }
                     )
                     isScanningSubnet = false
-                    delay(3000L)
+                    delay(if (discoveredPeers.isEmpty()) 1600L else 2800L)
                 }
             }
         }
     }
 
     // 3A. Embedded HTTP Direct Server + Sender TCP PULL_STREAM Server + Sender Bluetooth RFCOMM Server
-    //     (tied to isHttpSharingSession so up to 5 phones stay connected and transfer continues seamlessly during CONNECTED_TRANSFER!)
-    LaunchedEffect(isHttpSharingSession, localIpAddress) {
+    //     Keyed strictly on isHttpSharingSession so IP/Hotspot toggles NEVER kill live connected sockets!
+    LaunchedEffect(isHttpSharingSession) {
         if (isHttpSharingSession) {
             fun prepareSenderTransferQueue(): List<MediaItem> {
-                val chosen = allMedia.filter { it.id in selectedIds }
-                if (transferItems.isEmpty() && chosen.isNotEmpty()) {
+                val chosen = combinedShareMedia.filter { it.id in selectedIds }
+                val allCompleted = transferItems.isNotEmpty() && transferItems.all { it.progress >= 1f }
+                if ((transferItems.isEmpty() || allCompleted) && chosen.isNotEmpty()) {
+                    transferItems.clear()
+                    val stamp = System.currentTimeMillis()
                     transferItems.addAll(
                         chosen.map { item ->
                             TransferQueueEntry(
-                                id = item.id,
+                                id = "${item.id}_$stamp",
                                 title = item.cleanTitle,
                                 sizeText = item.formattedSize,
                                 isVideo = item.isVideo,
                                 progress = 0f,
-                                statusText = "Sending..."
+                                statusText = "Sending...",
+                                totalBytes = item.size.coerceAtLeast(0L)
                             )
                         }
                     )
@@ -1018,7 +1164,7 @@ fun ShareKaroTransferScreen(
                     context = context,
                     senderDeviceName = localBluetoothName,
                     port = transferPort,
-                    itemsProvider = { allMedia.filter { it.id in selectedIds } },
+                    itemsProvider = { combinedShareMedia.filter { it.id in selectedIds } },
                     onHandshakeConnected = { receiverLabel ->
                         peakSpeedMbps = 0f
                         prepareSenderTransferQueue()
@@ -1045,6 +1191,7 @@ fun ShareKaroTransferScreen(
                     },
                     onReceiverRequestedPull = { receiverPeer ->
                         registerDiscoveredPeer(receiverPeer)
+                        rememberConnectedPeerObject(receiverPeer)
                         connectAndSendToRealPeer(receiverPeer)
                     }
                 )
@@ -1054,7 +1201,7 @@ fun ShareKaroTransferScreen(
                 WifiDirectTransferEngine.startSenderBluetoothServer(
                     context = context,
                     senderDeviceName = localBluetoothName,
-                    itemsProvider = { allMedia.filter { it.id in selectedIds } },
+                    itemsProvider = { combinedShareMedia.filter { it.id in selectedIds } },
                     onHandshakeConnected = { receiverLabel ->
                         peakSpeedMbps = 0f
                         prepareSenderTransferQueue()
@@ -1084,34 +1231,61 @@ fun ShareKaroTransferScreen(
 
             WifiDirectTransferEngine.startHttpDirectShareServer(
                 senderDeviceName = localBluetoothName,
-                itemsProvider = { allMedia.filter { it.id in selectedIds } },
+                itemsProvider = { combinedShareMedia.filter { it.id in selectedIds } },
                 port = httpSharePort,
                 context = context,
                 onBrowserClientConnected = { clientIp, fileName ->
-                    val chosen = allMedia.filter { it.id in selectedIds }
+                    val chosen = combinedShareMedia.filter { it.id in selectedIds }
                     if (transferItems.isEmpty() && chosen.isNotEmpty()) {
                         transferItems.addAll(
                             chosen.map { item ->
+                                val matched = fileName.isNotBlank() && fileName == item.cleanTitle
                                 TransferQueueEntry(
                                     id = item.id,
                                     title = item.cleanTitle,
                                     sizeText = item.formattedSize,
                                     isVideo = item.isVideo,
-                                    progress = if (fileName == item.cleanTitle) 1f else 0.15f,
-                                    statusText = if (fileName == item.cleanTitle) "Shared • 100%" else "Ready on Peer"
+                                    progress = if (matched) 1f else 0f,
+                                    statusText = if (matched) "Shared • 100%" else "Waiting...",
+                                    bytesTransferred = if (matched) item.size.coerceAtLeast(0L) else 0L,
+                                    totalBytes = item.size.coerceAtLeast(0L)
                                 )
                             }
                         )
                     } else if (fileName.isNotBlank()) {
                         val idx = transferItems.indexOfFirst { it.title == fileName }
                         if (idx >= 0) {
-                            transferItems[idx] = transferItems[idx].copy(progress = 1f, statusText = "Shared • 100%")
+                            val old = transferItems[idx]
+                            transferItems[idx] = old.copy(
+                                progress = 1f,
+                                bytesTransferred = old.totalBytes,
+                                statusText = "Shared • 100%"
+                            )
                         }
                     }
-                    registerConnectedPeerAndCelebrate("Phone ($clientIp)")
+                    registerConnectedPeerAndCelebrate("Web ($clientIp)")
                     Toast.makeText(
                         context,
                         if (isHindi) "✅ सफलतापूर्वक कनेक्ट हो गया ($clientIp)" else "✅ Successfully Connected ($clientIp)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onBrowserFileUploaded = { uploadedFile ->
+                    val sizeMb = String.format(Locale.US, "%.1f MB", uploadedFile.length() / (1024.0 * 1024.0))
+                    val entry = TransferQueueEntry(
+                        id = "web_${uploadedFile.name}_${System.currentTimeMillis()}",
+                        title = uploadedFile.name,
+                        sizeText = sizeMb,
+                        isVideo = uploadedFile.name.endsWith(".mp4", true) || uploadedFile.name.endsWith(".mkv", true),
+                        progress = 1f,
+                        statusText = "Uploaded • 100%",
+                        bytesTransferred = uploadedFile.length(),
+                        totalBytes = uploadedFile.length()
+                    )
+                    transferItems.add(0, entry)
+                    Toast.makeText(
+                        context,
+                        if (isHindi) "वेब से फ़ाइल प्राप्त हुई: ${uploadedFile.name}" else "Received from Web: ${uploadedFile.name}",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -1155,7 +1329,7 @@ fun ShareKaroTransferScreen(
                 LiquidGlassIconOrb(
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
-                    size = 42.dp,
+                    size = 48.dp,
                     iconSize = 20.dp,
                     tintColor = accent,
                     glowColor = accent,
@@ -1172,14 +1346,32 @@ fun ShareKaroTransferScreen(
                                 pendingTargetStageAfterPerm = null
                             }
                             HybridShareStage.SEND_MEDIA_PICKER -> stage = HybridShareStage.HOME_CHOICE
-                            HybridShareStage.SEND_CONNECT_RADAR -> stage = HybridShareStage.SEND_MEDIA_PICKER
+                            HybridShareStage.SEND_CONNECT_RADAR -> {
+                                WifiDirectTransferEngine.unregisterNsdService(context, WifiDirectTransferEngine.NSD_SHARE_TYPE)
+                                WifiDirectTransferEngine.stopWifiP2p(context, removeGroup = false)
+                                WifiDirectTransferEngine.stopShareLocalHotspot()
+                                stage = HybridShareStage.SEND_MEDIA_PICKER
+                            }
                             HybridShareStage.RECEIVE_LIVE_QR -> {
                                 isReceivingSession = false
+                                WifiDirectTransferEngine.unregisterNsdService(context, WifiDirectTransferEngine.NSD_SHARE_TYPE)
+                                WifiDirectTransferEngine.stopWifiP2p(context, removeGroup = false)
+                                WifiDirectTransferEngine.cancelAllActiveTransfers()
+                                WifiDirectTransferEngine.stopShareLocalHotspot()
+                                WifiDirectTransferEngine.releaseBoundHotspotNetwork(context)
                                 stage = HybridShareStage.HOME_CHOICE
                             }
                             HybridShareStage.CONNECTED_TRANSFER -> {
                                 isReceivingSession = false
                                 isHttpSharingSession = false
+                                WifiDirectTransferEngine.unregisterNsdService(context, WifiDirectTransferEngine.NSD_SHARE_TYPE)
+                                WifiDirectTransferEngine.stopWifiP2p(context, removeGroup = false)
+                                WifiDirectTransferEngine.cancelAllActiveTransfers()
+                                WifiDirectTransferEngine.stopShareLocalHotspot()
+                                WifiDirectTransferEngine.releaseBoundHotspotNetwork(context)
+                                connectedPeersList.clear()
+                                connectedPeerObjects.clear()
+                                connectedDeviceName = ""
                                 stage = HybridShareStage.HOME_CHOICE
                             }
                         }
@@ -1203,7 +1395,7 @@ fun ShareKaroTransferScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = localDeviceName,
+                        text = localBluetoothName,
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.62f),
                         maxLines = 1,
@@ -1216,13 +1408,13 @@ fun ShareKaroTransferScreen(
                 LiquidGlassIconOrb(
                     icon = Icons.Default.Share,
                     contentDescription = "System Share",
-                    size = 40.dp,
+                    size = 48.dp,
                     iconSize = 18.dp,
                     tintColor = secondary,
                     glowColor = secondary,
                     testTag = "share_system_btn",
                     onClick = {
-                        val chosen = allMedia.filter { it.id in selectedIds }
+                        val chosen = combinedShareMedia.filter { it.id in selectedIds }
                         WifiDirectTransferEngine.shareRealFilesViaSystem(context, chosen)
                     }
                 )
@@ -1450,9 +1642,7 @@ fun ShareKaroTransferScreen(
                         lastAutoPromptedStepKey = currentStep.key
                         activePromptingStepKey = currentStep.key
                         delay(110L)
-                        if (currentStep.key == "RADIO_SETUP") {
-                            ensureBluetoothRadioOnIfPermitted()
-                        } else if (currentStep.permissions.isNotEmpty()) {
+                        if (currentStep.permissions.isNotEmpty()) {
                             runCatching {
                                 multiPermissionLauncher.launch(currentStep.permissions)
                             }.onFailure {
@@ -1553,76 +1743,7 @@ fun ShareKaroTransferScreen(
 
                                 Spacer(modifier = Modifier.height(18.dp))
 
-                                if (currentStep.key == "RADIO_SETUP") {
-                                    // Clean 2x2 Radio Readiness Grid right inside Setup Wizard (moved out of QR/Radar!)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        ShareWizardRadioToggleBtn(
-                                            label = if (isBtRadioOn) (if (isHindi) "ब्लूटूथ चालू ✓" else "Bluetooth ON ✓") else (if (isHindi) "ब्लूटूथ चालू करें" else "Turn On Bluetooth"),
-                                            isReady = isBtRadioOn,
-                                            tint = bluetoothBlue,
-                                            modifier = Modifier.weight(1f).testTag("share_wizard_bt_btn"),
-                                            onClick = { promptTurnOnBluetoothRadio() }
-                                        )
-                                        ShareWizardRadioToggleBtn(
-                                            label = if (isWifiRadioOn) (if (isHindi) "Wi-Fi चालू ✓" else "Wi-Fi ON ✓") else (if (isHindi) "Wi-Fi चालू करें" else "Turn On Wi-Fi"),
-                                            isReady = isWifiRadioOn,
-                                            tint = gateAccent,
-                                            modifier = Modifier.weight(1f).testTag("share_wizard_wifi_btn"),
-                                            onClick = { WifiDirectTransferEngine.openWifiPanelOrSettings(context) }
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        ShareWizardRadioToggleBtn(
-                                            label = if (isShareHotspotActive) (if (isHindi) "हॉटस्पॉट चालू ✓" else "Hotspot ON ✓") else (if (isHindi) "हॉटस्पॉट चालू करें" else "Hotspot Setup"),
-                                            isReady = isShareHotspotActive,
-                                            tint = HybridCyan,
-                                            modifier = Modifier.weight(1f).testTag("share_wizard_hotspot_btn"),
-                                            onClick = { WifiDirectTransferEngine.startShareLocalHotspot(context) }
-                                        )
-                                        ShareWizardRadioToggleBtn(
-                                            label = if (isLocationServiceOn) (if (isHindi) "लोकेशन चालू ✓" else "Location ON ✓") else (if (isHindi) "लोकेशन (GPS) ऑन" else "Turn On Location"),
-                                            isReady = isLocationServiceOn,
-                                            tint = amberGold,
-                                            modifier = Modifier.weight(1f).testTag("share_wizard_location_btn"),
-                                            onClick = { WifiDirectTransferEngine.openLocationSettings(context) }
-                                        )
-                                    }
-
-                                    Spacer(modifier = Modifier.height(14.dp))
-
-                                    Button(
-                                        onClick = {
-                                            if ("RADIO_SETUP" !in answeredPermStepKeys) {
-                                                answeredPermStepKeys.add("RADIO_SETUP")
-                                            }
-                                            finishPermissionGateAndOpenTarget()
-                                        },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = gateAccent,
-                                            contentColor = contrastContentColor(gateAccent)
-                                        ),
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(50.dp)
-                                            .testTag("share_allow_permissions_btn")
-                                    ) {
-                                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = if (isHindi) "आगे बढ़ें →" else "Continue →",
-                                            fontWeight = FontWeight.Black,
-                                            fontSize = 14.sp
-                                        )
-                                    }
-                                } else {
+                                run {
                                     Button(
                                         onClick = {
                                             activePromptingStepKey = currentStep.key
@@ -1665,7 +1786,7 @@ fun ShareKaroTransferScreen(
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(44.dp)
+                                            .height(48.dp)
                                             .testTag("share_open_app_settings_btn")
                                     ) {
                                         Icon(
@@ -1725,7 +1846,7 @@ fun ShareKaroTransferScreen(
                     LiquidGlassBox(
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp),
+                            .height(48.dp),
                         cornerRadius = 20.dp,
                         tintColor = accent,
                         isActive = mediaPickerTab == 0,
@@ -1751,7 +1872,7 @@ fun ShareKaroTransferScreen(
                     LiquidGlassBox(
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp),
+                            .height(48.dp),
                         cornerRadius = 20.dp,
                         tintColor = secondary,
                         isActive = mediaPickerTab == 1,
@@ -1774,12 +1895,41 @@ fun ShareKaroTransferScreen(
                         }
                     }
 
+                    // + Any File (APK / Docs / Photos) Zero-Permission Picker Chip
+                    Surface(
+                        color = amberGold.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .border(1.dp, amberGold.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                            .clickable {
+                                runCatching { anyFilePickerLauncher.launch(arrayOf("*/*")) }
+                            }
+                            .testTag("share_pick_any_file_btn")
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (extraPickedMedia.isNotEmpty()) "+${extraPickedMedia.size} File" else (if (isHindi) "+ फ़ाइल" else "+ Files"),
+                                color = amberGold,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+
                     // Select All / Clear All Pill
                     Surface(
                         color = Color.White.copy(alpha = 0.12f),
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
-                            .height(42.dp)
+                            .minimumInteractiveComponentSize()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable {
                                 val allVisibleSelected = activeList.isNotEmpty() && activeList.all { it.id in selectedIds }
                                 if (allVisibleSelected) {
@@ -1795,9 +1945,9 @@ fun ShareKaroTransferScreen(
                         ) {
                             Text(
                                 text = if (activeList.isNotEmpty() && activeList.all { it.id in selectedIds }) {
-                                    if (isHindi) "सब हटाएं" else "Clear All"
+                                    if (isHindi) "सब हटाएं" else "Clear"
                                 } else {
-                                    if (isHindi) "सब चुनें" else "Select All"
+                                    if (isHindi) "सब चुनें" else "All"
                                 },
                                 color = accent,
                                 fontWeight = FontWeight.ExtraBold,
@@ -1953,6 +2103,41 @@ fun ShareKaroTransferScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 18.dp)
                 ) {
+                    if (connectedPeerObjects.isNotEmpty()) {
+                        item(key = "sender_quick_push_connected") {
+                            Button(
+                                onClick = {
+                                    connectedPeerObjects.firstOrNull()?.let { targetPeer ->
+                                        connectAndSendToRealPeer(targetPeer)
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = secondary,
+                                    contentColor = contrastContentColor(secondary)
+                                ),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("share_quick_push_connected_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (isHindi) {
+                                        "जुड़े फ़ोन (${connectedPeerObjects.first().deviceName}) को अभी भेजें (${selectedIds.size})"
+                                    } else {
+                                        "Send Now to ${connectedPeerObjects.first().deviceName} (${selectedIds.size})"
+                                    },
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
                     // 1. SINGLE SQUARE LIVE QR CODE CARD
                     item(key = "sender_single_qr_card") {
                         LiquidGlassBox(
@@ -1974,15 +2159,33 @@ fun ShareKaroTransferScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = localBluetoothName,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 15.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = localBluetoothName,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 15.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val senderBandLabel = remember(localIpAddress, isShareHotspotActive, isWifiP2pConnected, isWifiRadioOn) {
+                                            val band = WifiDirectTransferEngine.getWifiBandInfoLabel(context)
+                                            when {
+                                                isWifiP2pConnected -> band.ifBlank { "Wi-Fi Direct 5G" }
+                                                isShareHotspotActive -> band.ifBlank { "Hotspot Direct" }
+                                                band.isNotBlank() -> "$band + BT"
+                                                else -> if (isHindi) "Wi-Fi Direct + BT ऑटो" else "Wi-Fi Direct + BT Auto"
+                                            }
+                                        }
+                                        Text(
+                                            text = senderBandLabel,
+                                            color = accent,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Surface(
                                             color = accent.copy(alpha = 0.18f),
@@ -2236,13 +2439,22 @@ fun ShareKaroTransferScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    val wifiBandText = remember(localIpAddress, isShareHotspotActive, isWifiP2pConnected, isWifiRadioOn) {
+                                        val band = WifiDirectTransferEngine.getWifiBandInfoLabel(context)
+                                        when {
+                                            isWifiP2pConnected -> "Wi-Fi Direct 5G"
+                                            band.contains("6 GHz", true) -> "6 GHz + BT Auto"
+                                            band.contains("5 GHz", true) -> "5 GHz + BT Auto"
+                                            else -> if (isHindi) "Wi-Fi + Hotspot + BT" else "Wi-Fi + Hotspot + BT"
+                                        }
+                                    }
                                     Surface(
                                         color = secondary.copy(alpha = 0.18f),
                                         shape = RoundedCornerShape(50),
                                         modifier = Modifier.border(1.dp, secondary.copy(alpha = 0.45f), RoundedCornerShape(50))
                                     ) {
                                         Text(
-                                            text = if (isHindi) "Wi-Fi + BT ऑटो" else "Wi-Fi + BT Auto",
+                                            text = wifiBandText,
                                             color = secondary,
                                             fontWeight = FontWeight.Black,
                                             fontSize = 10.sp,
@@ -2568,74 +2780,121 @@ fun ShareKaroTransferScreen(
                     }
                 }
 
-                // Direct Audio / Video Actions Bar right below Connected Transfer
-                Row(
+                // Direct Audio / Video + Cancel/Disconnect Actions Bar right below Connected Transfer
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
-                        onClick = { stage = HybridShareStage.SEND_MEDIA_PICKER },
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = contrastContentColor(accent)),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("share_more_audio_video_btn")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.LibraryMusic, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = if (isHindi) "+ ऑडियो / वीडियो" else "+ Audio / Video",
-                            fontWeight = FontWeight.Black,
-                            fontSize = 12.sp,
-                            maxLines = 1
-                        )
-                    }
-
-                    if (!isReceivingSession && connectedPeersList.size < maxSharePhones) {
-                        OutlinedButton(
-                            onClick = {
-                                connectMethodTab = 0
-                                stage = HybridShareStage.SEND_CONNECT_RADAR
-                            },
+                        Button(
+                            onClick = { stage = HybridShareStage.SEND_MEDIA_PICKER },
+                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = contrastContentColor(accent)),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
+                                .weight(1f)
                                 .height(48.dp)
-                                .testTag("share_add_phone_qr_btn")
+                                .testTag("share_more_audio_video_btn")
                         ) {
-                            Icon(Icons.Default.QrCode2, contentDescription = "Add Phone QR", tint = secondary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(Icons.Default.LibraryMusic, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = "QR +",
-                                color = secondary,
+                                text = if (isHindi) "+ ऑडियो / वीडियो" else "+ Audio / Video",
                                 fontWeight = FontWeight.Black,
-                                fontSize = 12.sp
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
+                        }
+
+                        if (!isReceivingSession && connectedPeersList.size < maxSharePhones) {
+                            OutlinedButton(
+                                onClick = {
+                                    stage = HybridShareStage.SEND_CONNECT_RADAR
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("share_add_phone_qr_btn")
+                            ) {
+                                Icon(Icons.Default.QrCode2, contentDescription = "Add Phone QR", tint = secondary, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "QR +",
+                                    color = secondary,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                isReceivingSession = false
+                                isHttpSharingSession = false
+                                WifiDirectTransferEngine.cancelAllActiveTransfers()
+                                WifiDirectTransferEngine.stopShareLocalHotspot()
+                                WifiDirectTransferEngine.releaseBoundHotspotNetwork(context)
+                                onBackClick()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = contrastContentColor(secondary)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("share_open_player_btn")
+                        ) {
+                            Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (isHindi) "ऑडियो/वीडियो खोलें" else "Open Media",
+                                fontWeight = FontWeight.Black,
+                                fontSize = 12.sp,
+                                maxLines = 1
                             )
                         }
                     }
 
-                    Button(
+                    val hasInProgressTransfer = transferItems.any { it.progress < 1f }
+                    OutlinedButton(
                         onClick = {
+                            WifiDirectTransferEngine.cancelAllActiveTransfers()
                             isReceivingSession = false
                             isHttpSharingSession = false
-                            onBackClick()
+                            WifiDirectTransferEngine.stopShareLocalHotspot()
+                            WifiDirectTransferEngine.releaseBoundHotspotNetwork(context)
+                            currentSpeedMbps = 0f
+                            connectedPeersList.clear()
+                            connectedPeerObjects.clear()
+                            connectedDeviceName = ""
+                            stage = HybridShareStage.HOME_CHOICE
+                            Toast.makeText(
+                                context,
+                                if (isHindi) "ट्रांसफर और कनेक्शन बंद किया गया" else "Transfer & Connection Disconnected",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = contrastContentColor(secondary)),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFF5252).copy(alpha = 0.72f)),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .height(48.dp)
-                            .testTag("share_open_player_btn")
+                            .testTag("share_cancel_disconnect_btn")
                     ) {
-                        Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Icon(Icons.Default.Cancel, contentDescription = null, tint = Color(0xFFFF8A80), modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isHindi) "ऑडियो/वीडियो खोलें" else "Open Media",
-                            fontWeight = FontWeight.Black,
-                            fontSize = 12.sp,
-                            maxLines = 1
+                            text = if (hasInProgressTransfer) {
+                                if (isHindi) "ट्रांसफर रद्द करें व डिस्कनेक्ट करें" else "Cancel Transfer & Disconnect"
+                            } else {
+                                if (isHindi) "कनेक्शन डिस्कनेक्ट करें" else "Disconnect Session"
+                            },
+                            color = Color(0xFFFF8A80),
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 12.5.sp
                         )
                     }
                 }
@@ -2672,6 +2931,22 @@ private fun LiveCameraQrBarcodeScannerView(
             runCatching { cameraRef?.cameraControl?.enableTorch(false) }
             runCatching { boundProvider?.unbindAll() }
             runCatching { analysisExecutor.shutdownNow() }
+        }
+    }
+
+    LaunchedEffect(cameraRef) {
+        val cam = cameraRef ?: return@LaunchedEffect
+        val factory = SurfaceOrientedMeteringPointFactory(1f, 1f)
+        while (true) {
+            runCatching {
+                val centerPt = factory.createPoint(0.5f, 0.5f)
+                val afAction = FocusMeteringAction.Builder(
+                    centerPt,
+                    FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                ).setAutoCancelDuration(2, java.util.concurrent.TimeUnit.SECONDS).build()
+                cam.cameraControl.startFocusAndMetering(afAction)
+            }
+            delay(2200L)
         }
     }
 
@@ -2718,7 +2993,17 @@ private fun LiveCameraQrBarcodeScannerView(
                                 it.setSurfaceProvider(previewView.surfaceProvider)
                             }
                             var lastTriggerMs = 0L
+                            val qrResSelector = ResolutionSelector.Builder()
+                                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                                .setResolutionStrategy(
+                                    ResolutionStrategy(
+                                        android.util.Size(1280, 720),
+                                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                                    )
+                                )
+                                .build()
                             val imageAnalysis = ImageAnalysis.Builder()
+                                .setResolutionSelector(qrResSelector)
                                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                 .build()
                                 .also { analysis ->
@@ -3102,14 +3387,16 @@ private fun DeviceNameRadarView(
                 onClick = onRescan,
                 color = accentColor.copy(alpha = 0.16f),
                 shape = RoundedCornerShape(50),
-                modifier = Modifier.border(1.dp, accentColor.copy(alpha = 0.5f), RoundedCornerShape(50))
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .border(1.dp, accentColor.copy(alpha = 0.5f), RoundedCornerShape(50))
             ) {
                 Text(
                     text = if (isHindi) "री-स्कैन" else "Rescan",
                     color = accentColor,
                     fontWeight = FontWeight.Black,
                     fontSize = 10.5.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }
         }
@@ -3187,7 +3474,7 @@ private fun ShareWizardRadioToggleBtn(
         color = activeColor.copy(alpha = if (isReady) 0.18f else 0.22f),
         shape = RoundedCornerShape(14.dp),
         modifier = modifier
-            .height(44.dp)
+            .height(48.dp)
             .border(1.dp, activeColor.copy(alpha = 0.72f), RoundedCornerShape(14.dp))
     ) {
         Box(

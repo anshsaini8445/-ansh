@@ -394,4 +394,94 @@ class CoreFeatureRegressionGuardTest {
             com.example.helpers.HybridSyncMusicEngine.computeSyncQuality(absDriftMs = 10L, rttMs = 15L, isReconnecting = true)
         )
     }
+
+    @Test
+    fun `shakeDetector ignores smooth portrait-to-landscape phone pickup and rotation without false vibration`() {
+        val tiltEngine = ShakeDetectorEngine()
+        var t = 1000L
+        // Smooth 90-degree phone rotation over 240ms keeping 1g norm (~9.81) + moderate gyro twist
+        val steps = listOf(
+            Triple(0f, 9.81f, 0f),
+            Triple(2.4f, 9.51f, 0.2f),
+            Triple(4.9f, 8.50f, 0.3f),
+            Triple(7.1f, 6.77f, 0.2f),
+            Triple(8.8f, 4.30f, 0f),
+            Triple(9.81f, 0.4f, 0f)
+        )
+        for ((x, y, z) in steps) {
+            t += 40L
+            val ev = tiltEngine.processSample(x, y, z, t, "High", doubleShakeEnabled = true, vaultPanicActive = false)
+            assertEquals("Smooth phone tilt must not arm or skip song", ShakeDetectionEvent.NONE, ev)
+        }
+    }
+
+    @Test
+    fun `shakeDetector hardware linear acceleration supports 100Hz fast human shakes and pocket shield`() {
+        // 1. Hardware DSP Linear Acceleration (gravity already removed) with 80ms fast human reversal
+        val linearEngine = ShakeDetectorEngine()
+        assertEquals(
+            ShakeDetectionEvent.FIRST_SHAKE_ARMED,
+            linearEngine.processLinearAccelSample(13.0f, 1.5f, 0f, 2000L, "Normal", doubleShakeEnabled = true, vaultPanicActive = false)
+        )
+        // Return through calm valley (80ms) then reverse shake at +160ms
+        assertEquals(
+            ShakeDetectionEvent.NONE,
+            linearEngine.processLinearAccelSample(1.0f, 0.2f, 0f, 2080L, "Normal", doubleShakeEnabled = true, vaultPanicActive = false)
+        )
+        assertEquals(
+            ShakeDetectionEvent.DOUBLE_SHAKE_TRIGGERED,
+            linearEngine.processLinearAccelSample(-13.5f, -1.0f, 0f, 2160L, "Normal", doubleShakeEnabled = true, vaultPanicActive = false)
+        )
+
+        // 2. Pocket-Shield blocks pocket bounce bumps (~11.8 m/s² < 13.57f pocket threshold) while still allowing crisp 16 m/s² pocket shake
+        val pocketEngine = ShakeDetectorEngine()
+        assertEquals(
+            ShakeDetectionEvent.NONE,
+            pocketEngine.processLinearAccelSample(11.8f, 0f, 0f, 3000L, "Normal", doubleShakeEnabled = true, vaultPanicActive = false, isPocketProtected = true)
+        )
+        assertEquals(
+            ShakeDetectionEvent.FIRST_SHAKE_ARMED,
+            pocketEngine.processLinearAccelSample(16.0f, 0f, 0f, 3200L, "Normal", doubleShakeEnabled = true, vaultPanicActive = false, isPocketProtected = true)
+        )
+        assertEquals(
+            ShakeDetectionEvent.NONE,
+            pocketEngine.processLinearAccelSample(0.5f, 0f, 0f, 3300L, "Normal", doubleShakeEnabled = true, vaultPanicActive = false, isPocketProtected = true)
+        )
+        assertEquals(
+            ShakeDetectionEvent.DOUBLE_SHAKE_TRIGGERED,
+            pocketEngine.processLinearAccelSample(-16.2f, 0f, 0f, 3420L, "Normal", doubleShakeEnabled = true, vaultPanicActive = false, isPocketProtected = true)
+        )
+    }
+
+    @Test
+    fun `shakeDetector rejects continuous gyro swivel turns and expires stale armed chain after calm gap`() {
+        // 1. Sustained same-direction spin (chair/car roundabout) should not chain-trigger once sustained
+        val gyroEngine = ShakeDetectorEngine()
+        var gt = 5000L
+        repeat(8) { idx ->
+            gt += 50L
+            gyroEngine.processGyroSample(0f, 0f, 3.8f, gt, "High", doubleShakeEnabled = true, vaultPanicActive = false)
+            if (idx >= 6) {
+                val ev = gyroEngine.processGyroSample(0f, 0f, 4.2f, gt + 20L, "High", doubleShakeEnabled = true, vaultPanicActive = false)
+                assertEquals("Continuous swivel turn must stay quiet", ShakeDetectionEvent.NONE, ev)
+            }
+        }
+
+        // 2. Stale single shake (> 1250ms calm) must expire instead of triggering 2 seconds later on a random bump
+        val expiryEngine = ShakeDetectorEngine()
+        expiryEngine.processLinearAccelSample(0f, 0f, 0f, 1000L, "Normal", doubleShakeEnabled = true, vaultPanicActive = false)
+        assertEquals(
+            ShakeDetectionEvent.FIRST_SHAKE_ARMED,
+            expiryEngine.processLinearAccelSample(13.0f, 0f, 0f, 1050L, "Normal", doubleShakeEnabled = true, vaultPanicActive = false)
+        )
+        // Calm after 1500ms -> resets chain, then next single bump re-arms #1 rather than firing DOUBLE_SHAKE_TRIGGERED
+        assertEquals(
+            ShakeDetectionEvent.NONE,
+            expiryEngine.processLinearAccelSample(0.2f, 0f, 0f, 2550L, "Normal", doubleShakeEnabled = true, vaultPanicActive = false)
+        )
+        assertEquals(
+            ShakeDetectionEvent.FIRST_SHAKE_ARMED,
+            expiryEngine.processLinearAccelSample(13.0f, 0f, 0f, 2600L, "Normal", doubleShakeEnabled = true, vaultPanicActive = false)
+        )
+    }
 }

@@ -5176,22 +5176,19 @@ fun RealisticCompanionOverlay(
         }
 
         val showShockwaveOrTrail by remember {
-            derivedStateOf { motion.shockwaves.isNotEmpty() || motion.flingTrail.isNotEmpty() }
-        }
-        val showEffectsCanvas by remember(isMusicPlaying) {
             derivedStateOf {
-                isMusicPlaying ||
-                    motion.isDragging ||
-                    motion.isSleeping ||
-                    motion.isPettingLoveMode ||
-                    motion.isNamasteMode ||
-                    motion.isTurboBoostMode ||
-                    motion.isDiscoSpotlightMode ||
-                    motion.isFestivalMode ||
-                    motion.festivalBurstTimerSec > 0f ||
-                    motion.isFlowerShowerMode ||
-                    motion.flowerShowerTimerSec > 0f ||
-                    holdProgressState.floatValue > 0.01f
+                !showMascotFeatureHub &&
+                    (motion.shockwaves.isNotEmpty() || motion.flingTrail.isNotEmpty())
+            }
+        }
+        val showEffectsCanvas by remember(isMusicPlaying, showMascotFeatureHub) {
+            derivedStateOf {
+                !showMascotFeatureHub && (
+                    isMusicPlaying ||
+                        motion.isDragging ||
+                        motion.isSleeping ||
+                        holdProgressState.floatValue > 0.01f
+                    )
             }
         }
 
@@ -5253,13 +5250,14 @@ fun RealisticCompanionOverlay(
             val shadowY = (floorY + mascotBoxHeightPx - with(density) { 12.dp.toPx() }).roundToInt()
             val maxShadowHeight = max(120f, floorY - topBoundY)
 
-            Box(
-                modifier = Modifier
-                    .offset {
-                        val sx = motion.posX + (mascotBoxWidthPx - shadowWidthPx) * 0.5f
-                        IntOffset(sx.roundToInt(), shadowY)
-                    }
-                    .size(width = shadowWidthDp, height = shadowHeightDp)
+            if (!showMascotFeatureHub) {
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            val sx = motion.posX + (mascotBoxWidthPx - shadowWidthPx) * 0.5f
+                            IntOffset(sx.roundToInt(), shadowY)
+                        }
+                        .size(width = shadowWidthDp, height = shadowHeightDp)
                     .graphicsLayer {
                         val heightAboveFloor = max(0f, floorY - motion.posY)
                         val heightRatio = (heightAboveFloor / maxShadowHeight).coerceIn(0f, 1f)
@@ -5283,7 +5281,8 @@ fun RealisticCompanionOverlay(
                             drawOval(brush = brush)
                         }
                     }
-            )
+                )
+            }
 
             // =========================================================================
             // 2. FLOATING EFFECTS CANVAS (Reads animation states only inside DrawScope)
@@ -5316,93 +5315,8 @@ fun RealisticCompanionOverlay(
                     val holdProgress = holdProgressState.floatValue
                     val beatEnergy = liveBeatEnergyState.floatValue
 
-                    // A-Disco. Rotating Dual Neon Laser Spotlight Beams behind Mascot (reused Path objects)
-                    if (motion.isDiscoSpotlightMode) {
-                        val beamSweep = sin(t * 2.8f) * 18f
-                        val beamOriginX = w * 0.5f
-                        val beamOriginY = h * 0.06f
-                        beamPath1.reset()
-                        beamPath1.moveTo(beamOriginX, beamOriginY)
-                        beamPath1.lineTo(w * (0.16f + beamSweep * 0.008f), h * 0.92f)
-                        beamPath1.lineTo(w * (0.44f + beamSweep * 0.008f), h * 0.92f)
-                        beamPath1.close()
-
-                        beamPath2.reset()
-                        beamPath2.moveTo(beamOriginX, beamOriginY)
-                        beamPath2.lineTo(w * (0.56f - beamSweep * 0.008f), h * 0.92f)
-                        beamPath2.lineTo(w * (0.84f - beamSweep * 0.008f), h * 0.92f)
-                        beamPath2.close()
-
-                        drawPath(path = beamPath1, brush = MASCOT_SPOTLIGHT_BRUSH_1)
-                        drawPath(path = beamPath2, brush = MASCOT_SPOTLIGHT_BRUSH_2)
-                    }
-
-                    // A0. Soft glowing cyan-violet levitation aura behind mascot while lifted
-                    if (motion.isDragging) {
-                        val pulse = 0.88f + sin(t * 9f) * 0.12f
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color(0xFF00E5FF).copy(alpha = 0.28f * pulse),
-                                    Color(0xFFB388FF).copy(alpha = 0.18f * pulse),
-                                    Color.Transparent
-                                ),
-                                center = center,
-                                radius = min(w, h) * 0.46f
-                            ),
-                            radius = min(w, h) * 0.46f,
-                            center = center
-                        )
-                    } else if (festivalActive) {
-                        // Vibrant Festival golden-magenta-cyan celebration halo
-                        val festPulse = 0.86f + sin(t * 7.2f) * 0.14f
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color(0xFFFFD54F).copy(alpha = 0.34f * festPulse),
-                                    Color(0xFFE040FB).copy(alpha = 0.20f * festPulse),
-                                    Color(0xFF00E5FF).copy(alpha = 0.10f * festPulse),
-                                    Color.Transparent
-                                ),
-                                center = center,
-                                radius = min(w, h) * 0.48f
-                            ),
-                            radius = min(w, h) * 0.48f,
-                            center = center
-                        )
-                    } else if (motion.isSleeping) {
-                        // Cool-blue moonlight halo during Sleepy Mode
-                        val moonPulse = 0.85f + sin(t * 1.6f) * 0.15f
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color(0xFF64B5F6).copy(alpha = 0.24f * moonPulse),
-                                    Color(0xFF1E88E5).copy(alpha = 0.10f * moonPulse),
-                                    Color.Transparent
-                                ),
-                                center = center,
-                                radius = min(w, h) * 0.44f
-                            ),
-                            radius = min(w, h) * 0.44f,
-                            center = center
-                        )
-                    } else if (motion.isPettingLoveMode) {
-                        // Warm neon pink happy love glow while being petted
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color(0xFFFF4081).copy(alpha = 0.26f),
-                                    Color(0xFFFF80AB).copy(alpha = 0.12f),
-                                    Color.Transparent
-                                ),
-                                center = center,
-                                radius = min(w, h) * 0.44f
-                            ),
-                            radius = min(w, h) * 0.44f,
-                            center = center
-                        )
-                    } else if (isMusicPlaying) {
-                        // Subtle cyan beat-energy glow pulse while dancing to music
+                    // Clean subtle beat-energy glow pulse while dancing to music
+                    if (isMusicPlaying) {
                         val beatPulse = (0.18f + beatEnergy.coerceIn(0.2f, 1.0f) * 0.16f)
                         drawCircle(
                             brush = Brush.radialGradient(
@@ -5417,134 +5331,39 @@ fun RealisticCompanionOverlay(
                             radius = min(w, h) * 0.45f,
                             center = center
                         )
-                    }
-
-                    // A1. Festival Mode Confetti & Golden Sparkle Fireworks around Mascot
-                    if (festivalActive) {
-                        for (i in 0..7) {
-                            val phase = ((t * 0.78f + i * 0.125f) % 1f)
-                            val alpha = sin(phase * PI.toFloat()).coerceIn(0f, 1f) * 0.95f
-                            val angle = (i * 0.785f) + t * 1.35f
-                            val orbitR = min(w, h) * (0.24f + phase * 0.24f)
-                            val cx = w * 0.5f + cos(angle) * orbitR
-                            val cy = h * 0.46f + sin(angle) * orbitR * 0.85f - phase * 14f
-                            val cColor = MASCOT_FESTIVAL_COLORS[i % MASCOT_FESTIVAL_COLORS.size].copy(alpha = alpha)
-                            if (i % 2 == 0) {
-                                drawSparkleStar(
-                                    center = Offset(cx, cy),
-                                    radius = 5.5.dp.toPx(),
-                                    color = cColor
-                                )
-                            } else {
-                                drawCircle(
-                                    color = cColor,
-                                    radius = 3.5.dp.toPx(),
-                                    center = Offset(cx, cy)
-                                )
-                            }
-                        }
-                    }
-
-                    // A2. Flower Petal Shower (Phoolon Ki Baarish) — lightweight zero-lag floating petals
-                    if (flowerActive || motion.isNamasteMode) {
-                        for (i in 0..8) {
-                            val fallProgress = ((t * 0.52f + i * 0.11f) % 1f)
-                            val petalAlpha = sin(fallProgress * PI.toFloat()).coerceIn(0f, 1f) * 0.94f
-                            val swayX = sin(t * 2.4f + i * 1.1f) * (w * 0.12f)
-                            val baseLaneX = w * (0.16f + (i % 5) * 0.17f)
-                            val px = (baseLaneX + swayX).coerceIn(w * 0.08f, w * 0.92f)
-                            val py = h * (0.10f + fallProgress * 0.78f)
-                            val pColor = MASCOT_PETAL_COLORS[i % MASCOT_PETAL_COLORS.size].copy(alpha = petalAlpha)
-                            val pRadius = (3.8f + (i % 3) * 1.1f).dp.toPx()
-                            drawOval(
-                                color = pColor,
-                                topLeft = Offset(px - pRadius, py - pRadius * 0.65f),
-                                size = Size(pRadius * 2f, pRadius * 1.3f)
-                            )
-                            drawOval(
-                                color = pColor.copy(alpha = petalAlpha * 0.85f),
-                                topLeft = Offset(px - pRadius * 0.65f, py - pRadius),
-                                size = Size(pRadius * 1.3f, pRadius * 2f)
-                            )
-                            drawCircle(
-                                color = Color(0xFFFFF59D).copy(alpha = petalAlpha),
-                                radius = pRadius * 0.34f,
-                                center = Offset(px, py)
-                            )
-                        }
-                    }
-
-                    // A. Glowing neon-green circular progress ring (0% -> 100%) during drag & hold
-                    if (motion.isDragging && holdProgress > 0.01f) {
-                        val ringStroke = 5.5.dp.toPx()
-                        val ringDiameter = min(w, h) * 0.90f
-                        val ringTopLeft = Offset((w - ringDiameter) * 0.5f, (h - ringDiameter) * 0.50f)
-                        drawArc(
-                            color = Color(0xFF00FF88).copy(alpha = 0.22f),
-                            startAngle = -90f,
-                            sweepAngle = 360f,
-                            useCenter = false,
-                            topLeft = ringTopLeft,
-                            size = Size(ringDiameter, ringDiameter),
-                            style = Stroke(width = ringStroke * 1.45f, cap = StrokeCap.Round)
-                        )
-                        drawArc(
-                            brush = MASCOT_RING_SWEEP_BRUSH,
-                            startAngle = -90f,
-                            sweepAngle = 360f * holdProgress,
-                            useCenter = false,
-                            topLeft = ringTopLeft,
-                            size = Size(ringDiameter, ringDiameter),
-                            style = Stroke(width = ringStroke, cap = StrokeCap.Round)
+                    } else if (motion.isSleeping) {
+                        val moonPulse = 0.85f + sin(t * 1.6f) * 0.15f
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF64B5F6).copy(alpha = 0.22f * moonPulse),
+                                    Color(0xFF1E88E5).copy(alpha = 0.08f * moonPulse),
+                                    Color.Transparent
+                                ),
+                                center = center,
+                                radius = min(w, h) * 0.42f
+                            ),
+                            radius = min(w, h) * 0.42f,
+                            center = center
                         )
                     }
 
-                    // B. Floating glowing musical notes (♪ ♫) rising near headphones while music plays
+                    // Minimal floating musical notes (♪ ♫) rising softly while music plays
                     if (isMusicPlaying) {
-                        for (i in 0..3) {
-                            val phase = ((t * 0.62f + i * 0.25f) % 1f)
-                            val alpha = sin(phase * PI.toFloat()).coerceIn(0f, 1f) * 0.92f
+                        for (i in 0..2) {
+                            val phase = ((t * 0.56f + i * 0.33f) % 1f)
+                            val alpha = sin(phase * PI.toFloat()).coerceIn(0f, 1f) * 0.85f
                             val sideSign = if (i % 2 == 0) -1f else 1f
-                            val noteX = w * 0.5f + sideSign * (w * 0.27f + sin(phase * 5.2f + i) * 10f)
-                            val noteY = h * 0.30f - phase * (h * 0.26f)
+                            val noteX = w * 0.5f + sideSign * (w * 0.25f + sin(phase * 4.5f + i) * 8f)
+                            val noteY = h * 0.30f - phase * (h * 0.24f)
                             val noteColor = if (i % 2 == 0) auraEffect.primaryColor else auraEffect.secondaryColor
-                            val noteSize = (6.5f + (i % 2) * 2.5f).dp.toPx()
-                            drawCircle(
-                                color = noteColor.copy(alpha = alpha * 0.28f),
-                                radius = noteSize * 1.45f,
-                                center = Offset(noteX, noteY)
-                            )
+                            val noteSize = (6.0f + (i % 2) * 2.0f).dp.toPx()
                             drawFloatingMusicNote(
                                 center = Offset(noteX, noteY),
                                 size = noteSize,
                                 color = noteColor.copy(alpha = alpha),
                                 isDoubleNote = (i % 2 == 1)
                             )
-                        }
-                    }
-
-                    // C. Animated sweat-drops & startled sparks when picked up in the air
-                    if (motion.isDragging) {
-                        for (i in 0..4) {
-                            val phase = ((t * 1.25f + i * 0.20f) % 1f)
-                            val alpha = sin(phase * PI.toFloat()).coerceIn(0f, 1f)
-                            val angle = -PI.toFloat() * 0.85f + i * (PI.toFloat() * 0.17f)
-                            val radius = min(w, h) * (0.34f + phase * 0.14f)
-                            val px = w * 0.5f + cos(angle) * radius
-                            val py = h * 0.34f + sin(angle) * radius * 0.72f
-                            if (i % 2 == 0) {
-                                drawSparkleStar(
-                                    center = Offset(px, py),
-                                    radius = 5.5.dp.toPx(),
-                                    color = Color(0xFFFFF176).copy(alpha = alpha)
-                                )
-                            } else {
-                                drawReactionDrop(
-                                    center = Offset(px, py),
-                                    radius = 4.2.dp.toPx(),
-                                    color = Color(0xFF40C4FF).copy(alpha = alpha)
-                                )
-                            }
                         }
                     }
                 }
@@ -5735,27 +5554,8 @@ fun RealisticCompanionOverlay(
                                         longPressHandler.removeCallbacks(openSettingsRunnable)
                                     }
 
-                                    // Detect gentle back-and-forth petting rub inside mascot bounds without dragging away
-                                    if (!movedBeyondSlop && abs(dy) < 42f && distFromDown < 68f && abs(stepX) > 4.5f) {
-                                        val sign = if (stepX > 0f) 1 else -1
-                                        if (rubDirectionSign != 0 && sign != rubDirectionSign) {
-                                            rubReversalCount++
-                                            if (rubReversalCount >= 3) {
-                                                longPressHandler.removeCallbacks(openSettingsRunnable)
-                                                val nowMs = SystemClock.uptimeMillis()
-                                                if (nowMs - lastRubHapticMs > 280L) {
-                                                    lastRubHapticMs = nowMs
-                                                    triggerMicroTickHaptic(ctx)
-                                                    physicsEngine.triggerPettingLoveMode()
-                                                }
-                                            }
-                                        }
-                                        rubDirectionSign = sign
-                                    }
-
-                                    // Enter full finger-lift drag once moved beyond drag threshold (and not purely petting)
-                                    val dragThreshold = if (rubReversalCount >= 2) 78f else touchSlopPx
-                                    if (!movedBeyondSlop && distFromDown > dragThreshold) {
+                                    // Clean smooth finger drag without rub-petting interference
+                                    if (!movedBeyondSlop && distFromDown > touchSlopPx) {
                                         movedBeyondSlop = true
                                         longPressHandler.removeCallbacks(openSettingsRunnable)
                                         currentOnMascotEvent(MascotPlaybackEvent.UserInteractionWake)
@@ -5797,15 +5597,20 @@ fun RealisticCompanionOverlay(
 
                         container
                     },
-                    update = {},
+                    update = { container ->
+                        // Hide SurfaceView / GLSurfaceView (zOrderOnTop) completely while Studio modal is open so Mascot never covers dialog buttons!
+                        val targetVis = if (showMascotFeatureHub) View.GONE else View.VISIBLE
+                        if (container.visibility != targetVis) {
+                            container.visibility = targetVis
+                        }
+                        for (i in 0 until container.childCount) {
+                            val child = container.getChildAt(i)
+                            if (child != null && child.visibility != targetVis) {
+                                child.visibility = targetVis
+                            }
+                        }
+                    },
                     modifier = Modifier.fillMaxSize()
-                )
-
-                // Popping Comic Reaction Badge & Floating Glyphs (isolated recomposition scope)
-                MascotReactionBadgeAndGlyphsOverlay(
-                    motion = motion,
-                    mascotBoxWidthDp = mascotBoxWidthDp,
-                    mascotBoxHeightDp = mascotBoxHeightDp
                 )
 
                 if (!hasValidActiveMp4) {
@@ -5908,9 +5713,9 @@ fun RealisticCompanionOverlay(
                             )
                             Text(
                                 text = if (isHindi) {
-                                    "डबल-टैप: Play/Pause • हाथ फेरने पर प्यार 💖"
+                                    "डबल-टैप: Play/Pause • खींचकर कहीं भी रखें"
                                 } else {
-                                    "Double-tap: Play/Pause • Rub gently to pet 💖"
+                                    "Double-tap: Play/Pause • Drag anywhere to move"
                                 },
                                 color = Color(0xFF69F0AE),
                                 fontWeight = FontWeight.SemiBold,
@@ -5944,97 +5749,7 @@ fun RealisticCompanionOverlay(
                         }
                     }
 
-                    // Section 1: Fun Mascot Effects (Organized 2-row 4-column Grid)
-                    Text(
-                        text = if (isHindi) "मैस्कॉट मज़ेदार एक्शन" else "Fun Mascot Tricks",
-                        color = Color.White.copy(alpha = 0.72f),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            MascotDockTile(
-                                label = if (isHindi) "🙏 नमस्ते" else "🙏 Namaste",
-                                color = Color(0xFFFFD54F),
-                                filled = motion.isNamasteMode,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                triggerShortHapticPulse(context, haptic)
-                                physicsEngine.triggerNamasteGreeting()
-                            }
-                            MascotDockTile(
-                                label = if (isHindi) "🌸 फूल वर्षा" else "🌸 Flowers",
-                                color = Color(0xFFFF80AB),
-                                filled = motion.isFlowerShowerMode,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                triggerShortHapticPulse(context, haptic)
-                                physicsEngine.triggerFlowerPetalShower(toggleMode = true)
-                            }
-                            MascotDockTile(
-                                label = if (isHindi) "🎉 फेस्टिवल" else "🎉 Festival",
-                                color = Color(0xFFFFAB40),
-                                filled = motion.isFestivalMode,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                triggerShortHapticPulse(context, haptic)
-                                physicsEngine.triggerFestivalCelebration(toggleFestival = true)
-                            }
-                            MascotDockTile(
-                                label = if (isHindi) "🪩 लेज़र" else "🪩 Disco",
-                                color = Color(0xFFE040FB),
-                                filled = motion.isDiscoSpotlightMode,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                triggerMicroTickHaptic(context)
-                                physicsEngine.toggleDiscoSpotlight()
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            MascotDockTile(
-                                label = if (isHindi) "🚀 टर्बो" else "🚀 Turbo",
-                                color = Color(0xFF00E5FF),
-                                filled = motion.isTurboBoostMode,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                triggerShortHapticPulse(context, haptic)
-                                physicsEngine.triggerTurboRocketBoost()
-                            }
-                            MascotDockTile(
-                                label = if (isHindi) "🤸 360°" else "🤸 360° Flip",
-                                color = Color(0xFF00E676),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                triggerShortHapticPulse(context, haptic)
-                                physicsEngine.triggerBackflip360()
-                            }
-                            MascotDockTile(
-                                label = if (isHindi) "🥕 ट्रीट" else "🥕 Treat",
-                                color = Color(0xFFFF9100),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                triggerMicroTickHaptic(context)
-                                physicsEngine.triggerTreatFeed()
-                            }
-                            MascotDockTile(
-                                label = if (isHindi) "💖 प्यार" else "💖 Love",
-                                color = Color(0xFFFF4081),
-                                filled = motion.isPettingLoveMode,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                triggerMicroTickHaptic(context)
-                                physicsEngine.triggerPettingLoveMode()
-                            }
-                        }
-                    }
-
-                    // Section 2: Quick Music Playback Bar
+                    // Section 1: Clean Music Playback Bar
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(7.dp)
@@ -6062,16 +5777,16 @@ fun RealisticCompanionOverlay(
                         ) { onShufflePlay() }
                     }
 
-                    // Section 3: Mascot Size & Dance Speed
+                    // Section 2: Mascot Size
                     Text(
-                        text = if (isHindi) "आकार और डांस स्पीड" else "Size & Dance Speed",
+                        text = if (isHindi) "मैस्कॉट का आकार" else "Mascot Size",
                         color = Color.White.copy(alpha = 0.72f),
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.sp
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         listOf(116 to "S", 142 to "M", 168 to "L", 192 to "XL").forEach { (sz, lbl) ->
@@ -6085,6 +5800,20 @@ fun RealisticCompanionOverlay(
                                 onSelectSizeDp(sz)
                             }
                         }
+                    }
+
+                    // Section 3: Dance Speed & Hide Mascot
+                    Text(
+                        text = if (isHindi) "डांस स्पीड और कंट्रोल" else "Dance Speed & Visibility",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         listOf(0.8f to "0.8x", 1.0f to "1.0x", 1.3f to "1.3x").forEach { (spd, lbl) ->
                             val isSelected = abs(animSpeedMultiplier - spd) < 0.08f
                             MascotDockTile(
@@ -6096,52 +5825,29 @@ fun RealisticCompanionOverlay(
                                 onChangeAnimSpeed(spd)
                             }
                         }
-                    }
-
-                    // Section 4: Walk, Note Aura Color & Hide Controls
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        MascotDockTile(
-                            label = if (isHindi) {
-                                if (autoWalkEnabled) "🚶 वॉक ON" else "🚶 वॉक OFF"
-                            } else {
-                                if (autoWalkEnabled) "🚶 Walk ON" else "🚶 Walk OFF"
-                            },
-                            color = Color(0xFF69F0AE),
-                            filled = autoWalkEnabled,
-                            modifier = Modifier.weight(1.1f)
-                        ) {
-                            onToggleAutoWalk(!autoWalkEnabled)
-                        }
-                        MascotDockTile(
-                            label = "🌈 ${auraEffect.labelEn}",
-                            color = auraEffect.primaryColor,
-                            modifier = Modifier.weight(1.25f)
-                        ) {
-                            val allAuras = MascotAuraEffect.entries
-                            val nextIdx = (allAuras.indexOf(auraEffect) + 1) % allAuras.size
-                            onSelectAuraEffect(allAuras[nextIdx].id)
-                            physicsEngine.triggerCuteHop(upwardSpeedPx = 760f, spawnPokeBurst = true)
-                        }
                         MascotDockTile(
                             label = if (isHindi) "👁 छुपाएं" else "👁 Hide",
                             color = Color(0xFFFF5252),
-                            modifier = Modifier.weight(0.95f)
+                            modifier = Modifier.weight(1.05f)
                         ) {
                             showMascotFeatureHub = false
                             onHideForSession()
                         }
                     }
 
-                    // Section 5: Auto-discovered MP4 character switcher (only if multiple assets exist)
+                    // Section 4: Switch Any of the 20 Animated 3D Mascots
                     val videoChoices = if (discoveredMp4s.isNotEmpty()) {
                         discoveredMp4s
                     } else {
                         listOf(MascotAssetScanner.DEFAULT_MASCOT_ASSET)
                     }
                     if (videoChoices.size > 1) {
+                        Text(
+                            text = if (isHindi) "मैस्कॉट बदलें (20 3D कैरेक्टर)" else "Switch 3D Mascot",
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -6199,6 +5905,7 @@ private fun MascotDockTile(
 ) {
     Box(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(13.dp))
             .background(if (filled) color else color.copy(alpha = 0.15f))
             .border(1.dp, color.copy(alpha = if (filled) 0.95f else 0.60f), RoundedCornerShape(13.dp))
@@ -6210,7 +5917,7 @@ private fun MascotDockTile(
             text = label,
             color = if (filled) contrastContentColor(color) else Color.White,
             fontWeight = FontWeight.Bold,
-            fontSize = 10.5.sp,
+            fontSize = 11.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -6226,17 +5933,19 @@ private fun MascotDockChip(
 ) {
     Box(
         modifier = Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (filled) color else color.copy(alpha = 0.16f))
             .border(1.dp, color.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             color = if (filled) contrastContentColor(color) else Color.White,
             fontWeight = FontWeight.ExtraBold,
-            fontSize = 10.5.sp,
+            fontSize = 11.sp,
             maxLines = 1
         )
     }

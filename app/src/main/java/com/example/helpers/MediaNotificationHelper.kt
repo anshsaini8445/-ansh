@@ -111,6 +111,134 @@ object MediaNotificationHelper {
     @Volatile
     private var lastShownKey: String = ""
 
+    private const val SNAPSHOT_PREFS = "hybrid_media_notif_snapshot_v1"
+
+    data class PersistedNotificationSnapshot(
+        val mediaId: String,
+        val title: String,
+        val subtitle: String,
+        val mediaPath: String,
+        val isVideo: Boolean,
+        val isPlaying: Boolean,
+        val positionMs: Long,
+        val durationMs: Long,
+        val playbackSpeed: Float,
+        val isShuffle: Boolean,
+        val repeatMode: Int,
+        val isFavorite: Boolean,
+        val activeSession: Boolean
+    )
+
+    @Volatile
+    private var cachedSnapshot: PersistedNotificationSnapshot? = null
+
+    private fun resolveMainActivityClass(): Class<*>? = try {
+        Class.forName("com.example.MainActivity")
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun saveSnapshot(
+        context: Context,
+        mediaId: String = "",
+        title: String,
+        subtitle: String,
+        mediaPath: String,
+        isVideo: Boolean,
+        isPlaying: Boolean,
+        positionMs: Long,
+        durationMs: Long,
+        playbackSpeed: Float,
+        isShuffle: Boolean,
+        repeatMode: Int,
+        isFavorite: Boolean,
+        activeSession: Boolean = true
+    ) {
+        if (title.isBlank() && mediaPath.isBlank()) return
+        val snap = PersistedNotificationSnapshot(
+            mediaId = mediaId.ifBlank { mediaPath },
+            title = title,
+            subtitle = subtitle,
+            mediaPath = mediaPath,
+            isVideo = isVideo,
+            isPlaying = isPlaying,
+            positionMs = positionMs.coerceAtLeast(0L),
+            durationMs = durationMs.coerceAtLeast(0L),
+            playbackSpeed = playbackSpeed.coerceIn(0.25f, 4.0f),
+            isShuffle = isShuffle,
+            repeatMode = repeatMode.coerceIn(0, 2),
+            isFavorite = isFavorite,
+            activeSession = activeSession
+        )
+        cachedSnapshot = snap
+        try {
+            context.applicationContext
+                .getSharedPreferences(SNAPSHOT_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString("media_id", snap.mediaId)
+                .putString("title", snap.title)
+                .putString("subtitle", snap.subtitle)
+                .putString("media_path", snap.mediaPath)
+                .putBoolean("is_video", snap.isVideo)
+                .putBoolean("is_playing", snap.isPlaying)
+                .putLong("position_ms", snap.positionMs)
+                .putLong("duration_ms", snap.durationMs)
+                .putFloat("playback_speed", snap.playbackSpeed)
+                .putBoolean("is_shuffle", snap.isShuffle)
+                .putInt("repeat_mode", snap.repeatMode)
+                .putBoolean("is_favorite", snap.isFavorite)
+                .putBoolean("active_session", snap.activeSession)
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun loadSnapshot(context: Context): PersistedNotificationSnapshot? {
+        cachedSnapshot?.let { return it }
+        return try {
+            val sp = context.applicationContext.getSharedPreferences(SNAPSHOT_PREFS, Context.MODE_PRIVATE)
+            val title = sp.getString("title", "").orEmpty()
+            val path = sp.getString("media_path", "").orEmpty()
+            if (title.isBlank() && path.isBlank()) return null
+            val snap = PersistedNotificationSnapshot(
+                mediaId = sp.getString("media_id", path).orEmpty().ifBlank { path },
+                title = title.ifBlank { "Hybrid Audio" },
+                subtitle = sp.getString("subtitle", "Hybrid Player").orEmpty(),
+                mediaPath = path,
+                isVideo = sp.getBoolean("is_video", false),
+                isPlaying = sp.getBoolean("is_playing", false),
+                positionMs = sp.getLong("position_ms", 0L).coerceAtLeast(0L),
+                durationMs = sp.getLong("duration_ms", 0L).coerceAtLeast(0L),
+                playbackSpeed = sp.getFloat("playback_speed", 1.0f).coerceIn(0.25f, 4.0f),
+                isShuffle = sp.getBoolean("is_shuffle", false),
+                repeatMode = sp.getInt("repeat_mode", 0).coerceIn(0, 2),
+                isFavorite = sp.getBoolean("is_favorite", false),
+                activeSession = sp.getBoolean("active_session", false)
+            )
+            cachedSnapshot = snap
+            snap
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun hasActiveSessionSnapshot(context: Context): Boolean {
+        return loadSnapshot(context)?.activeSession == true
+    }
+
+    private fun markSnapshotInactive(context: Context) {
+        cachedSnapshot = cachedSnapshot?.copy(isPlaying = false, activeSession = false)
+        try {
+            context.applicationContext
+                .getSharedPreferences(SNAPSHOT_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("is_playing", false)
+                .putBoolean("active_session", false)
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
+
     fun setPersistentAudioDelegate(delegate: ControlDelegate?) {
         persistentAudioDelegate = delegate
         if (delegate != null && activeDelegate == null) {
@@ -160,20 +288,31 @@ object MediaNotificationHelper {
                 ACTION_MEDIA_PLAY_PAUSE,
                 ACTION_MEDIA_NEXT,
                 ACTION_MEDIA_PREV,
-                ACTION_MEDIA_SHUFFLE -> {
+                ACTION_MEDIA_SHUFFLE,
+                ACTION_MEDIA_REPEAT,
+                ACTION_MEDIA_FAVORITE,
+                ACTION_MEDIA_SPEED -> {
                     isSessionStoppedByUser = false
-                    AudioService.startServiceSafely(appCtx)
                 }
             }
             when (action) {
                 ACTION_MEDIA_SHUFFLE -> delegate.onNotificationToggleShuffle()
-                ACTION_MEDIA_PLAY -> delegate.onNotificationPlay()
+                ACTION_MEDIA_PLAY -> {
+                    delegate.onNotificationPlay()
+                    AudioService.startServiceSafely(appCtx)
+                }
                 ACTION_MEDIA_PAUSE -> delegate.onNotificationPause()
                 ACTION_MEDIA_PLAY_PAUSE -> delegate.onNotificationPlayPause()
                 ACTION_MEDIA_REWIND_10S -> delegate.onNotificationRewind10s()
                 ACTION_MEDIA_FFWD_10S -> delegate.onNotificationFastForward10s()
-                ACTION_MEDIA_NEXT -> delegate.onNotificationNext()
-                ACTION_MEDIA_PREV -> delegate.onNotificationPrevious()
+                ACTION_MEDIA_NEXT -> {
+                    delegate.onNotificationNext()
+                    AudioService.startServiceSafely(appCtx)
+                }
+                ACTION_MEDIA_PREV -> {
+                    delegate.onNotificationPrevious()
+                    AudioService.startServiceSafely(appCtx)
+                }
                 ACTION_MEDIA_REPEAT -> delegate.onNotificationToggleRepeat()
                 ACTION_MEDIA_FAVORITE -> delegate.onNotificationToggleFavorite()
                 ACTION_MEDIA_SPEED -> delegate.onNotificationCycleSpeed()
@@ -800,8 +939,26 @@ object MediaNotificationHelper {
         isShuffle: Boolean = false,
         repeatMode: Int = 0,
         isFavorite: Boolean = false,
-        contentIntentActivity: Class<*>? = null
+        contentIntentActivity: Class<*>? = null,
+        mediaId: String = ""
     ) {
+        saveSnapshot(
+            context = context,
+            mediaId = mediaId,
+            title = title,
+            subtitle = subtitle,
+            mediaPath = mediaPath,
+            isVideo = isVideo,
+            isPlaying = isPlaying,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            playbackSpeed = playbackSpeed,
+            isShuffle = isShuffle,
+            repeatMode = repeatMode,
+            isFavorite = isFavorite,
+            activeSession = true
+        )
+        val resolvedActivity = contentIntentActivity ?: resolveMainActivityClass()
         val notification = buildMediaNotification(
             context = context,
             title = title,
@@ -815,7 +972,7 @@ object MediaNotificationHelper {
             isShuffle = isShuffle,
             repeatMode = repeatMode,
             isFavorite = isFavorite,
-            contentIntentActivity = contentIntentActivity
+            contentIntentActivity = resolvedActivity
         )
         lastNotification = notification
         lastIsPlaying = isPlaying
@@ -836,6 +993,26 @@ object MediaNotificationHelper {
 
     fun buildBootstrapNotification(context: Context): Notification {
         lastNotification?.let { return it }
+        val snap = loadSnapshot(context)
+        if (snap != null) {
+            val built = buildMediaNotification(
+                context = context,
+                title = snap.title,
+                subtitle = snap.subtitle,
+                mediaPath = snap.mediaPath,
+                isVideo = snap.isVideo,
+                isPlaying = lastIsPlaying || snap.isPlaying,
+                positionMs = snap.positionMs,
+                durationMs = snap.durationMs,
+                playbackSpeed = snap.playbackSpeed,
+                isShuffle = snap.isShuffle,
+                repeatMode = snap.repeatMode,
+                isFavorite = snap.isFavorite,
+                contentIntentActivity = resolveMainActivityClass()
+            )
+            lastNotification = built
+            return built
+        }
         ensureChannel(context)
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(context, CHANNEL_ID)
@@ -846,7 +1023,7 @@ object MediaNotificationHelper {
         return builder
             .setSmallIcon(R.drawable.ic_notif_play)
             .setContentTitle("Hybrid Player")
-            .setContentText("Preparing audio playback...")
+            .setContentText("Ready to play audio")
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_TRANSPORT)
@@ -858,6 +1035,7 @@ object MediaNotificationHelper {
         lastNotification = null
         lastIsPlaying = false
         isSessionStoppedByUser = true
+        markSnapshotInactive(context)
         try {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.cancel(NOTIFICATION_ID)
@@ -1038,20 +1216,39 @@ class AudioService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        // Immediately satisfy Android 8+/14+ startForegroundService() contract without overwriting live notification
-        promoteNotificationToForeground(MediaNotificationHelper.buildBootstrapNotification(this))
-        if (MediaNotificationHelper.isSessionStoppedByUser && action == null) {
+        // Immediately satisfy Android 8+/14+ startForegroundService() contract with real track notification
+        val bootNotification = MediaNotificationHelper.buildBootstrapNotification(this)
+        promoteNotificationToForeground(bootNotification)
+        val hasPersistedSession = MediaNotificationHelper.hasActiveSessionSnapshot(this)
+        if (MediaNotificationHelper.isSessionStoppedByUser && action == null && !hasPersistedSession) {
             stopForegroundCompletely()
             stopSelf()
             return START_NOT_STICKY
         }
-        if (MediaNotificationHelper.lastIsPlaying) {
-            acquireWakeLockIfNeeded()
-        }
         if (action != null) {
             MediaNotificationHelper.dispatchAction(this, action)
+        } else if (intent == null && hasPersistedSession) {
+            // OS restarted AudioService after Recents swipe / low-memory kill: rehydrate notification & playback state
+            val snap = MediaNotificationHelper.loadSnapshot(this)
+            val delegate = MediaNotificationHelper.ensureControlDelegate(this)
+            if (snap?.isPlaying == true) {
+                MediaNotificationHelper.lastIsPlaying = true
+                acquireWakeLockIfNeeded()
+                delegate?.onNotificationPlay()
+            } else {
+                demoteFromForegroundKeepNotification(bootNotification)
+            }
         }
-        return START_NOT_STICKY
+        if (MediaNotificationHelper.lastIsPlaying) {
+            acquireWakeLockIfNeeded()
+        } else if (action == null && !MediaNotificationHelper.lastIsPlaying && hasPersistedSession) {
+            demoteFromForegroundKeepNotification(bootNotification)
+        }
+        return if (!MediaNotificationHelper.isSessionStoppedByUser && (MediaNotificationHelper.lastIsPlaying || hasPersistedSession)) {
+            START_STICKY
+        } else {
+            START_NOT_STICKY
+        }
     }
 
     internal fun promoteNotificationToForeground(notification: Notification) {
@@ -1098,12 +1295,18 @@ class AudioService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
+        val hasActiveSession = MediaNotificationHelper.hasActiveSessionSnapshot(this)
         if (MediaNotificationHelper.lastIsPlaying) {
             // Keep background song / video-audio playing seamlessly when Hybrid Player is swiped from Recent Apps
             acquireWakeLockIfNeeded()
             promoteNotificationToForeground(MediaNotificationHelper.buildBootstrapNotification(this))
+        } else if (!MediaNotificationHelper.isSessionStoppedByUser && hasActiveSession) {
+            // Playback is currently paused with an active notification: keep the paused notification ready
+            // so tapping Play from notification works on the very first click even after Recents swipe.
+            releaseWakeLockIfHeld()
+            demoteFromForegroundKeepNotification(MediaNotificationHelper.buildBootstrapNotification(this))
         } else {
-            // Playback is paused or idle: clean up service and notification so nothing lingers in background
+            // Playback was stopped/idle: clean up service and notification so nothing lingers in background
             MediaNotificationHelper.getControlDelegate()?.onNotificationStop()
             MediaNotificationHelper.cancelNotification(this)
             stopForegroundCompletely()

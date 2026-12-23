@@ -24,7 +24,13 @@ object QrBarcodeDecoderHelper {
             DecodeHintType.POSSIBLE_FORMATS,
             listOf(
                 BarcodeFormat.QR_CODE,
-                BarcodeFormat.CODE_128
+                BarcodeFormat.CODE_128,
+                BarcodeFormat.CODE_39,
+                BarcodeFormat.EAN_13,
+                BarcodeFormat.EAN_8,
+                BarcodeFormat.UPC_A,
+                BarcodeFormat.DATA_MATRIX,
+                BarcodeFormat.AZTEC
             )
         )
         put(DecodeHintType.TRY_HARDER, true)
@@ -137,15 +143,21 @@ object QrBarcodeDecoderHelper {
             dense
         }
 
-        // 1. Try full frame upright
+        // 1. Try full frame upright (0 deg)
         decodePackedGray(packedY, width, height, 0, 0, width, height)?.let { return it }
 
-        // 2. Try center-cropped square (72% of minDimension) to isolate the glowing QR screen from room glare
+        // 2. Try center-cropped square (72% and 56% of minDimension) to isolate QR/Barcode from screen glare
         val cropSize = (minOf(width, height) * 0.72f).toInt().coerceAtLeast(32)
         if (cropSize < width || cropSize < height) {
             val left = (width - cropSize) / 2
             val top = (height - cropSize) / 2
             decodePackedGray(packedY, width, height, left, top, cropSize, cropSize)?.let { return it }
+        }
+        val tightCrop = (minOf(width, height) * 0.56f).toInt().coerceAtLeast(32)
+        if (tightCrop < cropSize && (tightCrop < width || tightCrop < height)) {
+            val left = (width - tightCrop) / 2
+            val top = (height - tightCrop) / 2
+            decodePackedGray(packedY, width, height, left, top, tightCrop, tightCrop)?.let { return it }
         }
 
         if (tryRotated90) {
@@ -161,14 +173,37 @@ object QrBarcodeDecoderHelper {
             val rotW = height
             val rotH = width
 
-            // 3. Try full frame rotated 90 deg
+            // 3. Try full frame & center-cropped square rotated 90 deg
             decodePackedGray(rotated, rotW, rotH, 0, 0, rotW, rotH)?.let { return it }
-
-            // 4. Try center-cropped square rotated 90 deg
             if (cropSize < rotW || cropSize < rotH) {
                 val left = (rotW - cropSize) / 2
                 val top = (rotH - cropSize) / 2
                 decodePackedGray(rotated, rotW, rotH, left, top, cropSize, cropSize)?.let { return it }
+            }
+
+            // 4. Try 270 deg counter-clockwise (mirror of 90 deg) for reverse-sensor devices
+            for (y in 0 until height) {
+                val srcRow = y * width
+                for (x in 0 until width) {
+                    rotated[(width - 1 - x) * height + y] = packedY[srcRow + x]
+                }
+            }
+            if (cropSize < rotW || cropSize < rotH) {
+                val left = (rotW - cropSize) / 2
+                val top = (rotH - cropSize) / 2
+                decodePackedGray(rotated, rotW, rotH, left, top, cropSize, cropSize)?.let { return it }
+            }
+            decodePackedGray(rotated, rotW, rotH, 0, 0, rotW, rotH)?.let { return it }
+
+            // 5. Try 180 deg upside-down crop
+            val total = width * height
+            for (i in 0 until total) {
+                rotated[total - 1 - i] = packedY[i]
+            }
+            if (cropSize < width || cropSize < height) {
+                val left = (width - cropSize) / 2
+                val top = (height - cropSize) / 2
+                decodePackedGray(rotated, width, height, left, top, cropSize, cropSize)?.let { return it }
             }
         }
 

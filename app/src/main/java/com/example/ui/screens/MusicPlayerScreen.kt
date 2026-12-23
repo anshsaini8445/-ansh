@@ -2004,7 +2004,7 @@ fun MusicPlayerScreen(
             onDismissRequest = { showUpNextQueueSheet = false },
             containerColor = if (queueSimpleMode) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
             title = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2014,30 +2014,30 @@ fun MusicPlayerScreen(
                             text = if (isHindi) "प्लेइंग क्यू (${activeQueue.size})" else "Playing Queue (${activeQueue.size})",
                             color = Color.White,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 17.sp
+                            fontSize = 15.sp
                         )
                         Text(
                             text = "${currentTrackIndex + 1}/${activeQueue.size}",
                             color = queueAccent,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
+                            fontSize = 11.5.sp
                         )
                     }
 
-                    // Queue Control Bar: Shuffle / Straight Order Toggle + Repeat Mode Toggle
+                    // Compact Queue Control Bar: Shuffle / Straight Order Toggle + Repeat Mode Toggle
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         LiquidGlassBox(
                             modifier = Modifier.weight(1f),
-                            cornerRadius = 12.dp,
+                            cornerRadius = 10.dp,
                             tintColor = if (isShuffleMode) HybridEmerald else HybridCyan,
                             glassAlpha = 0.24f,
                             onClick = { viewModel.toggleShuffleMode() }
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 10.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
@@ -2045,27 +2045,27 @@ fun MusicPlayerScreen(
                                     imageVector = if (isShuffleMode) Icons.Default.Shuffle else Icons.AutoMirrored.Filled.TrendingFlat,
                                     contentDescription = null,
                                     tint = if (isShuffleMode) HybridEmerald else HybridCyan,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = if (isShuffleMode) (if (isHindi) "शफ़ल ON" else "Shuffle ON") else (if (isHindi) "क्रम 1→2" else "Order 1→2"),
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
+                                    fontSize = 11.sp
                                 )
                             }
                         }
 
                         LiquidGlassBox(
                             modifier = Modifier.weight(1f),
-                            cornerRadius = 12.dp,
+                            cornerRadius = 10.dp,
                             tintColor = if (repeatMode == 2) HybridGold else HybridCyan,
                             glassAlpha = 0.24f,
                             onClick = { viewModel.cycleRepeatMode() }
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 10.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
@@ -2073,9 +2073,9 @@ fun MusicPlayerScreen(
                                     imageVector = if (repeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
                                     contentDescription = null,
                                     tint = if (repeatMode == 2) HybridGold else HybridCyan,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = when (repeatMode) {
                                         2 -> if (isHindi) "रिपीट 1" else "Repeat 1"
@@ -2084,7 +2084,7 @@ fun MusicPlayerScreen(
                                     },
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
+                                    fontSize = 11.sp
                                 )
                             }
                         }
@@ -2095,14 +2095,14 @@ fun MusicPlayerScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 380.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .heightIn(max = 310.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     itemsIndexed(activeQueue, key = { idx, item -> "${item.id}_$idx" }) { idx, item ->
                         val isCurrent = item.id == currentTrack?.id
                         LiquidGlassBox(
                             modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 14.dp,
+                            cornerRadius = 11.dp,
                             tintColor = if (isCurrent) HybridEmerald else Color.White,
                             glassAlpha = if (isCurrent) 0.28f else 0.12f,
                             onClick = {
@@ -2113,38 +2113,38 @@ fun MusicPlayerScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                    .padding(start = 7.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = "${idx + 1}",
                                     color = if (isCurrent) HybridEmerald else HybridTextSecondary,
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.width(22.dp)
+                                    fontSize = 10.sp,
+                                    modifier = Modifier.width(18.dp)
                                 )
                                 GuaranteedAlbumArt(
                                     mediaPath = item.path,
                                     title = item.cleanTitle,
                                     isVideo = item.isVideo,
-                                    modifier = Modifier.size(42.dp),
-                                    cornerRadius = 10.dp,
+                                    modifier = Modifier.size(34.dp),
+                                    cornerRadius = 8.dp,
                                     accentColor = if (isCurrent) HybridEmerald else HybridCyan
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
+                                Spacer(modifier = Modifier.width(7.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = item.cleanTitle,
                                         color = if (isCurrent) HybridEmerald else Color.White,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
+                                        fontSize = 12.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = "${item.artist.ifBlank { if (item.isVideo) "Video Song" else "Local Artist" }} • ${item.formattedDuration}",
                                         color = HybridTextSecondary,
-                                        fontSize = 11.sp,
+                                        fontSize = 10.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -2161,7 +2161,7 @@ fun MusicPlayerScreen(
                                         imageVector = Icons.Default.KeyboardArrowUp,
                                         contentDescription = "Move Up",
                                         tint = if (idx > 0) Color.White else Color.White.copy(alpha = 0.2f),
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                                 IconButton(
@@ -2174,7 +2174,7 @@ fun MusicPlayerScreen(
                                         imageVector = Icons.Default.KeyboardArrowDown,
                                         contentDescription = "Move Down",
                                         tint = if (idx < activeQueue.lastIndex) Color.White else Color.White.copy(alpha = 0.2f),
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
@@ -2184,7 +2184,12 @@ fun MusicPlayerScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showUpNextQueueSheet = false }) {
-                    Text(if (isHindi) "बंद करें" else "Close", color = HybridCoralRed, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (isHindi) "बंद करें" else "Close",
+                        color = HybridCoralRed,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp
+                    )
                 }
             }
         )

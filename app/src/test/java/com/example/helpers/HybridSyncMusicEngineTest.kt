@@ -96,5 +96,113 @@ class HybridSyncMusicEngineTest {
         val directIp = HybridSyncMusicEngine.parseQrOrManualInput("192.168.1.45")
         assertNotNull(directIp)
         assertEquals("192.168.1.45", directIp!!.hostIp)
+
+        val hsQr = HybridSyncMusicEngine.parseQrOrManualInput(
+            "HMP1|192.168.43.1|49321|49322|8412|Pixel+DJ|0|HS:Hybrid+Party+5G|HP:pass%23123"
+        )
+        assertNotNull(hsQr)
+        assertEquals("192.168.43.1", hsQr!!.hostIp)
+        assertEquals("Hybrid Party 5G", hsQr.hotspotSsid)
+        assertEquals("pass#123", hsQr.hotspotPass)
+    }
+
+    @Test
+    fun setGuestManualOffsetMs_clampsRangeAndAdjustsParsedSyncPosition() {
+        HybridSyncMusicEngine.setGuestManualOffsetMs(950)
+        assertEquals(500, HybridSyncMusicEngine.guestManualOffsetMs.value)
+
+        HybridSyncMusicEngine.setGuestManualOffsetMs(-950)
+        assertEquals(-500, HybridSyncMusicEngine.guestManualOffsetMs.value)
+
+        HybridSyncMusicEngine.setGuestManualOffsetMs(150)
+        val syncState = HybridSyncMusicEngine.parseSyncLine(
+            "SYNC|t1|Beat|Artist|180000|10000|true|1.0|tok1|${System.currentTimeMillis()}|NORM"
+        ) { "http://192.168.43.1:49322/track/$it" }
+        assertNotNull(syncState)
+        assertTrue(syncState!!.positionMs >= 10_150L)
+
+        HybridSyncMusicEngine.setGuestManualOffsetMs(0)
+        val builtQr = HybridSyncMusicEngine.buildQrPayload()
+        assertTrue(builtQr.startsWith("${HybridSyncMusicEngine.QR_PREFIX}|"))
+        assertNotNull(HybridSyncMusicEngine.parseQrOrManualInput(builtQr))
+    }
+
+    @Test
+    fun stopParty_clearsConnectingAndReconnectingStates() {
+        assertFalse(HybridSyncMusicEngine.isConnecting.value)
+        assertFalse(HybridSyncMusicEngine.isReconnecting.value)
+        assertEquals(SyncPartyRole.IDLE, HybridSyncMusicEngine.role.value)
+    }
+
+    @Test
+    fun wifiTransferEngine_cancelAndResetExecuteCleanly() {
+        WifiDirectTransferEngine.cancelAllActiveTransfers()
+        WifiDirectTransferEngine.resetTransferCancelFlag()
+        val matrix = WifiDirectTransferEngine.generateLiveQrMatrix("HYBRID|Test|192.168.43.1|49218")
+        assertTrue(matrix.isNotEmpty())
+    }
+
+    @Test
+    fun probeOkAndUdpBeacon_roundTripHotspotMetadataAndFilterOwnNode() {
+        val probeLine = HybridSyncMusicEngine.buildProbeOkLine(
+            hostName = "Pixel Host",
+            roomCode = "5521",
+            streamPort = 49322,
+            trackTitle = "Neon Beat",
+            connectedCount = 2,
+            maxGuests = 5,
+            nodeId = "host_node_1",
+            hotspotSsid = "HybridParty_5G",
+            hotspotPass = "pass#7788"
+        )
+        // Own node ID must be ignored
+        val selfProbe = HybridSyncMusicEngine.parseProbeOkLine(
+            resp = probeLine,
+            ip = "192.168.43.1",
+            ctrlPort = 49321,
+            ownNodeId = "host_node_1"
+        )
+        assertEquals(null, selfProbe)
+
+        val remoteProbe = HybridSyncMusicEngine.parseProbeOkLine(
+            resp = probeLine,
+            ip = "192.168.43.1",
+            ctrlPort = 49321,
+            ownNodeId = "guest_node_2"
+        )
+        assertNotNull(remoteProbe)
+        assertEquals("Pixel Host", remoteProbe!!.hostName)
+        assertEquals("5521", remoteProbe.roomCode)
+        assertEquals("Hotspot 5G", remoteProbe.transport)
+        assertEquals("HybridParty_5G", remoteProbe.hotspotSsid)
+        assertEquals("pass#7788", remoteProbe.hotspotPass)
+
+        val beacon = HybridSyncMusicEngine.buildUdpPartyBeacon(
+            roomCode = "5521",
+            hostName = "Pixel Host",
+            ip = "192.168.49.1",
+            ctrlPort = 49321,
+            streamPort = 49322,
+            trackTitle = "Neon Beat",
+            connectedCount = 1,
+            maxGuests = 5,
+            nodeId = "host_node_1",
+            hotspotSsid = "DirectHotspot",
+            hotspotPass = "secret99"
+        )
+        assertEquals(
+            null,
+            HybridSyncMusicEngine.parseUdpPartyBeacon(beacon, "192.168.49.1", ownNodeId = "host_node_1")
+        )
+        val parsedBeacon = HybridSyncMusicEngine.parseUdpPartyBeacon(
+            msg = beacon,
+            resolvedHostIp = "192.168.49.1",
+            ownNodeId = "guest_node_2"
+        )
+        assertNotNull(parsedBeacon)
+        assertEquals("192.168.49.1", parsedBeacon!!.hostIp)
+        assertEquals("DirectHotspot", parsedBeacon.hotspotSsid)
+        assertEquals("secret99", parsedBeacon.hotspotPass)
+        assertEquals("Hotspot 5G", parsedBeacon.transport)
     }
 }

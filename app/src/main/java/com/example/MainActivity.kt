@@ -301,6 +301,10 @@ class MainActivity : ComponentActivity() {
                         controller.isAppearanceLightNavigationBars = false
                         if (currentScreen != ActiveScreen.VideoPlayer) {
                             controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
+                                @Suppress("DEPRECATION")
+                                window.decorView.systemUiVisibility = android.view.View.SYSTEM_UI_FLAG_VISIBLE
+                            }
                         }
                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                             window.isNavigationBarContrastEnforced = false
@@ -329,6 +333,10 @@ class MainActivity : ComponentActivity() {
                     if (notifTarget != null) {
                         pendingNotificationTarget.value = null
                         val activeTrack = viewModel.nowPlaying.value
+                            ?: viewModel.ensureTrackLoadedFromNotificationIfNeeded(
+                                mediaPath = notifTarget.mediaPath,
+                                isBgVideo = notifTarget.isBgVideo
+                            )
                         val isForegroundVideoOpen =
                             navigationStack.lastOrNull() == ActiveScreen.VideoPlayer && activeVideoItem != null
 
@@ -2267,6 +2275,7 @@ private fun BoxScope.HybridFloatingMiniVideoWindow(
                     factory = { ctx ->
                         android.widget.VideoView(ctx).apply {
                             miniVideoViewRef = this
+                            keepScreenOn = true
                             try {
                                 if (video.path.startsWith("content://") ||
                                     video.path.startsWith("http://", ignoreCase = true) ||

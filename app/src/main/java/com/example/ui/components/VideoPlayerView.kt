@@ -590,7 +590,12 @@ fun VideoPlayerView(
         }
     }
     var isSoftwareFallbackActive by remember(videoPath) { mutableStateOf(false) }
+    var preferSoftwareExoCodec by remember(videoPath) { mutableStateOf(false) }
+    var attemptedSoftwareExoFallback by remember(videoPath) { mutableStateOf(false) }
     var softwareFallbackBitmap by remember(videoPath) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var isGestureNavMode by remember {
+        mutableStateOf(SystemNavBarModeHelper.isGestureNavigationEnabled(context, hostView))
+    }
     var isPartialDownloadStream by remember(videoPath) {
         mutableStateOf(
             com.example.data.scanner.DeepMediaScanner.isFileNamePartialDownload(videoPath, null)
@@ -659,8 +664,8 @@ fun VideoPlayerView(
         mutableStateOf(prefs.getBoolean("fav_video_${videoPath.hashCode()}", false))
     }
     var isHardwareDecoderActive by remember(videoPath) { mutableStateOf(true) }
-    LaunchedEffect(isSoftwareFallbackActive) {
-        isHardwareDecoderActive = !isSoftwareFallbackActive
+    LaunchedEffect(isSoftwareFallbackActive, preferSoftwareExoCodec) {
+        isHardwareDecoderActive = !isSoftwareFallbackActive && !preferSoftwareExoCodec
     }
     var showSpeedDialog by remember { mutableStateOf(false) }
 
@@ -1039,31 +1044,36 @@ fun VideoPlayerView(
         Toast.makeText(context, "🔒 Screen Locked — Tap the Lock icon to unlock", Toast.LENGTH_SHORT).show()
     }
 
-    // Auto-hide BOTH system status bar AND 3-button navigation bar consistently during video playback
-    // without flip-flopping flags when controls toggle (prevents 3-button nav bar flashing over player)
-    DisposableEffect(isCurrentlyLandscape, isScreenLocked) {
-        fun applyImmersiveSystemBars() {
-            try {
-                val activity = context as? Activity
-                val window = activity?.window ?: return
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    window.attributes = window.attributes.apply {
-                        layoutInDisplayCutoutMode =
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                            } else {
-                                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                            }
-                    }
+    fun applyNavAndStatusBarPolicy(forceControlsShown: Boolean = showControls) {
+        try {
+            val activity = context as? Activity
+            val window = activity?.window ?: return
+            val gestureNav = SystemNavBarModeHelper.isGestureNavigationEnabled(context, hostView)
+            isGestureNavMode = gestureNav
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                        } else {
+                            android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                        }
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    window.isNavigationBarContrastEnforced = false
-                }
-                val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-                controller.isAppearanceLightStatusBars = false
-                controller.isAppearanceLightNavigationBars = false
-                controller.systemBarsBehavior =
-                    androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = android.graphics.Color.BLACK
+            }
+            val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = false
+            controller.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+
+            if (gestureNav) {
                 controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                     @Suppress("DEPRECATION")
@@ -1076,24 +1086,47 @@ fun VideoPlayerView(
                             or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
                         )
                 }
-            } catch (_: Exception) {
+            } else {
+                // 3-Button / 2-Button system navigation: always keep the bottom 3 buttons accessible & unhidden
+                controller.show(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
+                if (!forceControlsShown || isScreenLocked) {
+                    controller.hide(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+                } else {
+                    controller.show(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+                }
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                    @Suppress("DEPRECATION")
+                    window.decorView.systemUiVisibility = (
+                        android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                            or android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                        )
+                }
             }
+        } catch (_: Exception) {
         }
+    }
 
-        applyImmersiveSystemBars()
+    // Observe live Android system navigation bar mode changes (Gesture <-> 3-Button)
+    DisposableEffect(context, hostView) {
+        val disposeNavObserver = SystemNavBarModeHelper.registerNavModeObserver(context) {
+            applyNavAndStatusBarPolicy()
+        }
+        onDispose { disposeNavObserver() }
+    }
 
+    // Apply Navigation Bar Policy (Hide on Gesture Nav, Keep 3-Button Nav Accessible)
+    DisposableEffect(isCurrentlyLandscape, isScreenLocked, isGestureNavMode) {
+        applyNavAndStatusBarPolicy()
         onDispose { }
     }
 
-    // Keep screen awake while video is actively playing (covers software fallback & standard mode)
-    DisposableEffect(isPlaying) {
+    // Keep screen continuously awake across the ENTIRE VideoPlayerView session (prevents OEM Off-Screen Guard / Screen Timeout mid-video)
+    DisposableEffect(Unit) {
         val activity = context as? Activity
         try {
-            if (isPlaying) {
-                activity?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            } else {
-                activity?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            }
+            activity?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } catch (_: Exception) {
         }
         onDispose {
@@ -1176,18 +1209,9 @@ fun VideoPlayerView(
         }
     }
 
-    // Re-enforce Immersive Sticky system bar hiding whenever controls hide or screen locks
-    LaunchedEffect(showControls, isScreenLocked) {
-        if (!showControls || isScreenLocked) {
-            try {
-                val window = (context as? Activity)?.window ?: return@LaunchedEffect
-                val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-                controller.systemBarsBehavior =
-                    androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            } catch (_: Exception) {
-            }
-        }
+    // Enforce Gesture-Nav Immersive vs 3-Button Visible behavior whenever controls toggle or screen locks
+    LaunchedEffect(showControls, isScreenLocked, isGestureNavMode) {
+        applyNavAndStatusBarPolicy(forceControlsShown = showControls)
     }
 
     // Auto-clear transient gesture / zoom / step overlay pills cleanly
@@ -1465,137 +1489,244 @@ fun VideoPlayerView(
         }
     }
 
-    // Universal Software Frame-Stream Fallback for Partial/Incomplete Downloads & 8K/4K/2K codecs
+    // Universal Software Frame + Synced Audio Fallback for 8K/4K/2K codecs (e.g. 8K on 4K-capped Realme 6) & Partial Downloads
     LaunchedEffect(isSoftwareFallbackActive, videoPath) {
         if (isSoftwareFallbackActive) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val retriever = android.media.MediaMetadataRetriever()
-                var pfd: android.os.ParcelFileDescriptor? = null
-                try {
-                    if (videoPath.startsWith("content://")) {
-                        pfd = context.contentResolver.openFileDescriptor(Uri.parse(videoPath), "r")
-                        if (pfd != null) {
-                            retriever.setDataSource(pfd.fileDescriptor)
-                        } else {
-                            retriever.setDataSource(context, Uri.parse(videoPath))
+            var companionAudioExo: ExoPlayer? = null
+            var companionAudioReady = false
+            val swSourceUri = when {
+                isNetworkStream ||
+                    videoPath.startsWith("content://") ||
+                    videoPath.startsWith("android.resource://") -> Uri.parse(videoPath)
+                else -> {
+                    val f = File(videoPath)
+                    if (f.exists()) Uri.fromFile(f) else Uri.parse(videoPath)
+                }
+            }
+            try {
+                val startAudioAtMs = maxOf(currentPosMs, latestKnownPositionMs, initialPositionMs).coerceAtLeast(0L)
+                val audioOnlyRenderers = HybridMediaEngineFactory.createAudioRenderersFactory(
+                    context = context,
+                    stereoProcessor = null,
+                    preferSoftwareAudio = false
+                )
+                val audioMediaFactory = DefaultMediaSourceFactory(
+                    DefaultDataSource.Factory(context),
+                    HybridMediaEngineFactory.createUniversalExtractorsFactory()
+                )
+                val audioExo = ExoPlayer.Builder(context, audioOnlyRenderers)
+                    .setMediaSourceFactory(audioMediaFactory)
+                    .setAudioAttributes(
+                        Media3AudioAttributes.Builder()
+                            .setUsage(C.USAGE_MEDIA)
+                            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                            .build(),
+                        true
+                    )
+                    .setHandleAudioBecomingNoisy(true)
+                    .setWakeMode(C.WAKE_MODE_LOCAL)
+                    .build().apply {
+                        trackSelectionParameters = trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                            .build()
+                        addListener(object : Player.Listener {
+                            override fun onPlaybackStateChanged(playbackState: Int) {
+                                if (playbackState == Player.STATE_READY) {
+                                    companionAudioReady = true
+                                }
+                            }
+                        })
+                        setMediaItem(Media3MediaItem.fromUri(swSourceUri))
+                        if (startAudioAtMs > 0L) {
+                            seekTo(startAudioAtMs)
                         }
-                    } else if (isNetworkStream) {
-                        retriever.setDataSource(videoPath, streamNetworkHeaders)
-                    } else {
-                        val rawFile = File(videoPath)
-                        if (rawFile.exists()) {
-                            pfd = android.os.ParcelFileDescriptor.open(rawFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
-                            retriever.setDataSource(pfd.fileDescriptor, 0L, rawFile.length().coerceAtLeast(1L))
+                        volume = if (isMuted || volumePercent == 0) 0f else 1f
+                        runCatching { setPlaybackSpeed(playbackSpeed.coerceIn(0.25f, 4.0f)) }
+                        prepare()
+                        playWhenReady = isPlaying
+                    }
+                companionAudioExo = audioExo
+            } catch (_: Throwable) {
+            }
+
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    var pfd: android.os.ParcelFileDescriptor? = null
+                    try {
+                        if (videoPath.startsWith("content://")) {
+                            pfd = context.contentResolver.openFileDescriptor(Uri.parse(videoPath), "r")
+                            if (pfd != null) {
+                                retriever.setDataSource(pfd.fileDescriptor)
+                            } else {
+                                retriever.setDataSource(context, Uri.parse(videoPath))
+                            }
+                        } else if (isNetworkStream) {
+                            retriever.setDataSource(videoPath, streamNetworkHeaders)
                         } else {
-                            retriever.setDataSource(videoPath)
+                            val rawFile = File(videoPath)
+                            if (rawFile.exists()) {
+                                pfd = android.os.ParcelFileDescriptor.open(rawFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                                retriever.setDataSource(pfd.fileDescriptor, 0L, rawFile.length().coerceAtLeast(1L))
+                            } else {
+                                retriever.setDataSource(videoPath)
+                            }
                         }
-                    }
-                    val probedPlayable = if (partialPlayableDurationMs >= 1000L) {
-                        partialPlayableDurationMs
-                    } else {
-                        probePlayableDurationFromFd(context, videoPath)
-                    }
-                    val durStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    val metaDur = durStr?.toLongOrNull() ?: 0L
-                    val dur = when {
-                        isPartialDownloadStream && probedPlayable >= 1000L -> probedPlayable
-                        probedPlayable in 1000L until (metaDur - 3000L) -> probedPlayable
-                        metaDur >= 1000L -> metaDur
-                        probedPlayable >= 1000L -> probedPlayable
-                        else -> totalDurationMs.coerceAtLeast(2000L)
-                    }
-                    totalDurationMs = dur
-                    val vw = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
-                    val vh = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
-                    nativeVideoWidth = vw
-                    nativeVideoHeight = vh
-
-                    val scaleRatio = minOf(854f / vw.coerceAtLeast(1), 480f / vh.coerceAtLeast(1), 1f)
-                    val targetW = (vw * scaleRatio).toInt().coerceAtLeast(320)
-                    val targetH = (vh * scaleRatio).toInt().coerceAtLeast(180)
-
-                    val startAtMs = currentPosMs.coerceIn(0L, dur)
-                    val firstBmp = try {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                            retriever.getScaledFrameAtTime(startAtMs * 1000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, targetW, targetH)
-                                ?: retriever.getFrameAtTime(startAtMs * 1000L)
+                        val probedPlayable = if (partialPlayableDurationMs >= 1000L) {
+                            partialPlayableDurationMs
                         } else {
-                            retriever.getFrameAtTime(startAtMs * 1000L)
+                            probePlayableDurationFromFd(context, videoPath)
                         }
-                    } catch (_: Exception) {
-                        null
-                    }
-                    if (firstBmp != null) {
-                        softwareFallbackBitmap = firstBmp
-                    }
+                        val durStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        val metaDur = durStr?.toLongOrNull() ?: 0L
+                        val dur = when {
+                            isPartialDownloadStream && probedPlayable >= 1000L -> probedPlayable
+                            probedPlayable in 1000L until (metaDur - 3000L) -> probedPlayable
+                            metaDur >= 1000L -> metaDur
+                            probedPlayable >= 1000L -> probedPlayable
+                            else -> totalDurationMs.coerceAtLeast(2000L)
+                        }
+                        totalDurationMs = dur
+                        val vw = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
+                        val vh = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
+                        nativeVideoWidth = vw
+                        nativeVideoHeight = vh
 
-                    var consecutiveNullFrames = 0
-                    var lastTickMs = System.currentTimeMillis()
-                    while (isSoftwareFallbackActive) {
-                        if (isPlaying && !isUserScrubbing) {
-                            val now = System.currentTimeMillis()
-                            val rawDelta = (now - lastTickMs).coerceIn(16L, 250L)
-                            val elapsed = (rawDelta * playbackSpeed).toLong().coerceIn(8L, 2000L)
-                            lastTickMs = now
-                            val effectiveMax = if (partialPlayableDurationMs >= 1000L) partialPlayableDurationMs else totalDurationMs
-                            val nextPos = currentPosMs + elapsed
-                            if (nextPos >= effectiveMax) {
+                        // Adaptive preview scale: lighter on 8K streams so frame extraction runs fluidly on Helio G90T
+                        val isEightK = HybridMediaEngineFactory.isEightKOrHigher(vw, vh)
+                        val maxTargetW = if (isEightK) 640f else 854f
+                        val maxTargetH = if (isEightK) 360f else 480f
+                        val scaleRatio = minOf(maxTargetW / vw.coerceAtLeast(1), maxTargetH / vh.coerceAtLeast(1), 1f)
+                        val targetW = (vw * scaleRatio).toInt().coerceAtLeast(320)
+                        val targetH = (vh * scaleRatio).toInt().coerceAtLeast(180)
+
+                        val startAtMs = currentPosMs.coerceIn(0L, dur)
+                        val firstBmp = try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                retriever.getScaledFrameAtTime(startAtMs * 1000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, targetW, targetH)
+                                    ?: retriever.getFrameAtTime(startAtMs * 1000L)
+                            } else {
+                                retriever.getFrameAtTime(startAtMs * 1000L)
+                            }
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (firstBmp != null) {
+                            softwareFallbackBitmap = firstBmp
+                        }
+
+                        var consecutiveNullFrames = 0
+                        var lastTickMs = System.currentTimeMillis()
+                        while (isSoftwareFallbackActive) {
+                            val activeAudio = companionAudioExo
+                            val playingNow = isPlaying
+                            val scrubbingNow = isUserScrubbing
+                            val speedNow = playbackSpeed.coerceIn(0.25f, 4.0f)
+                            val desiredVol = if (isMuted || volumePercent == 0) 0f else 1f
+                            var syncedAudioPosMs: Long? = null
+
+                            if (activeAudio != null) {
                                 withContext(Dispatchers.Main) {
-                                    handleVideoCompletion()
+                                    runCatching {
+                                        activeAudio.volume = desiredVol
+                                        if (kotlin.math.abs(activeAudio.playbackParameters.speed - speedNow) > 0.05f) {
+                                            activeAudio.setPlaybackSpeed(speedNow)
+                                        }
+                                        val audioPos = activeAudio.currentPosition.coerceAtLeast(0L)
+                                        if (playingNow && !scrubbingNow) {
+                                            if (!activeAudio.isPlaying && activeAudio.playbackState == Player.STATE_READY) {
+                                                activeAudio.play()
+                                            }
+                                            if (companionAudioReady && kotlin.math.abs(audioPos - currentPosMs) > 900L) {
+                                                activeAudio.seekTo(currentPosMs)
+                                            } else if (companionAudioReady) {
+                                                syncedAudioPosMs = audioPos
+                                            }
+                                        } else {
+                                            if (activeAudio.isPlaying) {
+                                                activeAudio.pause()
+                                            }
+                                            if (scrubbingNow && companionAudioReady && kotlin.math.abs(audioPos - currentPosMs) > 400L) {
+                                                activeAudio.seekTo(currentPosMs)
+                                            }
+                                        }
+                                    }
                                 }
-                                consecutiveNullFrames = 0
-                            } else {
-                                currentPosMs = nextPos
-                                latestKnownPositionMs = nextPos
                             }
-                            val frameBmp = try {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                                    retriever.getScaledFrameAtTime(
-                                        currentPosMs * 1000L,
-                                        android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                                        targetW,
-                                        targetH
-                                    ) ?: retriever.getFrameAtTime(currentPosMs * 1000L)
-                                } else {
-                                    retriever.getFrameAtTime(
-                                        currentPosMs * 1000L,
-                                        android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-                                    ) ?: retriever.getFrameAtTime(currentPosMs * 1000L)
-                                }
-                            } catch (_: Exception) {
-                                null
-                            }
-                            if (frameBmp != null) {
-                                softwareFallbackBitmap = frameBmp
-                                consecutiveNullFrames = 0
-                            } else {
-                                consecutiveNullFrames++
-                                if (isPartialDownloadStream && consecutiveNullFrames >= 8 && currentPosMs >= 1500L) {
-                                    partialPlayableDurationMs = currentPosMs.coerceAtLeast(1000L)
-                                    totalDurationMs = partialPlayableDurationMs
+
+                            if (playingNow && !scrubbingNow) {
+                                val now = System.currentTimeMillis()
+                                val rawDelta = (now - lastTickMs).coerceIn(16L, 250L)
+                                val elapsed = (rawDelta * speedNow).toLong().coerceIn(8L, 2000L)
+                                lastTickMs = now
+                                val effectiveMax = if (partialPlayableDurationMs >= 1000L) partialPlayableDurationMs else totalDurationMs
+                                val nextPos = syncedAudioPosMs ?: (currentPosMs + elapsed)
+                                if (nextPos >= effectiveMax) {
                                     withContext(Dispatchers.Main) {
-                                        pauseVideoPlayback()
-                                        incompleteRecoveryMessage =
-                                            "Reached downloaded limit (${formatVideoTime(currentPosMs)}). Tap Skip +15s or Retry."
+                                        handleVideoCompletion()
                                     }
                                     consecutiveNullFrames = 0
+                                } else {
+                                    currentPosMs = nextPos
+                                    latestKnownPositionMs = nextPos
                                 }
+                                val frameBmp = try {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                        retriever.getScaledFrameAtTime(
+                                            currentPosMs * 1000L,
+                                            android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                            targetW,
+                                            targetH
+                                        ) ?: retriever.getFrameAtTime(currentPosMs * 1000L)
+                                    } else {
+                                        retriever.getFrameAtTime(
+                                            currentPosMs * 1000L,
+                                            android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                                        ) ?: retriever.getFrameAtTime(currentPosMs * 1000L)
+                                    }
+                                } catch (_: Exception) {
+                                    null
+                                }
+                                if (frameBmp != null) {
+                                    softwareFallbackBitmap = frameBmp
+                                    consecutiveNullFrames = 0
+                                } else {
+                                    consecutiveNullFrames++
+                                    if (isPartialDownloadStream && consecutiveNullFrames >= 8 && currentPosMs >= 1500L) {
+                                        partialPlayableDurationMs = currentPosMs.coerceAtLeast(1000L)
+                                        totalDurationMs = partialPlayableDurationMs
+                                        withContext(Dispatchers.Main) {
+                                            pauseVideoPlayback()
+                                            incompleteRecoveryMessage =
+                                                "Reached downloaded limit (${formatVideoTime(currentPosMs)}). Tap Skip +15s or Retry."
+                                        }
+                                        consecutiveNullFrames = 0
+                                    }
+                                }
+                                delay(if (isEightK) 42L else 50L)
+                            } else {
+                                lastTickMs = System.currentTimeMillis()
+                                delay(120L)
                             }
-                            delay(55L)
-                        } else {
-                            lastTickMs = System.currentTimeMillis()
-                            delay(120L)
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        try {
+                            retriever.release()
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            pfd?.close()
+                        } catch (_: Exception) {
                         }
                     }
-                } catch (_: Exception) {
-                } finally {
-                    try {
-                        retriever.release()
-                    } catch (_: Exception) {
-                    }
-                    try {
-                        pfd?.close()
-                    } catch (_: Exception) {
+                }
+            } finally {
+                withContext(Dispatchers.Main) {
+                    runCatching {
+                        companionAudioExo?.stop()
+                        companionAudioExo?.release()
                     }
                 }
             }
@@ -1643,6 +1774,10 @@ fun VideoPlayerView(
                     }
                 }
                 androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    runCatching {
+                        activity?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                    applyNavAndStatusBarPolicy()
                     if (latestKnownPositionMs > 0L && getEffectiveCurrentPositionMs() < latestKnownPositionMs - 1500L) {
                         seekVideoToMs(latestKnownPositionMs)
                     }
@@ -1877,8 +2012,8 @@ fun VideoPlayerView(
         val configOrientation = currentConfig.orientation
         val configWidthDp = currentConfig.screenWidthDp
         val configHeightDp = currentConfig.screenHeightDp
-        key(videoPath, streamRetryNonce) {
-            val sessionHandles = remember(videoPath, streamRetryNonce) { VideoSessionHandles() }
+        key(videoPath, streamRetryNonce, preferSoftwareExoCodec) {
+            val sessionHandles = remember(videoPath, streamRetryNonce, preferSoftwareExoCodec) { VideoSessionHandles() }
             DisposableEffect(sessionHandles) {
                 onDispose {
                     val relExo = sessionHandles.exoPlayer
@@ -1923,9 +2058,11 @@ fun VideoPlayerView(
                             }
                         }
                     }.apply {
+                        keepScreenOn = true
                         setBackgroundColor(android.graphics.Color.BLACK)
                         // Layer 1: Zero-copy Hardware Composer SurfaceView for ultra-smooth 8K/4K/2K/1080p/720p/480p playback
                         val hwSurface = FullScreenStudioSurfaceView(ctx).apply {
+                            keepScreenOn = true
                             hwSurfaceViewRef = this
                             sessionHandles.hwSurfaceView = this
                             visibility = if (requiresTextureFxLayer) android.view.View.GONE else android.view.View.VISIBLE
@@ -1937,6 +2074,7 @@ fun VideoPlayerView(
                         }
                         // Layer 2: TextureView effects layer (used only when Mirror Flip or RenderEffect Color Filter is active)
                         val customVideoView = FullScreenStudioVideoView(ctx).apply {
+                            keepScreenOn = true
                             val targetTextureView = this
                             videoViewRef = this
                             sessionHandles.textureView = this
@@ -2204,11 +2342,13 @@ fun VideoPlayerView(
                                         .setConnectTimeoutMs(12_000)
                                         .setReadTimeoutMs(15_000)
                                     val dataSourceFactory = DefaultDataSource.Factory(ctx, httpFactory)
-                                    val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
-                                    // Primary Zero-Copy Hardware ExoPlayer Engine (480p / 720p / 1080p / 2K / 4K / 8K UHD)
-                                    val renderersFactory = DefaultRenderersFactory(ctx)
-                                        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-                                        .setEnableDecoderFallback(true)
+                                    val extractorsFactory = HybridMediaEngineFactory.createUniversalExtractorsFactory()
+                                    val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+                                    // Dual HW+SW ExoPlayer Engine (480p / 720p / 1080p / 2K / 4K / 8K UHD + All Codecs)
+                                    val renderersFactory = HybridMediaEngineFactory.createVideoRenderersFactory(
+                                        context = ctx,
+                                        preferSoftwareVideo = preferSoftwareExoCodec
+                                    )
                                     val trackSelector = DefaultTrackSelector(ctx).apply {
                                         setParameters(
                                             buildUponParameters()
@@ -2444,6 +2584,27 @@ fun VideoPlayerView(
                                                 currentPosMs,
                                                 latestKnownPositionMs
                                             )
+                                            // Tier 2: Immediate Hot-Retry in ExoPlayer using Software MediaCodec (e.g., 8K on 4K-capped HW like Realme 6!)
+                                            if (!preferSoftwareExoCodec &&
+                                                !attemptedSoftwareExoFallback &&
+                                                HybridMediaEngineFactory.isDecoderOrFormatError(error)
+                                            ) {
+                                                attemptedSoftwareExoFallback = true
+                                                latestKnownPositionMs = lastGoodPos
+                                                currentPosMs = lastGoodPos
+                                                gestureOverlayText = "SW Codec Engine • Full Audio"
+                                                try {
+                                                    exo.clearVideoSurfaceView(hwSurface)
+                                                    exo.clearVideoTextureView(targetTextureView)
+                                                    exo.release()
+                                                } catch (_: Exception) {
+                                                }
+                                                if (exoPlayerRef === exo) exoPlayerRef = null
+                                                if (sessionHandles.exoPlayer === exo) sessionHandles.exoPlayer = null
+                                                preferSoftwareExoCodec = true
+                                                return
+                                            }
+
                                             val effectiveDur = maxOf(
                                                 exo.duration.takeIf { it > 0L } ?: 0L,
                                                 totalDurationMs
@@ -2487,14 +2648,9 @@ fun VideoPlayerView(
                                                 incompleteRecoveryMessage = null
                                                 return
                                             }
-                                            if (lastGoodPos == 0L) {
-                                                isSoftwareFallbackActive = true
-                                                isPlaying = true
-                                            } else {
-                                                isPlaying = false
-                                                incompleteRecoveryMessage =
-                                                    "Damaged or incomplete section at ${formatVideoTime(lastGoodPos)}. Tap Skip +15s to move forward."
-                                            }
+                                            // Tier 4: Switch seamlessly to SW Frame + Synced Audio Mode so 8K / unsupported codecs always play!
+                                            isSoftwareFallbackActive = true
+                                            isPlaying = true
                                         }
                                     })
 
@@ -3309,31 +3465,27 @@ fun VideoPlayerView(
                     )
 
                     val isTightPortraitBar = !isCurrentlyLandscape && !isCompactSplitWindow
-                    val topHitSize = when {
-                        isCompactSplitWindow -> 34.dp
-                        isTightPortraitBar -> 34.dp
-                        else -> 40.dp
-                    }
+                    val topHitSize = 48.dp
                     val topVisualSize = when {
-                        isCompactSplitWindow -> 28.dp
+                        isCompactSplitWindow -> 26.dp
                         isTightPortraitBar -> 28.dp
                         else -> 34.dp
                     }
                     val topIconSize = when {
-                        isCompactSplitWindow -> 15.dp
-                        isTightPortraitBar -> 15.5.dp
+                        isCompactSplitWindow -> 14.dp
+                        isTightPortraitBar -> 15.dp
                         else -> 18.dp
                     }
-                    // Thicker / bolder top-right 4 cluster icons (Headphones, Audio Track, Queue, 3-Dot)
+                    // Top-right 5 cluster icons: Headphones, Audio Track, Queue, Subtitles, 3-Dot
                     val topRightVisualSize = when {
-                        isCompactSplitWindow -> 32.dp
-                        isTightPortraitBar -> 33.dp
-                        else -> 40.dp
+                        isCompactSplitWindow -> 28.dp
+                        isTightPortraitBar -> 30.dp
+                        else -> 38.dp
                     }
                     val topRightIconSize = when {
-                        isCompactSplitWindow -> 18.dp
-                        isTightPortraitBar -> 18.5.dp
-                        else -> 22.dp
+                        isCompactSplitWindow -> 15.5.dp
+                        isTightPortraitBar -> 16.5.dp
+                        else -> 21.dp
                     }
                     // TOP BAR (Pointer-shielded, cutout-safe on both landscape orientations)
                     Row(
@@ -3369,8 +3521,8 @@ fun VideoPlayerView(
                             .statusBarsPadding()
                             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                             .padding(
-                                horizontal = if (isCompactSplitWindow) 8.dp else 12.dp,
-                                vertical = if (isCompactSplitWindow) 4.dp else 8.dp
+                                horizontal = if (isCompactSplitWindow) 6.dp else 10.dp,
+                                vertical = if (isCompactSplitWindow) 4.dp else 6.dp
                             ),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -3387,17 +3539,17 @@ fun VideoPlayerView(
                             }
                         )
 
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(if (isTightPortraitBar) 2.dp else 6.dp))
 
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(end = 6.dp)
+                                .padding(end = 4.dp)
                         ) {
                             Text(
                                 text = displayTitle,
                                 color = Color.White,
-                                fontSize = if (isCompactSplitWindow) 13.sp else 15.5.sp,
+                                fontSize = if (isCompactSplitWindow) 12.5.sp else if (isTightPortraitBar) 14.sp else 15.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -3407,40 +3559,48 @@ fun VideoPlayerView(
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 if (resBadge.isNotBlank()) {
                                     Text(
                                         text = "$resBadge • ${nativeVideoWidth}×${nativeVideoHeight}",
                                         color = Color.White.copy(alpha = 0.88f),
-                                        fontSize = 10.5.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1
                                     )
                                 }
                                 if (isSoftwareFallbackActive) {
                                     Text(
-                                        text = "SW Frame Mode",
+                                        text = "SW Frame+Audio",
                                         color = Color.White.copy(alpha = 0.90f),
-                                        fontSize = 11.sp,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1
+                                    )
+                                } else if (preferSoftwareExoCodec) {
+                                    Text(
+                                        text = "SW Codec",
+                                        color = Color.White.copy(alpha = 0.90f),
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1
                                     )
                                 }
                                 if (playbackSpeed != 1.0f) {
                                     Text(
-                                        text = "${playbackSpeed}x Speed",
+                                        text = "${playbackSpeed}x",
                                         color = Color.White.copy(alpha = 0.92f),
-                                        fontSize = 11.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1
                                     )
                                 }
                                 if (sleepAtEndOfVideo) {
                                     Text(
-                                        text = "Sleep: End of Video",
+                                        text = "Sleep: End",
                                         color = Color.White.copy(alpha = 0.88f),
-                                        fontSize = 11.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1
                                     )
@@ -3448,7 +3608,7 @@ fun VideoPlayerView(
                                     Text(
                                         text = "Sleep ${formatVideoTime(videoSleepRemainingSeconds * 1000L)}",
                                         color = Color.White.copy(alpha = 0.88f),
-                                        fontSize = 11.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1
                                     )
@@ -3456,69 +3616,88 @@ fun VideoPlayerView(
                             }
                         }
 
-                        // Background Audio Quick Icon (Emphasized thicker border & larger icon)
-                        CinemaHudCircleButton(
-                            icon = Icons.Default.Headphones,
-                            contentDescription = "Background Audio",
-                            hitSize = topHitSize,
-                            visualSize = topRightVisualSize,
-                            iconSize = topRightIconSize,
-                            borderWidth = 1.9.dp,
-                            emphasized = true,
-                            onClick = {
-                                val pos = getEffectiveCurrentPositionMs().takeIf { it > 0L } ?: latestKnownPositionMs
-                                onProgressUpdate(pos)
-                                Toast.makeText(
-                                    context,
-                                    "Background Video Audio Active • Continues with screen off!",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                                if (onBackgroundAudioPlayWithPosition != null) {
-                                    onBackgroundAudioPlayWithPosition(pos, playbackSpeed)
-                                } else {
-                                    onBackgroundAudioPlay()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(if (isTightPortraitBar || isCompactSplitWindow) (-10).dp else 0.dp)
+                        ) {
+                            // Background Audio Quick Icon
+                            CinemaHudCircleButton(
+                                icon = Icons.Default.Headphones,
+                                contentDescription = "Background Audio",
+                                hitSize = topHitSize,
+                                visualSize = topRightVisualSize,
+                                iconSize = topRightIconSize,
+                                borderWidth = 1.8.dp,
+                                emphasized = true,
+                                onClick = {
+                                    val pos = getEffectiveCurrentPositionMs().takeIf { it > 0L } ?: latestKnownPositionMs
+                                    onProgressUpdate(pos)
+                                    Toast.makeText(
+                                        context,
+                                        "Background Video Audio Active • Continues with screen off!",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    if (onBackgroundAudioPlayWithPosition != null) {
+                                        onBackgroundAudioPlayWithPosition(pos, playbackSpeed)
+                                    } else {
+                                        onBackgroundAudioPlay()
+                                    }
                                 }
-                            }
-                        )
+                            )
 
-                        // Audio Track / Language Switcher Quick Icon
-                        CinemaHudCircleButton(
-                            icon = Icons.Default.Audiotrack,
-                            contentDescription = "Audio Language",
-                            hitSize = topHitSize,
-                            visualSize = topRightVisualSize,
-                            iconSize = topRightIconSize,
-                            borderWidth = 1.9.dp,
-                            emphasized = true,
-                            modifier = Modifier.testTag("video_top_audio_lang_btn"),
-                            onClick = { showAudioTrackDialog = true }
-                        )
+                            // Audio Track / Language Switcher Quick Icon
+                            CinemaHudCircleButton(
+                                icon = Icons.Default.Audiotrack,
+                                contentDescription = "Audio Language",
+                                hitSize = topHitSize,
+                                visualSize = topRightVisualSize,
+                                iconSize = topRightIconSize,
+                                borderWidth = 1.8.dp,
+                                emphasized = true,
+                                modifier = Modifier.testTag("video_top_audio_lang_btn"),
+                                onClick = { showAudioTrackDialog = true }
+                            )
 
-                        // Video Playing Queue Quick Icon
-                        CinemaHudCircleButton(
-                            icon = Icons.AutoMirrored.Filled.PlaylistPlay,
-                            contentDescription = "Playing Queue",
-                            hitSize = topHitSize,
-                            visualSize = topRightVisualSize,
-                            iconSize = topRightIconSize,
-                            borderWidth = 1.9.dp,
-                            emphasized = true,
-                            modifier = Modifier.testTag("video_top_queue_btn"),
-                            onClick = { showQueueDialog = true }
-                        )
+                            // Video Playing Queue Quick Icon
+                            CinemaHudCircleButton(
+                                icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                                contentDescription = "Playing Queue",
+                                hitSize = topHitSize,
+                                visualSize = topRightVisualSize,
+                                iconSize = topRightIconSize,
+                                borderWidth = 1.8.dp,
+                                emphasized = true,
+                                modifier = Modifier.testTag("video_top_queue_btn"),
+                                onClick = { showQueueDialog = true }
+                            )
 
-                        // 3-Dot Player Menu
-                        CinemaHudCircleButton(
-                            icon = Icons.Default.MoreVert,
-                            contentDescription = "More Options",
-                            hitSize = topHitSize,
-                            visualSize = topRightVisualSize,
-                            iconSize = topRightIconSize,
-                            borderWidth = 1.9.dp,
-                            emphasized = true,
-                            modifier = Modifier.testTag("video_top_more_btn"),
-                            onClick = { showThreeDotSheet = true }
-                        )
+                            // Subtitles / CC Quick Icon right beside 3-Dot
+                            CinemaHudCircleButton(
+                                icon = Icons.Default.Subtitles,
+                                contentDescription = "Subtitles",
+                                hitSize = topHitSize,
+                                visualSize = topRightVisualSize,
+                                iconSize = topRightIconSize,
+                                borderWidth = 1.8.dp,
+                                active = subtitlesEnabled,
+                                emphasized = true,
+                                modifier = Modifier.testTag("video_top_subtitle_btn"),
+                                onClick = { showSubtitleDialog = true }
+                            )
+
+                            // 3-Dot Player Menu
+                            CinemaHudCircleButton(
+                                icon = Icons.Default.MoreVert,
+                                contentDescription = "More Options",
+                                hitSize = topHitSize,
+                                visualSize = topRightVisualSize,
+                                iconSize = topRightIconSize,
+                                borderWidth = 1.8.dp,
+                                emphasized = true,
+                                modifier = Modifier.testTag("video_top_more_btn"),
+                                onClick = { showThreeDotSheet = true }
+                            )
+                        }
                     }
 
                     // CENTER PLAY / PAUSE, -10s / +10s SEEK, PREV / NEXT (Lighter Translucent Cinema Glass)
@@ -4039,19 +4218,19 @@ fun VideoPlayerView(
                     }
                 ) {
                     val panelShape = if (isCurrentlyLandscape) {
-                        RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp, topEnd = 0.dp, bottomEnd = 0.dp)
+                        RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 0.dp, bottomEnd = 0.dp)
                     } else {
-                        RoundedCornerShape(24.dp)
+                        RoundedCornerShape(18.dp)
                     }
                     Surface(
                         modifier = (if (isCurrentlyLandscape) {
                             Modifier
-                                .widthIn(min = 320.dp, max = 390.dp)
+                                .widthIn(min = 276.dp, max = 335.dp)
                                 .fillMaxHeight()
                         } else {
                             Modifier
                                 .fillMaxWidth()
-                                .widthIn(max = 460.dp)
+                                .widthIn(max = 390.dp)
                         }).clickable(
                             interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                             indication = null,
@@ -4059,12 +4238,12 @@ fun VideoPlayerView(
                         ),
                         shape = panelShape,
                         color = Color(0x46060A12),
-                        border = BorderStroke(1.1.dp, Color.White.copy(alpha = 0.48f)),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.48f)),
                         shadowElevation = 0.dp
                     ) {
                         Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             // Header
                             Row(
@@ -4075,43 +4254,43 @@ fun VideoPlayerView(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Box(
                                         modifier = Modifier
-                                            .size(32.dp)
+                                            .size(26.dp)
                                             .clip(CircleShape)
                                             .background(Color(0x26FFFFFF))
-                                            .border(1.1.dp, Color.White.copy(alpha = 0.72f), CircleShape),
+                                            .border(1.dp, Color.White.copy(alpha = 0.72f), CircleShape),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Tune,
                                             contentDescription = null,
                                             tint = Color.White,
-                                            modifier = Modifier.size(17.dp)
+                                            modifier = Modifier.size(14.dp)
                                         )
                                     }
-                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Spacer(modifier = Modifier.width(7.dp))
                                     Text(
                                         text = "Player Studio Tools",
                                         color = Color.White,
                                         fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 16.sp
+                                        fontSize = 13.5.sp
                                     )
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     if (sleepAtEndOfVideo || videoSleepRemainingSeconds > 0) {
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(50))
                                                 .background(Color(0x28FFFFFF))
-                                                .border(1.dp, Color.White.copy(alpha = 0.78f), RoundedCornerShape(50))
-                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                                .border(0.9.dp, Color.White.copy(alpha = 0.78f), RoundedCornerShape(50))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
                                         ) {
                                             Text(
                                                 text = if (sleepAtEndOfVideo) "End of Video" else formatVideoTime(videoSleepRemainingSeconds * 1000L),
                                                 color = Color.White,
-                                                fontSize = 11.sp,
+                                                fontSize = 9.5.sp,
                                                 fontWeight = FontWeight.ExtraBold
                                             )
                                         }
@@ -4121,7 +4300,7 @@ fun VideoPlayerView(
                                             imageVector = Icons.Default.Close,
                                             contentDescription = "Close Studio Tools",
                                             tint = Color.White,
-                                            modifier = Modifier.size(20.dp)
+                                            modifier = Modifier.size(17.dp)
                                         )
                                     }
                                 }
@@ -4132,46 +4311,46 @@ fun VideoPlayerView(
                                     .fillMaxWidth()
                                     .then(
                                         if (isCurrentlyLandscape) Modifier.weight(1f)
-                                        else Modifier.heightIn(max = 460.dp)
+                                        else Modifier.heightIn(max = 430.dp)
                                     )
                                     .verticalScroll(androidx.compose.foundation.rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                // 1. SLEEP TIMER (Pure White Translucent Glass)
+                                // 1. SLEEP TIMER (Compact Pure White Translucent Glass)
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(Color(0x3405080F))
-                                        .border(1.dp, Color.White.copy(alpha = 0.34f), RoundedCornerShape(16.dp))
-                                        .padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        .border(0.9.dp, Color.White.copy(alpha = 0.34f), RoundedCornerShape(12.dp))
+                                        .padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Box(
                                             modifier = Modifier
-                                                .size(26.dp)
+                                                .size(20.dp)
                                                 .clip(CircleShape)
                                                 .background(Color(0x24FFFFFF))
-                                                .border(0.9.dp, Color.White.copy(alpha = 0.62f), CircleShape),
+                                                .border(0.8.dp, Color.White.copy(alpha = 0.62f), CircleShape),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
                                                 Icons.Default.Bedtime,
                                                 contentDescription = null,
                                                 tint = Color.White,
-                                                modifier = Modifier.size(15.dp)
+                                                modifier = Modifier.size(12.dp)
                                             )
                                         }
-                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = when {
-                                                sleepAtEndOfVideo -> "Sleep Timer: Pause at End of Video"
-                                                videoSleepRemainingSeconds > 0 -> "Sleep Timer: ${formatVideoTime(videoSleepRemainingSeconds * 1000L)}"
+                                                sleepAtEndOfVideo -> "Sleep Timer: End of Video"
+                                                videoSleepRemainingSeconds > 0 -> "Sleep: ${formatVideoTime(videoSleepRemainingSeconds * 1000L)}"
                                                 else -> "Sleep Timer (Auto-Pause)"
                                             },
                                             color = Color.White,
-                                            fontSize = 13.sp,
+                                            fontSize = 11.5.sp,
                                             fontWeight = FontWeight.ExtraBold
                                         )
                                     }
@@ -4179,33 +4358,33 @@ fun VideoPlayerView(
                                     val timerRow1 = listOf(0 to "Off", 10 to "10m", 15 to "15m", 30 to "30m")
                                     val timerRow2 = listOf(45 to "45m", 60 to "60m", -1 to "End of Video")
 
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                                         timerRow1.forEach { (mins, label) ->
                                             val selected = (mins == 0 && !sleepAtEndOfVideo && videoSleepRemainingSeconds == 0) ||
                                                 (mins > 0 && !sleepAtEndOfVideo && videoSleepTimerTotalMinutes == mins)
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clip(RoundedCornerShape(8.dp))
                                                     .background(if (selected) Color(0x48FFFFFF) else Color(0x18FFFFFF))
                                                     .border(
-                                                        if (selected) 1.4.dp else 0.9.dp,
+                                                        if (selected) 1.2.dp else 0.8.dp,
                                                         if (selected) Color.White else Color.White.copy(alpha = 0.26f),
-                                                        RoundedCornerShape(10.dp)
+                                                        RoundedCornerShape(8.dp)
                                                     )
                                                     .clickable {
                                                         sleepAtEndOfVideo = false
                                                         videoSleepTimerTotalMinutes = mins
                                                         videoSleepRemainingSeconds = if (mins == 0) 0 else mins * 60
                                                     }
-                                                    .padding(vertical = 8.dp),
+                                                    .padding(vertical = 5.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
                                                     text = label,
                                                     color = Color.White,
                                                     fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 12.sp,
+                                                    fontSize = 10.5.sp,
                                                     maxLines = 1,
                                                     softWrap = false
                                                 )
@@ -4213,19 +4392,19 @@ fun VideoPlayerView(
                                         }
                                     }
 
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                                         timerRow2.forEach { (mins, label) ->
                                             val selected = (mins > 0 && !sleepAtEndOfVideo && videoSleepTimerTotalMinutes == mins) ||
                                                 (mins == -1 && sleepAtEndOfVideo)
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clip(RoundedCornerShape(8.dp))
                                                     .background(if (selected) Color(0x48FFFFFF) else Color(0x18FFFFFF))
                                                     .border(
-                                                        if (selected) 1.4.dp else 0.9.dp,
+                                                        if (selected) 1.2.dp else 0.8.dp,
                                                         if (selected) Color.White else Color.White.copy(alpha = 0.26f),
-                                                        RoundedCornerShape(10.dp)
+                                                        RoundedCornerShape(8.dp)
                                                     )
                                                     .clickable {
                                                         if (mins == -1) {
@@ -4238,14 +4417,14 @@ fun VideoPlayerView(
                                                             videoSleepRemainingSeconds = mins * 60
                                                         }
                                                     }
-                                                    .padding(vertical = 8.dp),
+                                                    .padding(vertical = 5.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
                                                     text = label,
                                                     color = Color.White,
                                                     fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 12.sp,
+                                                    fontSize = 10.5.sp,
                                                     maxLines = 1,
                                                     softWrap = false
                                                 )
@@ -4254,15 +4433,15 @@ fun VideoPlayerView(
                                     }
                                 }
 
-                                // 2. PICTURE-IN-PICTURE (PiP) WINDOW SIZE CONTROL (Small / Medium / Large)
+                                // 2. PICTURE-IN-PICTURE (PiP) WINDOW SIZE CONTROL (Compact)
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(Color(0x3405080F))
-                                        .border(1.dp, Color.White.copy(alpha = 0.34f), RoundedCornerShape(16.dp))
-                                        .padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        .border(0.9.dp, Color.White.copy(alpha = 0.34f), RoundedCornerShape(12.dp))
+                                        .padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -4272,42 +4451,42 @@ fun VideoPlayerView(
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(26.dp)
+                                                    .size(20.dp)
                                                     .clip(CircleShape)
                                                     .background(Color(0x24FFFFFF))
-                                                    .border(0.9.dp, Color.White.copy(alpha = 0.62f), CircleShape),
+                                                    .border(0.8.dp, Color.White.copy(alpha = 0.62f), CircleShape),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
                                                     Icons.Default.PictureInPictureAlt,
                                                     contentDescription = null,
                                                     tint = Color.White,
-                                                    modifier = Modifier.size(15.dp)
+                                                    modifier = Modifier.size(12.dp)
                                                 )
                                             }
-                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
                                             Text(
                                                 text = "PiP Window Size",
                                                 color = Color.White,
-                                                fontSize = 13.sp,
+                                                fontSize = 11.5.sp,
                                                 fontWeight = FontWeight.ExtraBold
                                             )
                                         }
                                         Box(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
+                                                .clip(RoundedCornerShape(7.dp))
                                                 .background(Color(0x28FFFFFF))
-                                                .border(1.dp, Color.White.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
+                                                .border(0.9.dp, Color.White.copy(alpha = 0.72f), RoundedCornerShape(7.dp))
                                                 .clickable {
                                                     showThreeDotSheet = false
                                                     enterCompactSystemPip()
                                                 }
-                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
                                         ) {
                                             Text(
                                                 text = "Open PiP",
                                                 color = Color.White,
-                                                fontSize = 11.sp,
+                                                fontSize = 10.sp,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 maxLines = 1
                                             )
@@ -4319,7 +4498,7 @@ fun VideoPlayerView(
                                         HybridPipHelper.SIZE_LARGE to "Large"
                                     )
                                     Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         pipSizes.forEach { (modeKey, modeLabel) ->
@@ -4327,25 +4506,25 @@ fun VideoPlayerView(
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clip(RoundedCornerShape(8.dp))
                                                     .background(if (selected) Color(0x48FFFFFF) else Color(0x18FFFFFF))
                                                     .border(
-                                                        if (selected) 1.4.dp else 0.9.dp,
+                                                        if (selected) 1.2.dp else 0.8.dp,
                                                         if (selected) Color.White else Color.White.copy(alpha = 0.26f),
-                                                        RoundedCornerShape(10.dp)
+                                                        RoundedCornerShape(8.dp)
                                                     )
                                                     .clickable {
                                                         pipSizeMode = HybridPipHelper.saveSizeMode(context, modeKey)
                                                         gestureOverlayText = "PiP Size: $modeKey"
                                                     }
-                                                    .padding(vertical = 8.dp),
+                                                    .padding(vertical = 5.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
                                                     text = modeLabel,
                                                     color = Color.White,
                                                     fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 12.sp,
+                                                    fontSize = 10.5.sp,
                                                     maxLines = 1,
                                                     softWrap = false
                                                 )
@@ -4538,26 +4717,47 @@ fun VideoPlayerView(
                                         isShuffleActive = !isShuffleActive
                                         gestureOverlayText = if (isShuffleActive) "Shuffle ON" else "Order Play"
                                     },
-                                    Triple(Icons.Default.Memory, "Decoder Engine", if (isHardwareDecoderActive) "Hardware Codec" else "SW Frame Mode") to {
-                                        val currentPosSnap = getEffectiveCurrentPositionMs()
-                                        isHardwareDecoderActive = !isHardwareDecoderActive
-                                        isSoftwareFallbackActive = !isHardwareDecoderActive
-                                        if (isSoftwareFallbackActive) {
-                                            try { exoPlayerRef?.pause() } catch (_: Exception) {}
-                                            try { mediaPlayerRef?.pause() } catch (_: Exception) {}
-                                            try { rawFallbackMediaPlayerRef?.pause() } catch (_: Exception) {}
-                                        } else {
-                                            seekVideoToMs(currentPosSnap)
-                                            startVideoPlayback()
+                                    Triple(
+                                        Icons.Default.Memory,
+                                        "Decoder Engine",
+                                        when {
+                                            isSoftwareFallbackActive -> "SW Frame+Audio"
+                                            preferSoftwareExoCodec -> "SW Codec (Full Audio)"
+                                            else -> "HW+ Hybrid Codec"
                                         }
-                                        gestureOverlayText = if (isHardwareDecoderActive) "Hardware Codec" else "SW Frame Mode"
+                                    ) to {
+                                        val currentPosSnap = getEffectiveCurrentPositionMs()
+                                        latestKnownPositionMs = currentPosSnap
+                                        when {
+                                            !preferSoftwareExoCodec && !isSoftwareFallbackActive -> {
+                                                isSoftwareFallbackActive = false
+                                                preferSoftwareExoCodec = true
+                                                gestureOverlayText = "SW Codec (Full Audio)"
+                                            }
+                                            preferSoftwareExoCodec && !isSoftwareFallbackActive -> {
+                                                try { exoPlayerRef?.pause() } catch (_: Exception) {}
+                                                try { mediaPlayerRef?.pause() } catch (_: Exception) {}
+                                                try { rawFallbackMediaPlayerRef?.pause() } catch (_: Exception) {}
+                                                isSoftwareFallbackActive = true
+                                                gestureOverlayText = "SW Frame+Audio"
+                                            }
+                                            else -> {
+                                                isSoftwareFallbackActive = false
+                                                preferSoftwareExoCodec = false
+                                                attemptedSoftwareExoFallback = false
+                                                seekVideoToMs(currentPosSnap)
+                                                startVideoPlayback()
+                                                gestureOverlayText = "HW+ Hybrid Codec"
+                                            }
+                                        }
+                                        Unit
                                     }
                                 )
 
                                     for (i in proTools.indices step 2) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
                                             val item1 = proTools[i]
                                             ProToolButton(
@@ -5341,43 +5541,48 @@ fun VideoPlayerView(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
                         contentDescription = null,
                         tint = Color.White,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                     Text(
                         text = "Playing Queue (${allVideos.size})",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
+                        fontSize = 14.5.sp
                     )
                 }
                 IconButton(onClick = { showQueueDialog = false }) {
-                    Icon(Icons.Default.Close, contentDescription = "Close Queue", tint = Color.White)
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close Queue",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
             LazyColumn(
                 state = queueListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (isCurrentlyLandscape) Modifier.weight(1f) else Modifier.heightIn(max = 360.dp)),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .then(if (isCurrentlyLandscape) Modifier.weight(1f) else Modifier.heightIn(max = 310.dp)),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 itemsIndexed(allVideos, key = { idx, item -> "${item.id}_$idx" }) { _, item ->
                     val isCurrent = item.path == videoPath
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(9.dp))
                             .background(if (isCurrent) Color(0x3EFFFFFF) else Color(0x28060A12))
                             .border(
-                                if (isCurrent) 1.3.dp else 0.9.dp,
+                                if (isCurrent) 1.2.dp else 0.8.dp,
                                 if (isCurrent) Color.White else Color.White.copy(alpha = 0.24f),
-                                RoundedCornerShape(12.dp)
+                                RoundedCornerShape(9.dp)
                             )
                             .clickable {
                                 showQueueDialog = false
@@ -5388,13 +5593,13 @@ fun VideoPlayerView(
                                     onSelectVideo(item)
                                 }
                             }
-                            .padding(8.dp),
+                            .padding(horizontal = 6.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(width = 52.dp, height = 34.dp)
-                                .clip(RoundedCornerShape(7.dp))
+                                .size(width = 40.dp, height = 26.dp)
+                                .clip(RoundedCornerShape(5.dp))
                         ) {
                             GuaranteedVideoThumbnail(
                                 video = item,
@@ -5411,17 +5616,17 @@ fun VideoPlayerView(
                                         imageVector = Icons.Default.PlayArrow,
                                         contentDescription = "Now Playing",
                                         tint = Color.White,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(7.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = item.cleanTitle,
                                 color = Color.White,
-                                fontSize = 13.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -5429,16 +5634,16 @@ fun VideoPlayerView(
                             Text(
                                 text = if (isCurrent) "Now Playing • ${item.folderName}" else item.folderName,
                                 color = if (isCurrent) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.65f),
-                                fontSize = 10.5.sp,
+                                fontSize = 9.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = item.formattedDuration,
                             color = if (isCurrent) Color.White else Color.White.copy(alpha = 0.82f),
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -5446,7 +5651,7 @@ fun VideoPlayerView(
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = { showQueueDialog = false }) {
-                    Text("Close", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Close", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                 }
             }
         }
@@ -5817,19 +6022,19 @@ private fun PlayerInlineGlassOverlay(
                 }
             ) {
                 val panelShape = if (isCurrentlyLandscape) {
-                    RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp, topEnd = 0.dp, bottomEnd = 0.dp)
+                    RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 0.dp, bottomEnd = 0.dp)
                 } else {
-                    RoundedCornerShape(24.dp)
+                    RoundedCornerShape(18.dp)
                 }
                 Surface(
                     modifier = (if (isCurrentlyLandscape) {
                         Modifier
-                            .widthIn(min = 320.dp, max = 395.dp)
+                            .widthIn(min = 280.dp, max = 345.dp)
                             .fillMaxHeight()
                     } else {
                         Modifier
                             .fillMaxWidth()
-                            .widthIn(max = 460.dp)
+                            .widthIn(max = 395.dp)
                     }).clickable(
                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                         indication = null,
@@ -5837,12 +6042,12 @@ private fun PlayerInlineGlassOverlay(
                     ),
                     shape = panelShape,
                     color = Color(0x4E060A12),
-                    border = BorderStroke(1.1.dp, Color.White.copy(alpha = 0.48f)),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.48f)),
                     shadowElevation = 0.dp
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(11.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
                         content = content
                     )
                 }
@@ -6031,34 +6236,34 @@ private fun ProToolButton(
 ) {
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(Color(0x2A060A12))
-            .border(1.dp, accentColor.copy(alpha = 0.34f), RoundedCornerShape(14.dp))
+            .border(0.9.dp, accentColor.copy(alpha = 0.34f), RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(horizontal = 7.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(30.dp)
+                .size(23.dp)
                 .clip(CircleShape)
                 .background(accentColor.copy(alpha = 0.18f))
-                .border(1.dp, accentColor.copy(alpha = 0.65f), CircleShape),
+                .border(0.9.dp, accentColor.copy(alpha = 0.65f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = title,
                 tint = accentColor,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(13.dp)
             )
         }
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(6.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 color = Color.White,
-                fontSize = 11.5.sp,
+                fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -6066,7 +6271,7 @@ private fun ProToolButton(
             Text(
                 text = subtitle,
                 color = Color.White.copy(alpha = 0.78f),
-                fontSize = 10.sp,
+                fontSize = 9.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
