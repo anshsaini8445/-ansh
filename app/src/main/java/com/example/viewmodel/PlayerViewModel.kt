@@ -81,6 +81,11 @@ import com.example.helpers.SyncSpeakerChannel
 import com.example.helpers.SyncPartyRole
 import com.example.helpers.SyncedLyricLine
 import com.example.helpers.SyncedLyricsEngine
+import com.example.helpers.VaultAutoLockTimeout
+import com.example.helpers.VaultCryptoStorageEngine
+import com.example.helpers.VaultLockType
+import com.example.helpers.VaultMediaKind
+import com.example.helpers.VaultSecurityPrefs
 import com.example.ui.persona.DemographicMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -290,18 +295,26 @@ class PlayerViewModel(application: Application) :
     }.catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // --- Private Vault Items (Derived from raw device catalog so locked files vanish from public lists immediately) ---
+    private val _vaultManifestItems = MutableStateFlow<List<MediaItem>>(
+        runCatching { VaultCryptoStorageEngine.getVaultMediaItems(application) }.getOrDefault(emptyList())
+    )
+
+    // --- Private Vault Items (AES-256 Encrypted Sandbox + Legacy DB fallback) ---
     val privateItems: StateFlow<List<MediaItem>> = combine(
+        _vaultManifestItems,
         _rawAllMediaItems,
         _privateVaultIds
-    ) { rawAll, privIds ->
+    ) { manifestList, rawAll, privIds ->
         val delIds = synchronized(optimisticDeletedIds) { optimisticDeletedIds.toSet() }
         val delPaths = synchronized(optimisticDeletedPaths) { optimisticDeletedPaths.toSet() }
-        rawAll.filter { item ->
+        val manifestIds = manifestList.map { it.id }.toSet()
+        val legacyItems = rawAll.filter { item ->
             item.id in privIds &&
+                item.id !in manifestIds &&
                 item.id !in delIds &&
                 (item.path.isBlank() || item.path !in delPaths)
         }
+        (manifestList + legacyItems).distinctBy { it.id }
     }.catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -318,6 +331,7 @@ class PlayerViewModel(application: Application) :
     private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var lockoutTimerJob: Job? = null
+    private var autoLockDelayJob: Job? = null
     private var mediaObserverDebounceJob: Job? = null
     private var lastAppliedEffectiveSpeed: Float = -1f
     private var lastAppliedEffectivePitch: Float = -1f
@@ -788,6 +802,63 @@ class PlayerViewModel(application: Application) :
     )
     val vaultRecoveryQuestion: StateFlow<String> = _vaultRecoveryQuestion.asStateFlow()
 
+    private val _vaultLockType = MutableStateFlow(VaultSecurityPrefs.getLockType(application))
+    val vaultLockType: StateFlow<VaultLockType> = _vaultLockType.asStateFlow()
+
+    private val _vaultBiometricEnabled = MutableStateFlow(VaultSecurityPrefs.isBiometricEnabled(application))
+    val vaultBiometricEnabled: StateFlow<Boolean> = _vaultBiometricEnabled.asStateFlow()
+
+    private val _vaultAutoLockTimeout = MutableStateFlow(VaultSecurityPrefs.getAutoLockTimeout(application))
+    val vaultAutoLockTimeout: StateFlow<VaultAutoLockTimeout> = _vaultAutoLockTimeout.asStateFlow()
+
+    private val _vaultStealthCalcEnabled = MutableStateFlow(VaultSecurityPrefs.isStealthCalculatorEnabled(application))
+    val vaultStealthCalcEnabled: StateFlow<Boolean> = _vaultStealthCalcEnabled.asStateFlow()
+
+    private val _vaultFlipToLockEnabled = MutableStateFlow(VaultSecurityPrefs.isFlipToLockEnabled(application))
+    val vaultFlipToLockEnabled: StateFlow<Boolean> = _vaultFlipToLockEnabled.asStateFlow()
+
+    private val _vaultIntruderSelfieEnabled = MutableStateFlow(VaultSecurityPrefs.isIntruderSelfieEnabled(application))
+    val vaultIntruderSelfieEnabled: StateFlow<Boolean> = _vaultIntruderSelfieEnabled.asStateFlow()
+
+    private val _vaultCustomFolders = MutableStateFlow(
+        runCatching { VaultCryptoStorageEngine.getCustomVaultFolders(application) }
+            .getOrDefault(listOf(VaultCryptoStorageEngine.DEFAULT_VAULT_FOLDER))
+    )
+    val vaultCustomFolders: StateFlow<List<String>> = _vaultCustomFolders.asStateFlow()
+
+    private val _isVaultAudioSession = MutableStateFlow(false)
+    val isVaultAudioSession: StateFlow<Boolean> = _isVaultAudioSession.asStateFlow()
+
+    private val _vaultPendingDeleteIntent = MutableStateFlow<android.app.PendingIntent?>(null)
+    val vaultPendingDeleteIntent: StateFlow<android.app.PendingIntent?> = _vaultPendingDeleteIntent.asStateFlow()
+
+    private val _vaultIntruderCaptureNonce = MutableStateFlow(0L)
+    val vaultIntruderCaptureNonce: StateFlow<Long> = _vaultIntruderCaptureNonce.asStateFlow()
+
+    @Volatile
+    private var backgroundedAtElapsedMs: Long = 0L
+    @Volatile
+    private var sawNotFaceDownBeforeFlip: Boolean = false
+    @Volatile
+    private var faceDownConsecutiveCount: Int = 0
+
+    private fun isVaultTrackedItem(item: MediaItem?): Boolean {
+        if (item == null) return false
+        return VaultCryptoStorageEngine.isVaultUri(item.path) ||
+            item.id in _privateVaultIds.value ||
+            item.albumName.startsWith("vault:")
+    }
+
+    private fun refreshVaultManifestSnapshot() {
+        val ctx = getApplication<Application>()
+        _vaultManifestItems.value = VaultCryptoStorageEngine.getVaultMediaItems(ctx)
+        _vaultCustomFolders.value = VaultCryptoStorageEngine.getCustomVaultFolders(ctx)
+    }
+
+    fun consumeVaultPendingDeleteIntent() {
+        _vaultPendingDeleteIntent.value = null
+    }
+
     // --- 13 Live Notification Widget Styles & Customizable A-to-Z Action Slots ---
     private val _notificationStyleId = MutableStateFlow(
         NotificationStyleStudio.getSavedStyle(application).id
@@ -1044,16 +1115,22 @@ class PlayerViewModel(application: Application) :
                     updateShakeSensorRegistration()
                 }
         }
+        viewModelScope.launch {
+            _vaultFlipToLockEnabled.collect {
+                updateShakeSensorRegistration()
+            }
+        }
         registerMediaStoreObserver()
         if (_vaultLockoutSeconds.value > 0) {
             startVaultLockoutCountdown()
         }
-        // Keep Private Vault IDs synced reactively from Room while preserving in-flight optimistic locks/unlocks
+        // Keep Private Vault IDs synced reactively from Room + Encrypted Manifest while preserving in-flight optimistic locks
         viewModelScope.launch {
             repository.getPrivateIdsFlow()
                 .catch { emit(emptySet()) }
                 .collect { dbPrivateIds ->
                     val merged = dbPrivateIds.toMutableSet()
+                    VaultCryptoStorageEngine.getManifestEntries(getApplication()).forEach { merged.add(it.id) }
                     pendingVaultLocks.forEach { (id, shouldLock) ->
                         if (shouldLock) merged.add(id) else merged.remove(id)
                     }
@@ -1063,10 +1140,12 @@ class PlayerViewModel(application: Application) :
                     }
                 }
         }
-        // Cold-start optimization: hydrate private IDs, instant snapshot cache, SAF flags, wallpaper, and lyrics off Main Thread
+        // Cold-start optimization: hydrate private IDs, encrypted vault manifest, instant snapshot cache, SAF flags off Main Thread
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                refreshVaultManifestSnapshot()
                 val privSnap = repository.getPrivateIdsSnapshot().toMutableSet()
+                VaultCryptoStorageEngine.getManifestEntries(getApplication()).forEach { privSnap.add(it.id) }
                 pendingVaultLocks.forEach { (id, shouldLock) ->
                     if (shouldLock) privSnap.add(id) else privSnap.remove(id)
                 }
@@ -1259,12 +1338,14 @@ class PlayerViewModel(application: Application) :
 
     private fun updateShakeSensorRegistration() {
         val vaultShakeNeeded = _vaultUnlocked.value && _panicShakeVaultLock.value && !isAppInBackground
+        val vaultFlipNeeded = _vaultUnlocked.value && _vaultFlipToLockEnabled.value && !isAppInBackground
+        val vaultSensorsNeeded = vaultShakeNeeded || vaultFlipNeeded
         val musicShakeNeeded = _doubleShakeEnabled.value &&
             !_isForegroundVideoActive.value &&
             (!isAppInBackground || _isPlaying.value)
-        val shouldListen = vaultShakeNeeded || musicShakeNeeded
+        val shouldListen = vaultSensorsNeeded || musicShakeNeeded
         // Keep responsive 50Hz GAME polling even when screen is off during active music playback
-        val desiredDelay = if (!isAppInBackground || _isPlaying.value || vaultShakeNeeded) {
+        val desiredDelay = if (!isAppInBackground || _isPlaying.value || vaultSensorsNeeded) {
             SensorManager.SENSOR_DELAY_GAME
         } else {
             SensorManager.SENSOR_DELAY_UI
@@ -1303,8 +1384,35 @@ class PlayerViewModel(application: Application) :
             return
         }
 
-        val vaultPanicActive = _vaultUnlocked.value && _panicShakeVaultLock.value
+        val vaultUnlockedNow = _vaultUnlocked.value
+        val vaultPanicActive = vaultUnlockedNow && _panicShakeVaultLock.value
+        val vaultFlipActive = vaultUnlockedNow && _vaultFlipToLockEnabled.value
         val musicShakeActive = _doubleShakeEnabled.value && !_isForegroundVideoActive.value && _nowPlaying.value != null
+        if (!vaultPanicActive && !vaultFlipActive && !musicShakeActive) return
+
+        // Face-Down Flip-to-Lock uses raw gravity Z axis from TYPE_ACCELEROMETER
+        if (sensorType == Sensor.TYPE_ACCELEROMETER && vaultFlipActive && event.values.size >= 3) {
+            val zAxis = event.values[2]
+            if (zAxis > -3.5f) {
+                sawNotFaceDownBeforeFlip = true
+                faceDownConsecutiveCount = 0
+            } else if (sawNotFaceDownBeforeFlip && zAxis < -8.2f) {
+                faceDownConsecutiveCount++
+                if (faceDownConsecutiveCount >= 6) {
+                    faceDownConsecutiveCount = 0
+                    sawNotFaceDownBeforeFlip = false
+                    triggerDoubleShakeVibration(isSingleTick = false)
+                    lockVault()
+                    Toast.makeText(
+                        getApplication(),
+                        "📱 Flip-to-Lock: Privacy Vault Secured!",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return
+                }
+            }
+        }
+
         if (!vaultPanicActive && !musicShakeActive) return
 
         val pocketProtected = isPocketProximityNear
@@ -1755,9 +1863,10 @@ class PlayerViewModel(application: Application) :
         viewModelScope.launch {
             try {
                 val pinHash = repository.getVaultPinHash()
-                _vaultPinSet.value = pinHash != null
+                val hasPattern = VaultSecurityPrefs.hasPatternConfigured(getApplication())
+                _vaultPinSet.value = (pinHash != null) || hasPattern
             } catch (_: Throwable) {
-                _vaultPinSet.value = false
+                _vaultPinSet.value = VaultSecurityPrefs.hasPatternConfigured(getApplication())
             }
         }
     }
@@ -1773,9 +1882,10 @@ class PlayerViewModel(application: Application) :
         _playbackSpeed.value = speed.coerceIn(0.25f, 4.0f)
         playMusic(
             item = video,
-            recordHistory = true,
+            recordHistory = !isVaultTrackedItem(video),
             initialSeekMs = safePos,
-            initialSpeed = speed.coerceIn(0.25f, 4.0f)
+            initialSpeed = speed.coerceIn(0.25f, 4.0f),
+            isVaultPrivate = isVaultTrackedItem(video)
         )
     }
 
@@ -1785,14 +1895,17 @@ class PlayerViewModel(application: Application) :
         recordHistory: Boolean = true,
         initialSeekMs: Long = -1L,
         initialSpeed: Float? = null,
-        emitMascotPlayEvent: Boolean = true
+        emitMascotPlayEvent: Boolean = true,
+        isVaultPrivate: Boolean = false
     ) {
+        val effectivePrivate = isVaultPrivate || isVaultTrackedItem(item)
+        _isVaultAudioSession.value = effectivePrivate
         if (emitMascotPlayEvent) {
-            mascotStateMachine.dispatch(MascotPlaybackEvent.PlayStarted(item.cleanTitle))
+            mascotStateMachine.dispatch(MascotPlaybackEvent.PlayStarted(if (effectivePrivate) "Private Track" else item.cleanTitle))
         }
         progressJob?.cancel()
         val previousItem = _nowPlaying.value
-        if (recordHistory && previousItem != null && previousItem.id != item.id) {
+        if (recordHistory && !effectivePrivate && previousItem != null && previousItem.id != item.id && !isVaultTrackedItem(previousItem)) {
             if (playedHistoryIds.lastOrNull() != previousItem.id) {
                 playedHistoryIds.addLast(previousItem.id)
                 if (playedHistoryIds.size > 200) {
@@ -1819,12 +1932,14 @@ class PlayerViewModel(application: Application) :
         } else {
             _playbackPosition.value = 0L
         }
-        prefs.edit()
-            .putString("last_played_music_id", item.id)
-            .putLong("last_played_music_pos_ms", _playbackPosition.value)
-            .apply()
+        if (!effectivePrivate) {
+            prefs.edit()
+                .putString("last_played_music_id", item.id)
+                .putLong("last_played_music_pos_ms", _playbackPosition.value)
+                .apply()
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            val loadedLyrics = SyncedLyricsEngine.loadLyricsForTrack(getApplication(), item)
+            val loadedLyrics = if (effectivePrivate) emptyList() else SyncedLyricsEngine.loadLyricsForTrack(getApplication(), item)
             if (_nowPlaying.value?.id == item.id) {
                 _syncedLyrics.value = loadedLyrics
             }
@@ -2090,7 +2205,8 @@ class PlayerViewModel(application: Application) :
             }
 
             val sourceUri = when {
-                item.path.startsWith("content://") ||
+                VaultCryptoStorageEngine.isVaultUri(item.path) ||
+                    item.path.startsWith("content://") ||
                     item.path.startsWith("http://") ||
                     item.path.startsWith("https://") ||
                     item.path.startsWith("android.resource://") ||
@@ -2138,7 +2254,10 @@ class PlayerViewModel(application: Application) :
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(12_000)
                 .setReadTimeoutMs(15_000)
-            val dataSourceFactory = DefaultDataSource.Factory(app, httpFactory)
+            val dataSourceFactory = VaultCryptoStorageEngine.createDataSourceFactory(
+                app,
+                DefaultDataSource.Factory(app, httpFactory)
+            )
             val extractorsFactory = HybridMediaEngineFactory.createUniversalExtractorsFactory()
             val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
             val renderersFactory = HybridMediaEngineFactory.createAudioRenderersFactory(
@@ -2215,7 +2334,11 @@ class PlayerViewModel(application: Application) :
                                 } else if (reqSeek < 0L && currentTrack.duration > 15_000L) {
                                     val genAtReady = activeBgExoSessionGen
                                     viewModelScope.launch {
-                                        val progress = repository.getProgress(currentTrack.id)
+                                        val progress = if (isVaultTrackedItem(currentTrack)) {
+                                            VaultCryptoStorageEngine.getPrivateProgress(getApplication(), currentTrack.id)
+                                        } else {
+                                            repository.getProgress(currentTrack.id)
+                                        }
                                         if (
                                             bgExoPlayer === exo &&
                                             playbackSessionGeneration.get() == genAtReady &&
@@ -2247,7 +2370,11 @@ class PlayerViewModel(application: Application) :
                             _isDjCrossfadingNow.value = false
                             _playbackPosition.value = 0L
                             progressJob?.cancel()
-                            viewModelScope.launch { repository.saveProgress(currentTrack.id, 0L) }
+                            if (isVaultTrackedItem(currentTrack)) {
+                                VaultCryptoStorageEngine.savePrivateProgress(getApplication(), currentTrack.id, 0L)
+                            } else {
+                                viewModelScope.launch { repository.saveProgress(currentTrack.id, 0L) }
+                            }
                             playNext(fromAutoCompletion = true)
                         }
                     }
@@ -2424,14 +2551,19 @@ class PlayerViewModel(application: Application) :
     private fun getActiveAudioPool(): List<MediaItem> {
         val current = _nowPlaying.value
         val privIds = _privateVaultIds.value
-        if (current != null && current.id in privIds) {
-            val vaultPool = privateItems.value.ifEmpty {
+        if (_isVaultAudioSession.value || isVaultTrackedItem(current)) {
+            val allPriv = privateItems.value.ifEmpty {
                 _rawAllMediaItems.value.filter { it.id in privIds }
             }
-            val matchingType = vaultPool.filter { it.isVideo == current.isVideo }
+            val playableVault = allPriv.filter {
+                it.albumName != "vault:photo" && it.albumName != "vault:doc"
+            }.let { list ->
+                if (_isDecoyVault.value) list.filter { it.coverUrl == "decoy_visible" } else list
+            }
+            val matchingType = if (current != null) playableVault.filter { it.isVideo == current.isVideo } else playableVault
             if (matchingType.isNotEmpty()) return matchingType
-            if (vaultPool.isNotEmpty()) return vaultPool
-            return listOf(current)
+            if (playableVault.isNotEmpty()) return playableVault
+            return listOfNotNull(current)
         }
         val base = if (current?.isVideo == true) {
             (_videoItems.value + _musicItems.value).distinctBy { it.id }
@@ -2498,12 +2630,16 @@ class PlayerViewModel(application: Application) :
                     mascotStateMachine.dispatch(MascotPlaybackEvent.Paused)
                     progressJob?.cancel()
                     _nowPlaying.value?.let { currentItem ->
-                        prefs.edit()
-                            .putString("last_played_music_id", currentItem.id)
-                            .putLong("last_played_music_pos_ms", pausedPos)
-                            .apply()
-                        viewModelScope.launch {
-                            repository.saveProgress(currentItem.id, pausedPos)
+                        if (_isVaultAudioSession.value || isVaultTrackedItem(currentItem)) {
+                            VaultCryptoStorageEngine.savePrivateProgress(getApplication(), currentItem.id, pausedPos)
+                        } else {
+                            prefs.edit()
+                                .putString("last_played_music_id", currentItem.id)
+                                .putLong("last_played_music_pos_ms", pausedPos)
+                                .apply()
+                            viewModelScope.launch {
+                                repository.saveProgress(currentItem.id, pausedPos)
+                            }
                         }
                     }
                     syncMediaNotification()
@@ -2533,12 +2669,16 @@ class PlayerViewModel(application: Application) :
                     abandonSystemAudioFocus()
                 }
                 _nowPlaying.value?.let { currentItem ->
-                    prefs.edit()
-                        .putString("last_played_music_id", currentItem.id)
-                        .putLong("last_played_music_pos_ms", pausedPos)
-                        .apply()
-                    viewModelScope.launch {
-                        repository.saveProgress(currentItem.id, pausedPos)
+                    if (_isVaultAudioSession.value || isVaultTrackedItem(currentItem)) {
+                        VaultCryptoStorageEngine.savePrivateProgress(getApplication(), currentItem.id, pausedPos)
+                    } else {
+                        prefs.edit()
+                            .putString("last_played_music_id", currentItem.id)
+                            .putLong("last_played_music_pos_ms", pausedPos)
+                            .apply()
+                        viewModelScope.launch {
+                            repository.saveProgress(currentItem.id, pausedPos)
+                        }
                     }
                 }
                 syncMediaNotification()
@@ -2676,9 +2816,13 @@ class PlayerViewModel(application: Application) :
             positionMs = clamped,
             speed = _playbackSpeed.value
         )
-        viewModelScope.launch {
-            _nowPlaying.value?.let {
-                repository.saveProgress(it.id, clamped)
+        _nowPlaying.value?.let { currentItem ->
+            if (_isVaultAudioSession.value || isVaultTrackedItem(currentItem)) {
+                VaultCryptoStorageEngine.savePrivateProgress(getApplication(), currentItem.id, clamped)
+            } else {
+                viewModelScope.launch {
+                    repository.saveProgress(currentItem.id, clamped)
+                }
             }
         }
     }
@@ -2984,11 +3128,15 @@ class PlayerViewModel(application: Application) :
                 if (nowElapsed - lastSavedDbMs >= 8_000L) {
                     lastSavedDbMs = nowElapsed
                     _nowPlaying.value?.let {
-                        prefs.edit()
-                            .putString("last_played_music_id", it.id)
-                            .putLong("last_played_music_pos_ms", currentPos)
-                            .apply()
-                        repository.saveProgress(it.id, currentPos)
+                        if (_isVaultAudioSession.value || isVaultTrackedItem(it)) {
+                            VaultCryptoStorageEngine.savePrivateProgress(getApplication(), it.id, currentPos)
+                        } else {
+                            prefs.edit()
+                                .putString("last_played_music_id", it.id)
+                                .putLong("last_played_music_pos_ms", currentPos)
+                                .apply()
+                            repository.saveProgress(it.id, currentPos)
+                        }
                     }
                 }
 
@@ -3114,10 +3262,11 @@ class PlayerViewModel(application: Application) :
 
     private fun syncMediaNotification(isFavoriteOverride: Boolean? = null) {
         val current = _nowPlaying.value ?: return
+        val isPrivateMasked = _isVaultAudioSession.value || isVaultTrackedItem(current)
         val dur = current.duration.takeIf { it > 0L }
             ?: bgExoPlayer?.duration?.takeIf { it > 0L }
             ?: (mediaPlayer?.duration?.toLong()?.coerceAtLeast(0L) ?: 0L)
-        val isFav = isFavoriteOverride ?: favoriteItems.value.any { it.id == current.id }
+        val isFav = if (isPrivateMasked) false else (isFavoriteOverride ?: favoriteItems.value.any { it.id == current.id })
         MediaNotificationHelper.showOrUpdateNotification(
             context = getApplication(),
             title = current.cleanTitle,
@@ -3132,7 +3281,8 @@ class PlayerViewModel(application: Application) :
             repeatMode = _repeatMode.value,
             isFavorite = isFav,
             contentIntentActivity = com.example.MainActivity::class.java,
-            mediaId = current.id
+            mediaId = current.id,
+            privateMask = isPrivateMasked
         )
     }
 
@@ -3181,6 +3331,7 @@ class PlayerViewModel(application: Application) :
 
     override fun onNotificationToggleFavorite() {
         val current = _nowPlaying.value ?: restoreSnapshotTrackSynchronouslyIfNeeded() ?: return
+        if (_isVaultAudioSession.value || isVaultTrackedItem(current)) return
         val nextFav = !favoriteItems.value.any { it.id == current.id }
         toggleFavorite(current)
         syncMediaNotification(isFavoriteOverride = nextFav)
@@ -3203,6 +3354,7 @@ class PlayerViewModel(application: Application) :
         abandonSystemAudioFocus()
         releaseActiveAudioEngines()
         _isPlaying.value = false
+        _isVaultAudioSession.value = false
         _nowPlaying.value = null
         _playbackPosition.value = 0L
         MediaNotificationHelper.cancelNotification(getApplication())
@@ -3293,32 +3445,79 @@ class PlayerViewModel(application: Application) :
         }
     }
 
-    // --- 7-Layer Security Fortress & Dual-PIN Private Vault Operations ---
+    // --- 7-Layer Security Fortress & Dual-PIN / Pattern / Stealth / Encrypted Vault Operations ---
     fun setupVaultPin(pin: String) {
         viewModelScope.launch {
+            val ctx = getApplication<Application>()
             val pinHash = SecurityDefenseEngine.hashPinSha256(pin)
             repository.setVaultPin(pinHash)
-            SecurityDefenseEngine.resetFailedPinAttempts(getApplication())
+            val resolvedType = if (pin.length == 6) VaultLockType.PIN_6 else VaultLockType.PIN_4
+            VaultSecurityPrefs.setLockType(ctx, resolvedType)
+            _vaultLockType.value = resolvedType
+            SecurityDefenseEngine.resetFailedPinAttempts(ctx)
             _vaultLockoutSeconds.value = 0
             _vaultPinSet.value = true
             _isDecoyVault.value = false
             _vaultUnlocked.value = true
+            sawNotFaceDownBeforeFlip = false
+            faceDownConsecutiveCount = 0
             updateShakeSensorRegistration()
         }
     }
 
+    fun setupVaultPattern(nodes: List<Int>) {
+        if (nodes.size < 4) return
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            VaultSecurityPrefs.savePattern(ctx, nodes)
+            VaultSecurityPrefs.setLockType(ctx, VaultLockType.PATTERN)
+            _vaultLockType.value = VaultLockType.PATTERN
+            SecurityDefenseEngine.resetFailedPinAttempts(ctx)
+            _vaultLockoutSeconds.value = 0
+            _vaultPinSet.value = true
+            _isDecoyVault.value = false
+            _vaultUnlocked.value = true
+            sawNotFaceDownBeforeFlip = false
+            faceDownConsecutiveCount = 0
+            updateShakeSensorRegistration()
+        }
+    }
+
+    private fun handleFailedVaultAttempt(maskedHint: String) {
+        val ctx = getApplication<Application>()
+        triggerDoubleShakeVibration(isSingleTick = false)
+        SecurityDefenseEngine.recordFailedPinAttempt(ctx, maskedHint)
+        _intruderLogs.value = SecurityDefenseEngine.getIntruderLogs(ctx)
+        if (_vaultIntruderSelfieEnabled.value && com.example.helpers.IntruderSelfieHelper.hasCameraPermission(ctx)) {
+            _vaultIntruderCaptureNonce.value = _vaultIntruderCaptureNonce.value + 1L
+        }
+        val remainingLockout = SecurityDefenseEngine.getLockoutRemainingSeconds(ctx)
+        if (remainingLockout > 0) {
+            _vaultLockoutSeconds.value = remainingLockout
+            startVaultLockoutCountdown()
+        }
+    }
+
+    fun attachIntruderSelfiePhoto(photoPath: String) {
+        SecurityDefenseEngine.attachPhotoToLatestIntruderLog(getApplication(), photoPath)
+        _intruderLogs.value = SecurityDefenseEngine.getIntruderLogs(getApplication())
+    }
+
     fun verifyVaultPin(pin: String, onResult: (Boolean) -> Unit = {}) {
-        val lockout = SecurityDefenseEngine.getLockoutRemainingSeconds(getApplication())
+        val ctx = getApplication<Application>()
+        val lockout = SecurityDefenseEngine.getLockoutRemainingSeconds(ctx)
         if (lockout > 0) {
             _vaultLockoutSeconds.value = lockout
             startVaultLockoutCountdown()
             onResult(false)
             return
         }
-        if (FakeVaultHelper.isDecoyPin(pin)) {
-            SecurityDefenseEngine.resetFailedPinAttempts(getApplication())
+        if (VaultSecurityPrefs.isCustomOrDefaultDecoyPin(ctx, pin)) {
+            SecurityDefenseEngine.resetFailedPinAttempts(ctx)
             _isDecoyVault.value = true
             _vaultUnlocked.value = true
+            sawNotFaceDownBeforeFlip = false
+            faceDownConsecutiveCount = 0
             updateShakeSensorRegistration()
             onResult(true)
             return
@@ -3327,25 +3526,55 @@ class PlayerViewModel(application: Application) :
         val legacyHash = pin.hashCode().toString()
         viewModelScope.launch {
             val storedHash = repository.getVaultPinHash()
-            if (storedHash == sha256Hash || storedHash == legacyHash) {
-                SecurityDefenseEngine.resetFailedPinAttempts(getApplication())
+            if (storedHash != null && (storedHash == sha256Hash || storedHash == legacyHash)) {
+                SecurityDefenseEngine.resetFailedPinAttempts(ctx)
                 _vaultLockoutSeconds.value = 0
                 _isDecoyVault.value = false
                 _vaultUnlocked.value = true
+                sawNotFaceDownBeforeFlip = false
+                faceDownConsecutiveCount = 0
                 updateShakeSensorRegistration()
                 onResult(true)
             } else {
-                triggerDoubleShakeVibration(isSingleTick = false)
-                SecurityDefenseEngine.recordFailedPinAttempt(getApplication(), pin)
-                _intruderLogs.value = SecurityDefenseEngine.getIntruderLogs(getApplication())
-                val remainingLockout = SecurityDefenseEngine.getLockoutRemainingSeconds(getApplication())
-                if (remainingLockout > 0) {
-                    _vaultLockoutSeconds.value = remainingLockout
-                    startVaultLockoutCountdown()
-                }
+                handleFailedVaultAttempt(pin)
                 onResult(false)
             }
         }
+    }
+
+    fun verifyVaultPattern(nodes: List<Int>, onResult: (Boolean) -> Unit = {}) {
+        val ctx = getApplication<Application>()
+        val lockout = SecurityDefenseEngine.getLockoutRemainingSeconds(ctx)
+        if (lockout > 0) {
+            _vaultLockoutSeconds.value = lockout
+            startVaultLockoutCountdown()
+            onResult(false)
+            return
+        }
+        if (VaultSecurityPrefs.verifyPattern(ctx, nodes)) {
+            SecurityDefenseEngine.resetFailedPinAttempts(ctx)
+            _vaultLockoutSeconds.value = 0
+            _isDecoyVault.value = false
+            _vaultUnlocked.value = true
+            sawNotFaceDownBeforeFlip = false
+            faceDownConsecutiveCount = 0
+            updateShakeSensorRegistration()
+            onResult(true)
+        } else {
+            handleFailedVaultAttempt("Pattern (${nodes.size} nodes)")
+            onResult(false)
+        }
+    }
+
+    fun unlockVaultViaBiometric() {
+        val ctx = getApplication<Application>()
+        SecurityDefenseEngine.resetFailedPinAttempts(ctx)
+        _vaultLockoutSeconds.value = 0
+        _isDecoyVault.value = false
+        _vaultUnlocked.value = true
+        sawNotFaceDownBeforeFlip = false
+        faceDownConsecutiveCount = 0
+        updateShakeSensorRegistration()
     }
 
     private fun startVaultLockoutCountdown() {
@@ -3375,7 +3604,60 @@ class PlayerViewModel(application: Application) :
         val next = !_autoLockOnMinimize.value
         _autoLockOnMinimize.value = next
         prefs.edit().putBoolean("security_auto_lock_minimize", next).apply()
+        val timeout = if (next) VaultAutoLockTimeout.IMMEDIATE else VaultAutoLockTimeout.NEVER
+        _vaultAutoLockTimeout.value = timeout
+        VaultSecurityPrefs.setAutoLockTimeout(getApplication(), timeout)
     }
+
+    fun setVaultAutoLockTimeout(timeout: VaultAutoLockTimeout) {
+        _vaultAutoLockTimeout.value = timeout
+        VaultSecurityPrefs.setAutoLockTimeout(getApplication(), timeout)
+        val enabled = timeout != VaultAutoLockTimeout.NEVER
+        _autoLockOnMinimize.value = enabled
+        prefs.edit().putBoolean("security_auto_lock_minimize", enabled).apply()
+    }
+
+    fun setVaultLockType(type: VaultLockType) {
+        _vaultLockType.value = type
+        VaultSecurityPrefs.setLockType(getApplication(), type)
+    }
+
+    fun toggleVaultBiometric() {
+        val next = !_vaultBiometricEnabled.value
+        _vaultBiometricEnabled.value = next
+        VaultSecurityPrefs.setBiometricEnabled(getApplication(), next)
+    }
+
+    fun toggleVaultStealthCalculator() {
+        val next = !_vaultStealthCalcEnabled.value
+        _vaultStealthCalcEnabled.value = next
+        VaultSecurityPrefs.setStealthCalculatorEnabled(getApplication(), next)
+    }
+
+    fun toggleVaultFlipToLock() {
+        val next = !_vaultFlipToLockEnabled.value
+        _vaultFlipToLockEnabled.value = next
+        VaultSecurityPrefs.setFlipToLockEnabled(getApplication(), next)
+        sawNotFaceDownBeforeFlip = false
+        faceDownConsecutiveCount = 0
+        updateShakeSensorRegistration()
+    }
+
+    fun setVaultIntruderSelfieEnabled(enabled: Boolean) {
+        _vaultIntruderSelfieEnabled.value = enabled
+        VaultSecurityPrefs.setIntruderSelfieEnabled(getApplication(), enabled)
+    }
+
+    fun setCustomDecoyPin(decoyPin: String): Boolean {
+        val clean = decoyPin.trim()
+        if (clean.length !in listOf(4, 6) || !clean.all { it.isDigit() }) return false
+        VaultSecurityPrefs.setCustomDecoyPin(getApplication(), clean)
+        return true
+    }
+
+    fun hasCustomDecoyPin(): Boolean = VaultSecurityPrefs.hasCustomDecoyPin(getApplication())
+
+    fun hasVaultPatternConfigured(): Boolean = VaultSecurityPrefs.hasPatternConfigured(getApplication())
 
     fun togglePanicShakeVaultLock() {
         val next = !_panicShakeVaultLock.value
@@ -3386,6 +3668,17 @@ class PlayerViewModel(application: Application) :
 
     fun onAppResumedToForeground() {
         isAppInBackground = false
+        autoLockDelayJob?.cancel()
+        if (_vaultUnlocked.value && backgroundedAtElapsedMs > 0L) {
+            val timeout = _vaultAutoLockTimeout.value
+            if (timeout != VaultAutoLockTimeout.NEVER) {
+                val elapsed = SystemClock.elapsedRealtime() - backgroundedAtElapsedMs
+                if (elapsed >= timeout.delayMs) {
+                    lockVault()
+                }
+            }
+        }
+        backgroundedAtElapsedMs = 0L
         updateShakeSensorRegistration()
         syncVisualizerPowerState()
     }
@@ -3397,23 +3690,40 @@ class PlayerViewModel(application: Application) :
         } catch (_: Exception) {
         }
         updateShakeSensorRegistration()
-        if (_autoLockOnMinimize.value && _vaultUnlocked.value) {
-            lockVault()
+        if (_vaultUnlocked.value) {
+            val timeout = _vaultAutoLockTimeout.value
+            when (timeout) {
+                VaultAutoLockTimeout.IMMEDIATE -> lockVault()
+                VaultAutoLockTimeout.NEVER -> Unit
+                else -> {
+                    backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
+                    autoLockDelayJob?.cancel()
+                    autoLockDelayJob = viewModelScope.launch {
+                        delay(timeout.delayMs)
+                        if (isAppInBackground && _vaultUnlocked.value) {
+                            lockVault()
+                        }
+                    }
+                }
+            }
         }
     }
 
     fun lockVault() {
+        autoLockDelayJob?.cancel()
         _vaultUnlocked.value = false
         _isDecoyVault.value = false
+        sawNotFaceDownBeforeFlip = false
+        faceDownConsecutiveCount = 0
         val current = _nowPlaying.value
-        if (current != null && current.id in _privateVaultIds.value) {
+        if (current != null && (_isVaultAudioSession.value || isVaultTrackedItem(current))) {
             onNotificationStop()
         }
         updateShakeSensorRegistration()
     }
 
     fun toggleVaultLock(mediaItem: MediaItem) {
-        val currentlyPrivate = mediaItem.id in _privateVaultIds.value
+        val currentlyPrivate = isVaultTrackedItem(mediaItem)
         if (currentlyPrivate) {
             unlockItemsFromVault(listOf(mediaItem))
         } else {
@@ -3421,35 +3731,78 @@ class PlayerViewModel(application: Application) :
         }
     }
 
-    fun lockItemsInVault(items: List<MediaItem>, onDone: (Int) -> Unit = {}) {
+    fun lockItemsInVault(
+        items: List<MediaItem>,
+        targetVaultFolder: String = VaultCryptoStorageEngine.DEFAULT_VAULT_FOLDER,
+        onDone: (Int) -> Unit = {}
+    ) {
         if (items.isEmpty()) {
             onDone(0)
             return
         }
-        val currentPrivate = _privateVaultIds.value
-        val newTargets = items.filter { it.id !in currentPrivate }.distinctBy { it.id }
-        val idsToLock = (newTargets.ifEmpty { items }).map { it.id }.distinct()
+        val app = getApplication<Application>()
+        val idsToLock = items.map { it.id }.distinct()
         idsToLock.forEach { pendingVaultLocks[it] = true }
-        _privateVaultIds.value = currentPrivate + idsToLock
+        _privateVaultIds.value = _privateVaultIds.value + idsToLock
         recomputeFilteredMediaLists()
         val playing = _nowPlaying.value
         if (playing != null && playing.id in idsToLock && !_vaultUnlocked.value) {
             onNotificationStop()
         }
-        onDone(idsToLock.size)
 
         viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                VaultCryptoStorageEngine.lockPublicMediaItems(app, items, targetVaultFolder)
+            }.getOrNull()
             runCatching {
                 repository.encryptBatchToVault(idsToLock)
                 idsToLock.forEach { pendingVaultLocks.remove(it) }
+                refreshVaultManifestSnapshot()
                 val synced = repository.getPrivateIdsSnapshot().toMutableSet()
+                VaultCryptoStorageEngine.getManifestEntries(app).forEach { synced.add(it.id) }
                 pendingVaultLocks.forEach { (id, lock) ->
                     if (lock) synced.add(id) else synced.remove(id)
                 }
                 _privateVaultIds.value = synced
             }
+            val pendingOsItems = result?.itemsRequiringOsDeleteConfirmation.orEmpty()
+            val pendingIntent = if (pendingOsItems.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                PermanentDeleteHelper.createSystemPermanentDeleteRequest(app, pendingOsItems)
+            } else {
+                null
+            }
             withContext(Dispatchers.Main) {
                 recomputeFilteredMediaLists()
+                if (pendingIntent != null) {
+                    _vaultPendingDeleteIntent.value = pendingIntent
+                }
+                onDone(result?.lockedEntries?.size ?: idsToLock.size)
+            }
+        }
+    }
+
+    fun importUrisToVault(
+        uris: List<Uri>,
+        mediaKind: VaultMediaKind,
+        targetVaultFolder: String = VaultCryptoStorageEngine.DEFAULT_VAULT_FOLDER,
+        onDone: (Int) -> Unit = {}
+    ) {
+        if (uris.isEmpty()) {
+            onDone(0)
+            return
+        }
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val imported = runCatching {
+                VaultCryptoStorageEngine.importPickedUrisToVault(app, uris, mediaKind, targetVaultFolder)
+            }.getOrDefault(emptyList())
+            refreshVaultManifestSnapshot()
+            val synced = _privateVaultIds.value.toMutableSet()
+            imported.forEach { synced.add(it.id) }
+            _privateVaultIds.value = synced
+            withContext(Dispatchers.Main) {
+                recomputeFilteredMediaLists()
+                onDone(imported.size)
             }
         }
     }
@@ -3459,17 +3812,27 @@ class PlayerViewModel(application: Application) :
             onDone(0)
             return
         }
+        val app = getApplication<Application>()
         val idsToUnlock = items.map { it.id }.distinct()
         idsToUnlock.forEach { pendingVaultLocks[it] = false }
         _privateVaultIds.value = _privateVaultIds.value - idsToUnlock.toSet()
         recomputeFilteredMediaLists()
-        onDone(idsToUnlock.size)
+
+        val playing = _nowPlaying.value
+        if (playing != null && playing.id in idsToUnlock) {
+            onNotificationStop()
+        }
 
         viewModelScope.launch(Dispatchers.IO) {
+            val unlockedFromManifest = runCatching {
+                VaultCryptoStorageEngine.unlockEntriesFromVault(app, idsToUnlock)
+            }.getOrDefault(0)
             runCatching {
                 repository.decryptBatchFromVault(idsToUnlock)
                 idsToUnlock.forEach { pendingVaultLocks.remove(it) }
+                refreshVaultManifestSnapshot()
                 val synced = repository.getPrivateIdsSnapshot().toMutableSet()
+                VaultCryptoStorageEngine.getManifestEntries(app).forEach { synced.add(it.id) }
                 pendingVaultLocks.forEach { (id, lock) ->
                     if (lock) synced.add(id) else synced.remove(id)
                 }
@@ -3477,7 +3840,117 @@ class PlayerViewModel(application: Application) :
             }
             withContext(Dispatchers.Main) {
                 recomputeFilteredMediaLists()
+                loadMedia(forceRefresh = true)
+                onDone(maxOf(unlockedFromManifest, idsToUnlock.size))
             }
+        }
+    }
+
+    fun moveVaultItemsToRecycleBin(items: List<MediaItem>, onDone: (Int) -> Unit = {}) {
+        if (items.isEmpty()) {
+            onDone(0)
+            return
+        }
+        val app = getApplication<Application>()
+        val ids = items.map { it.id }.distinct()
+        val playing = _nowPlaying.value
+        if (playing != null && playing.id in ids) {
+            onNotificationStop()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val manifestIds = VaultCryptoStorageEngine.getManifestEntries(app).map { it.id }.toSet()
+            val encryptedTargets = ids.filter { it in manifestIds }
+            val legacyTargets = items.filter { it.id !in manifestIds }
+            var movedCount = 0
+            if (encryptedTargets.isNotEmpty()) {
+                movedCount += VaultCryptoStorageEngine.moveVaultEntriesToRecycleBin(app, encryptedTargets)
+            }
+            if (legacyTargets.isNotEmpty()) {
+                runCatching { repository.decryptBatchFromVault(legacyTargets.map { it.id }) }
+                PermanentDeleteHelper.moveBatchToRecycleBin(app, legacyTargets)
+                movedCount += legacyTargets.size
+            }
+            refreshVaultManifestSnapshot()
+            val synced = repository.getPrivateIdsSnapshot().toMutableSet()
+            VaultCryptoStorageEngine.getManifestEntries(app).forEach { synced.add(it.id) }
+            _privateVaultIds.value = synced
+            withContext(Dispatchers.Main) {
+                recomputeFilteredMediaLists()
+                onDone(movedCount)
+            }
+        }
+    }
+
+    fun deleteVaultItemsPermanently(items: List<MediaItem>, onDone: (Int) -> Unit = {}) {
+        if (items.isEmpty()) {
+            onDone(0)
+            return
+        }
+        val app = getApplication<Application>()
+        val ids = items.map { it.id }.distinct()
+        val playing = _nowPlaying.value
+        if (playing != null && playing.id in ids) {
+            onNotificationStop()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val manifestIds = VaultCryptoStorageEngine.getManifestEntries(app).map { it.id }.toSet()
+            val encryptedTargets = ids.filter { it in manifestIds }
+            val legacyTargets = items.filter { it.id !in manifestIds }
+            var deletedCount = 0
+            if (encryptedTargets.isNotEmpty()) {
+                deletedCount += VaultCryptoStorageEngine.deleteVaultEntriesPermanently(app, encryptedTargets)
+            }
+            if (legacyTargets.isNotEmpty()) {
+                runCatching { repository.decryptBatchFromVault(legacyTargets.map { it.id }) }
+                val del = PermanentDeleteHelper.deleteBatchPermanently(app, legacyTargets)
+                if (del == 0) PermanentDeleteHelper.markItemsPermanentlyDeleted(app, legacyTargets)
+                deletedCount += legacyTargets.size
+            }
+            refreshVaultManifestSnapshot()
+            val synced = repository.getPrivateIdsSnapshot().toMutableSet()
+            VaultCryptoStorageEngine.getManifestEntries(app).forEach { synced.add(it.id) }
+            _privateVaultIds.value = synced
+            withContext(Dispatchers.Main) {
+                recomputeFilteredMediaLists()
+                onDone(deletedCount)
+            }
+        }
+    }
+
+    fun createVaultFolder(name: String) {
+        val updated = VaultCryptoStorageEngine.createVaultFolder(getApplication(), name)
+        _vaultCustomFolders.value = updated
+    }
+
+    fun moveVaultItemsToFolder(items: List<MediaItem>, targetFolder: String, onDone: () -> Unit = {}) {
+        if (items.isEmpty()) {
+            onDone()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            VaultCryptoStorageEngine.moveEntriesToFolder(
+                getApplication(),
+                items.map { it.id },
+                targetFolder
+            )
+            refreshVaultManifestSnapshot()
+            withContext(Dispatchers.Main) { onDone() }
+        }
+    }
+
+    fun setVaultItemsDecoyVisible(items: List<MediaItem>, showInDecoy: Boolean, onDone: () -> Unit = {}) {
+        if (items.isEmpty()) {
+            onDone()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            VaultCryptoStorageEngine.setDecoyVisibleForEntries(
+                getApplication(),
+                items.map { it.id },
+                showInDecoy
+            )
+            refreshVaultManifestSnapshot()
+            withContext(Dispatchers.Main) { onDone() }
         }
     }
 
@@ -3508,7 +3981,8 @@ class PlayerViewModel(application: Application) :
     }
 
     fun changeVaultPin(currentPin: String, newPin: String, onResult: (Boolean) -> Unit) {
-        if (newPin.length != 4 || newPin == "0000") {
+        val ctx = getApplication<Application>()
+        if (newPin.length !in listOf(4, 6) || !newPin.all { it.isDigit() } || VaultSecurityPrefs.isCustomOrDefaultDecoyPin(ctx, newPin)) {
             onResult(false)
             return
         }
@@ -3519,7 +3993,10 @@ class PlayerViewModel(application: Application) :
             if (storedHash == sha256Hash || storedHash == legacyHash) {
                 val nextHash = SecurityDefenseEngine.hashPinSha256(newPin)
                 repository.setVaultPin(nextHash)
-                SecurityDefenseEngine.resetFailedPinAttempts(getApplication())
+                val resolvedType = if (newPin.length == 6) VaultLockType.PIN_6 else VaultLockType.PIN_4
+                VaultSecurityPrefs.setLockType(ctx, resolvedType)
+                _vaultLockType.value = resolvedType
+                SecurityDefenseEngine.resetFailedPinAttempts(ctx)
                 _vaultLockoutSeconds.value = 0
                 onResult(true)
             } else {
@@ -3529,15 +4006,21 @@ class PlayerViewModel(application: Application) :
     }
 
     fun resetVaultPinAfterRecovery(newPin: String) {
-        if (newPin.length != 4 || newPin == "0000") return
+        val ctx = getApplication<Application>()
+        if (newPin.length !in listOf(4, 6) || !newPin.all { it.isDigit() } || VaultSecurityPrefs.isCustomOrDefaultDecoyPin(ctx, newPin)) return
         viewModelScope.launch {
             val pinHash = SecurityDefenseEngine.hashPinSha256(newPin)
             repository.setVaultPin(pinHash)
-            SecurityDefenseEngine.resetFailedPinAttempts(getApplication())
+            val resolvedType = if (newPin.length == 6) VaultLockType.PIN_6 else VaultLockType.PIN_4
+            VaultSecurityPrefs.setLockType(ctx, resolvedType)
+            _vaultLockType.value = resolvedType
+            SecurityDefenseEngine.resetFailedPinAttempts(ctx)
             _vaultLockoutSeconds.value = 0
             _vaultPinSet.value = true
             _isDecoyVault.value = false
             _vaultUnlocked.value = true
+            sawNotFaceDownBeforeFlip = false
+            faceDownConsecutiveCount = 0
             updateShakeSensorRegistration()
         }
     }
@@ -3778,6 +4261,12 @@ class PlayerViewModel(application: Application) :
         lastSavedVideoProgressId = mediaId
         lastSavedVideoProgressWallMs = nowMs
 
+        val app = getApplication<Application>()
+        if (mediaId in _privateVaultIds.value || VaultCryptoStorageEngine.isVaultMediaId(app, mediaId)) {
+            VaultCryptoStorageEngine.savePrivateProgress(app, mediaId, safePos)
+            return
+        }
+
         if (safePos > 0L) {
             prefs.edit()
                 .putString("last_watched_video_id", mediaId)
@@ -3794,6 +4283,10 @@ class PlayerViewModel(application: Application) :
     }
 
     suspend fun getVideoProgress(mediaId: String): Long {
+        val app = getApplication<Application>()
+        if (mediaId in _privateVaultIds.value || VaultCryptoStorageEngine.isVaultMediaId(app, mediaId)) {
+            return VaultCryptoStorageEngine.getPrivateProgress(app, mediaId)
+        }
         val dbPos = repository.getProgress(mediaId)
         val fastPrefPos = prefs.getLong("video_pos_$mediaId", 0L)
         return maxOf(dbPos, fastPrefPos)
@@ -3820,6 +4313,7 @@ class PlayerViewModel(application: Application) :
         progressJob?.cancel()
         sleepTimerJob?.cancel()
         lockoutTimerJob?.cancel()
+        autoLockDelayJob?.cancel()
         mediaObserverDebounceJob?.cancel()
         abandonSystemAudioFocus()
         try {

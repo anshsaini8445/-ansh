@@ -4,6 +4,10 @@ import android.app.Activity
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,7 +43,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.model.MediaItem
+import com.example.helpers.BiometricVaultHelper
+import com.example.helpers.FakeVaultHelper
+import com.example.helpers.IntruderSelfieHelper
+import com.example.helpers.VaultCryptoStorageEngine
+import com.example.helpers.VaultLockType
+import com.example.helpers.VaultMediaKind
 import com.example.ui.components.GuaranteedAlbumArt
 import com.example.ui.components.SimpleModeUiState
 import com.example.ui.components.VideoPlayerView
@@ -48,12 +59,16 @@ import com.example.viewmodel.PlayerViewModel
 import kotlinx.coroutines.launch
 
 private enum class VaultCategoryTab {
-    ALL, VIDEOS, AUDIO
+    ALL, VIDEOS, AUDIO, PHOTOS, DOCS
 }
 
 private enum class VaultSortOrder {
     NEWEST, NAME_AZ, LARGEST, LONGEST
 }
+
+private fun isVaultPhotoItem(item: MediaItem): Boolean = item.albumName == "vault:photo"
+private fun isVaultDocItem(item: MediaItem): Boolean = item.albumName == "vault:doc"
+private fun isVaultAudioItem(item: MediaItem): Boolean = !item.isVideo && !isVaultPhotoItem(item) && !isVaultDocItem(item)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -65,6 +80,7 @@ fun PrivateFolderScreen(
     accentColor: Color = HybridEmerald
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
 
@@ -76,21 +92,35 @@ fun PrivateFolderScreen(
     val lockoutSeconds by viewModel.vaultLockoutSeconds.collectAsState()
     val intruderLogs by viewModel.intruderLogs.collectAsState()
     val globalFlagSecure by viewModel.globalFlagSecure.collectAsState()
-    val autoLockOnMinimize by viewModel.autoLockOnMinimize.collectAsState()
-    val panicShakeLock by viewModel.panicShakeVaultLock.collectAsState()
     val recoveryQuestion by viewModel.vaultRecoveryQuestion.collectAsState()
     val selectedLanguage by viewModel.selectedLanguage.collectAsState()
+
+    val vaultLockType by viewModel.vaultLockType.collectAsState()
+    val vaultBiometricEnabled by viewModel.vaultBiometricEnabled.collectAsState()
+    val vaultAutoLockTimeout by viewModel.vaultAutoLockTimeout.collectAsState()
+    val vaultStealthCalcEnabled by viewModel.vaultStealthCalcEnabled.collectAsState()
+    val panicShakeLock by viewModel.panicShakeVaultLock.collectAsState()
+    val vaultFlipToLockEnabled by viewModel.vaultFlipToLockEnabled.collectAsState()
+    val vaultIntruderSelfieEnabled by viewModel.vaultIntruderSelfieEnabled.collectAsState()
+    val vaultCustomFolders by viewModel.vaultCustomFolders.collectAsState()
+    val vaultPendingDeleteIntent by viewModel.vaultPendingDeleteIntent.collectAsState()
+    val vaultIntruderCaptureNonce by viewModel.vaultIntruderCaptureNonce.collectAsState()
 
     val isHindi = remember(selectedLanguage) {
         com.example.ui.i18n.WorldLanguageEngine.isHindiActive(selectedLanguage)
     }
 
-    // PIN state
+    val biometricAvailable = remember(context) { BiometricVaultHelper.isBiometricAvailable(context) }
+
+    // PIN / Pattern Setup & Unlock state
+    var setupLockMode by remember { mutableStateOf(VaultLockType.PIN_4) }
     var pinDigits by remember { mutableStateOf("") }
     var setupStep by remember { mutableIntStateOf(1) }
     var setupFirstPin by remember { mutableStateOf("") }
+    var setupFirstPattern by remember { mutableStateOf<List<Int>>(emptyList()) }
     var keypadErrorMessage by remember { mutableStateOf<String?>(null) }
     var errorShakeTrigger by remember { mutableIntStateOf(0) }
+    var biometricAutoTriggered by remember { mutableStateOf(false) }
 
     // Vault browse & selection state
     var vaultCategoryTab by remember { mutableStateOf(VaultCategoryTab.ALL) }
@@ -105,18 +135,125 @@ fun PrivateFolderScreen(
 
     // Overlays & dialogs
     var showAddPicker by remember { mutableStateOf(false) }
+    var pickerTargetFolder by remember { mutableStateOf(VaultCryptoStorageEngine.DEFAULT_VAULT_FOLDER) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showChangePinDialog by remember { mutableStateOf(false) }
+    var showPatternSetupDialog by remember { mutableStateOf(false) }
+    var showCustomDecoyDialog by remember { mutableStateOf(false) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var moveTargetItems by remember { mutableStateOf<List<MediaItem>?>(null) }
     var showRecoverySetupDialog by remember { mutableStateOf(false) }
     var showForgotPinDialog by remember { mutableStateOf(false) }
     var showIntruderDialog by remember { mutableStateOf(false) }
     var infoDialogItem by remember { mutableStateOf<MediaItem?>(null) }
     var dismissedRecoveryBanner by remember { mutableStateOf(false) }
 
-    // Built-in Full Video Player & Audio Player inside Privacy Folder
+    // Built-in Full Media Viewers inside Privacy Vault
     var activeVaultVideo by remember { mutableStateOf<MediaItem?>(null) }
     var activeVaultVideoInitialPosMs by remember { mutableLongStateOf(0L) }
+    var activeVaultPhoto by remember { mutableStateOf<MediaItem?>(null) }
+    var activeVaultDoc by remember { mutableStateOf<MediaItem?>(null) }
     var showVaultFullAudioPlayer by remember { mutableStateOf(false) }
+
+    // Platform MediaStore consent launcher (Android 11+ original copy deletion confirmation)
+    val deleteSenderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) {
+        viewModel.consumeVaultPendingDeleteIntent()
+    }
+    LaunchedEffect(vaultPendingDeleteIntent) {
+        val pending = vaultPendingDeleteIntent ?: return@LaunchedEffect
+        runCatching {
+            deleteSenderLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+        }.onFailure {
+            viewModel.consumeVaultPendingDeleteIntent()
+        }
+    }
+
+    // Zero-Permission Photo Picker & SAF Document Picker
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(50)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importUrisToVault(
+                uris = uris,
+                mediaKind = VaultMediaKind.PHOTO,
+                targetVaultFolder = pickerTargetFolder
+            ) { count ->
+                showAddPicker = false
+                Toast.makeText(
+                    context,
+                    if (isHindi) "$count फ़ोटो एन्क्रिप्ट हो गईं" else "Encrypted $count photo(s) into $pickerTargetFolder",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+    val docPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importUrisToVault(
+                uris = uris,
+                mediaKind = VaultMediaKind.DOCUMENT,
+                targetVaultFolder = pickerTargetFolder
+            ) { count ->
+                showAddPicker = false
+                Toast.makeText(
+                    context,
+                    if (isHindi) "$count दस्तावेज़ एन्क्रिप्ट हो गए" else "Encrypted $count document(s) into $pickerTargetFolder",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    // Runtime Camera permission launcher for Intruder Selfie toggle
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.setVaultIntruderSelfieEnabled(granted)
+        Toast.makeText(
+            context,
+            if (granted) {
+                if (isHindi) "इंट्रूडर सेल्फ़ी चालू हो गई" else "Intruder Selfie Camera enabled"
+            } else {
+                if (isHindi) "कैमरा अनुमति अस्वीकृत" else "Camera permission denied"
+            },
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    // Silent front-camera intruder capture trigger
+    LaunchedEffect(vaultIntruderCaptureNonce) {
+        if (vaultIntruderCaptureNonce > 0L) {
+            IntruderSelfieHelper.captureSilentFrontPhoto(context, lifecycleOwner) { photoPath ->
+                if (!photoPath.isNullOrBlank()) {
+                    viewModel.attachIntruderSelfiePhoto(photoPath)
+                }
+            }
+        }
+    }
+
+    fun launchBiometricPrompt() {
+        BiometricVaultHelper.authenticate(
+            context = context,
+            title = if (isHindi) "प्राइवेसी वॉल्ट अनलॉक करें" else "Unlock Privacy Vault",
+            subtitle = if (isHindi) "फ़िंगरप्रिंट या फ़ेस से सत्यापन करें" else "Verify fingerprint or face to unlock",
+            negativeLabel = if (isHindi) "पिन / पैटर्न उपयोग करें" else "Use PIN / Pattern",
+            onSuccess = { viewModel.unlockVaultViaBiometric() },
+            onError = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+        )
+    }
+
+    LaunchedEffect(isPinSet, isUnlocked, vaultStealthCalcEnabled, vaultBiometricEnabled, biometricAvailable, lockoutSeconds) {
+        if (isPinSet && !isUnlocked && !vaultStealthCalcEnabled && vaultBiometricEnabled && biometricAvailable && lockoutSeconds == 0 && !biometricAutoTriggered) {
+            biometricAutoTriggered = true
+            launchBiometricPrompt()
+        } else if (isUnlocked) {
+            biometricAutoTriggered = false
+        }
+    }
 
     // Keep screenshots/recents preview blocked while inside Privacy Folder
     DisposableEffect(globalFlagSecure) {
@@ -138,16 +275,20 @@ fun PrivateFolderScreen(
             showAddPicker = false
             activeVaultVideo = null
             activeVaultVideoInitialPosMs = 0L
+            activeVaultPhoto = null
+            activeVaultDoc = null
             showVaultFullAudioPlayer = false
         }
+    }
+
+    val allVaultItems = remember(privateItems, isDecoyVault) {
+        if (isDecoyVault) privateItems.filter { it.coverUrl == "decoy_visible" } else privateItems
     }
 
     // Play locked video natively inside secure Privacy Folder
     if (isUnlocked && activeVaultVideo != null) {
         val currentVideo = activeVaultVideo!!
-        val vaultVideos = remember(privateItems, isDecoyVault) {
-            if (isDecoyVault) emptyList() else privateItems.filter { it.isVideo }
-        }
+        val vaultVideos = remember(allVaultItems) { allVaultItems.filter { it.isVideo } }
         DisposableEffect(Unit) {
             viewModel.setForegroundVideoActive(true)
             onDispose { viewModel.setForegroundVideoActive(false) }
@@ -182,6 +323,71 @@ fun PrivateFolderScreen(
         return
     }
 
+    // View encrypted photo natively inside PrivatePhotoViewerScreen
+    if (isUnlocked && activeVaultPhoto != null) {
+        val currentPhoto = activeVaultPhoto!!
+        val vaultPhotos = remember(allVaultItems) { allVaultItems.filter { isVaultPhotoItem(it) } }
+        PrivatePhotoViewerScreen(
+            photos = vaultPhotos,
+            initialPhoto = currentPhoto,
+            accentColor = accentColor,
+            isHindi = isHindi,
+            isDecoyVault = isDecoyVault,
+            onUnlock = { target ->
+                viewModel.unlockItemsFromVault(listOf(target)) {
+                    activeVaultPhoto = null
+                    Toast.makeText(context, if (isHindi) "फ़ोटो वापस गैलरी में लाई गई" else "Restored photo to library", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onMoveToRecycleBin = { target ->
+                viewModel.moveVaultItemsToRecycleBin(listOf(target)) {
+                    activeVaultPhoto = null
+                    Toast.makeText(context, if (isHindi) "रीसायकल बिन में भेजा गया (30 दिन सुरक्षित)" else "Moved to Recycle Bin (30 Days Safe)", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDeletePermanently = { target ->
+                viewModel.deleteVaultItemsPermanently(listOf(target)) {
+                    activeVaultPhoto = null
+                    Toast.makeText(context, if (isHindi) "हमेशा के लिए हटाया गया" else "Deleted permanently from device", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onShowInfo = { infoDialogItem = it },
+            onBackClick = { activeVaultPhoto = null }
+        )
+        return
+    }
+
+    // View encrypted PDF / text document natively inside PrivateDocumentViewerScreen
+    if (isUnlocked && activeVaultDoc != null) {
+        val currentDoc = activeVaultDoc!!
+        PrivateDocumentViewerScreen(
+            item = currentDoc,
+            accentColor = accentColor,
+            isHindi = isHindi,
+            isDecoyVault = isDecoyVault,
+            onUnlock = { target ->
+                viewModel.unlockItemsFromVault(listOf(target)) {
+                    activeVaultDoc = null
+                    Toast.makeText(context, if (isHindi) "दस्तावेज़ बाहर निकाला गया" else "Exported document to Downloads", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onMoveToRecycleBin = { target ->
+                viewModel.moveVaultItemsToRecycleBin(listOf(target)) {
+                    activeVaultDoc = null
+                    Toast.makeText(context, if (isHindi) "रीसायकल बिन में भेजा गया" else "Moved to Recycle Bin (30 Days Safe)", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDeletePermanently = { target ->
+                viewModel.deleteVaultItemsPermanently(listOf(target)) {
+                    activeVaultDoc = null
+                    Toast.makeText(context, if (isHindi) "हमेशा के लिए हटाया गया" else "Deleted permanently from device", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onBackClick = { activeVaultDoc = null }
+        )
+        return
+    }
+
     // Play locked song natively inside secure Privacy Folder
     if (isUnlocked && showVaultFullAudioPlayer) {
         BackHandler { showVaultFullAudioPlayer = false }
@@ -194,19 +400,31 @@ fun PrivateFolderScreen(
         return
     }
 
-    // Full-screen media picker for hiding files
+    // Full-screen media picker for hiding files (Videos, Songs, Photos, PDFs/Docs)
     if (isUnlocked && !isDecoyVault && showAddPicker) {
         PrivateFolderAddPickerScreen(
             publicMedia = allPublicMedia,
+            customFolders = vaultCustomFolders,
+            selectedTargetFolder = pickerTargetFolder,
+            onSelectTargetFolder = { pickerTargetFolder = it },
+            onCreateFolder = { viewModel.createVaultFolder(it) },
+            onImportPhotosClick = {
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onImportDocsClick = {
+                docPickerLauncher.launch(arrayOf("application/pdf", "text/plain", "text/*"))
+            },
             accentColor = accentColor,
             isHindi = isHindi,
             onConfirmLock = { chosen ->
-                viewModel.lockItemsInVault(chosen) { count ->
+                viewModel.lockItemsInVault(chosen, targetVaultFolder = pickerTargetFolder) { count ->
                     showAddPicker = false
                     val msg = if (isHindi) {
-                        "$count फ़ाइलें प्राइवेसी फ़ोल्डर में छिपाई गईं"
+                        "$count फ़ाइलें एन्क्रिप्ट होकर वॉल्ट में छिपीं"
                     } else {
-                        "Moved $count ${if (count == 1) "file" else "files"} to Privacy Folder"
+                        "Encrypted $count ${if (count == 1) "file" else "files"} into $pickerTargetFolder"
                     }
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
@@ -231,18 +449,17 @@ fun PrivateFolderScreen(
         }
     }
 
-    val allVaultItems = remember(privateItems, isDecoyVault) {
-        if (isDecoyVault) emptyList() else privateItems
-    }
     val totalVaultBytes = remember(allVaultItems) {
         allVaultItems.sumOf { it.size.coerceAtLeast(0L) }
     }
     val vaultVideosCount = remember(allVaultItems) { allVaultItems.count { it.isVideo } }
-    val vaultAudiosCount = remember(allVaultItems) { allVaultItems.count { !it.isVideo } }
+    val vaultAudiosCount = remember(allVaultItems) { allVaultItems.count { isVaultAudioItem(it) } }
+    val vaultPhotosCount = remember(allVaultItems) { allVaultItems.count { isVaultPhotoItem(it) } }
+    val vaultDocsCount = remember(allVaultItems) { allVaultItems.count { isVaultDocItem(it) } }
 
-    val availableFolders = remember(allVaultItems) {
-        allVaultItems
-            .map { it.folderName.ifBlank { "Internal Storage" } }
+    val availableFolders = remember(allVaultItems, vaultCustomFolders, isDecoyVault) {
+        val base = if (isDecoyVault) emptyList() else vaultCustomFolders
+        (base + allVaultItems.map { it.folderName.ifBlank { VaultCryptoStorageEngine.DEFAULT_VAULT_FOLDER } })
             .distinct()
             .sorted()
     }
@@ -251,12 +468,14 @@ fun PrivateFolderScreen(
         val byTab = when (vaultCategoryTab) {
             VaultCategoryTab.ALL -> allVaultItems
             VaultCategoryTab.VIDEOS -> allVaultItems.filter { it.isVideo }
-            VaultCategoryTab.AUDIO -> allVaultItems.filter { !it.isVideo }
+            VaultCategoryTab.AUDIO -> allVaultItems.filter { isVaultAudioItem(it) }
+            VaultCategoryTab.PHOTOS -> allVaultItems.filter { isVaultPhotoItem(it) }
+            VaultCategoryTab.DOCS -> allVaultItems.filter { isVaultDocItem(it) }
         }
         val byFolder = if (selectedFolderFilter == null) {
             byTab
         } else {
-            byTab.filter { it.folderName.ifBlank { "Internal Storage" } == selectedFolderFilter }
+            byTab.filter { it.folderName.ifBlank { VaultCryptoStorageEngine.DEFAULT_VAULT_FOLDER } == selectedFolderFilter }
         }
         val q = searchQuery.trim()
         val bySearch = if (q.isEmpty()) {
@@ -276,16 +495,21 @@ fun PrivateFolderScreen(
         }
     }
 
-    fun playVaultItem(item: MediaItem) {
-        if (item.isVideo) {
-            viewModel.pauseMusicForVideoPlayback()
-            coroutineScope.launch {
-                activeVaultVideoInitialPosMs = viewModel.getVideoProgress(item.id)
-                activeVaultVideo = item
+    fun openVaultItem(item: MediaItem) {
+        when {
+            isVaultPhotoItem(item) -> activeVaultPhoto = item
+            isVaultDocItem(item) -> activeVaultDoc = item
+            item.isVideo -> {
+                viewModel.pauseMusicForVideoPlayback()
+                coroutineScope.launch {
+                    activeVaultVideoInitialPosMs = viewModel.getVideoProgress(item.id)
+                    activeVaultVideo = item
+                }
             }
-        } else {
-            viewModel.playMusic(item)
-            showVaultFullAudioPlayer = true
+            else -> {
+                viewModel.playMusic(item, isVaultPrivate = true)
+                showVaultFullAudioPlayer = true
+            }
         }
     }
 
@@ -326,13 +550,11 @@ fun PrivateFolderScreen(
                     actions = {
                         TextButton(
                             onClick = {
-                                selectedIds = if (allVisibleSelected) {
-                                    emptySet()
-                                } else {
-                                    visibleItems.map { it.id }.toSet()
-                                }
+                                selectedIds = if (allVisibleSelected) emptySet() else visibleItems.map { it.id }.toSet()
                             },
-                            modifier = Modifier.testTag("privacy_selection_all")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("privacy_selection_all")
                         ) {
                             Text(
                                 text = if (allVisibleSelected) {
@@ -376,7 +598,7 @@ fun PrivateFolderScreen(
                                 onValueChange = { searchQuery = it },
                                 placeholder = {
                                     Text(
-                                        text = if (isHindi) "प्राइवेसी फ़ोल्डर में खोजें..." else "Search hidden files...",
+                                        text = if (isHindi) "प्राइवेसी वॉल्ट में खोजें..." else "Search hidden files...",
                                         color = HybridTextSecondary,
                                         fontSize = 14.sp
                                     )
@@ -389,7 +611,7 @@ fun PrivateFolderScreen(
                                     unfocusedIndicatorColor = Color.Transparent,
                                     focusedTextColor = Color.White,
                                     unfocusedTextColor = Color.White,
-                                    cursorColor = accentColor
+                                    cursorColor = effectiveAccent
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -398,18 +620,22 @@ fun PrivateFolderScreen(
                         } else {
                             Column {
                                 Text(
-                                    text = if (isHindi) "प्राइवेसी फ़ोल्डर" else "Privacy Folder",
+                                    text = if (!isUnlocked && vaultStealthCalcEnabled) {
+                                        if (isHindi) "कैलकुलेटर" else "Calculator"
+                                    } else {
+                                        if (isHindi) "प्राइवेसी वॉल्ट" else "Privacy Vault"
+                                    },
                                     color = Color.White,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 19.sp
                                 )
                                 if (isUnlocked) {
+                                    val countLabel = if (isHindi) "${allVaultItems.size} फ़ाइलें" else "${allVaultItems.size} ${if (allVaultItems.size == 1) "file" else "files"}"
                                     Text(
                                         text = if (isDecoyVault) {
-                                            if (isHindi) "0 फ़ाइलें • सुरक्षित स्थान" else "0 files • Protected Space"
+                                            "$countLabel • ${if (isHindi) "सुरक्षित स्थान" else "Protected Space"}"
                                         } else {
-                                            val countLabel = if (isHindi) "${allVaultItems.size} फ़ाइलें" else "${allVaultItems.size} ${if (allVaultItems.size == 1) "file" else "files"}"
-                                            "$countLabel • ${formatPickerBytes(totalVaultBytes)}"
+                                            "$countLabel • ${formatPickerBytes(totalVaultBytes)} • AES-256"
                                         },
                                         color = HybridTextSecondary,
                                         fontSize = 11.sp
@@ -555,8 +781,8 @@ fun PrivateFolderScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Button(
@@ -564,30 +790,86 @@ fun PrivateFolderScreen(
                                     val targets = allVaultItems.filter { it.id in selectedIds }
                                     viewModel.unlockItemsFromVault(targets) { count ->
                                         selectedIds = emptySet()
-                                        val msg = if (isHindi) {
-                                            "$count फ़ाइलें वापस गैलरी में अनलॉक हुईं"
-                                        } else {
-                                            "Restored $count ${if (count == 1) "file" else "files"} to public library"
-                                        }
-                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(
+                                            context,
+                                            if (isHindi) "$count फ़ाइलें अनलॉक हुईं" else "Restored $count file(s)",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     }
                                 },
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
                                     .testTag("privacy_batch_unlock_btn"),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = HybridGold,
-                                    contentColor = Color.Black
-                                )
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = HybridGold, contentColor = Color.Black)
                             ) {
-                                Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (isHindi) "अनलॉक करें (${selectedIds.size})" else "Unlock & Restore (${selectedIds.size})",
-                                    fontWeight = FontWeight.ExtraBold
-                                )
+                                Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (isHindi) "अनलॉक" else "Unlock", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, maxLines = 1)
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    moveTargetItems = allVaultItems.filter { it.id in selectedIds }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("privacy_batch_move_btn"),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp)
+                            ) {
+                                Icon(Icons.Default.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (isHindi) "फ़ोल्डर" else "Folder", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    val targets = allVaultItems.filter { it.id in selectedIds }
+                                    viewModel.moveVaultItemsToRecycleBin(targets) { count ->
+                                        selectedIds = emptySet()
+                                        Toast.makeText(
+                                            context,
+                                            if (isHindi) "$count बिन में भेजे गए" else "Moved $count to Recycle Bin",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("privacy_batch_recycle_btn"),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp)
+                            ) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = HybridGold, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (isHindi) "बिन" else "Bin 30d", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                            }
+                            Button(
+                                onClick = {
+                                    val targets = allVaultItems.filter { it.id in selectedIds }
+                                    viewModel.deleteVaultItemsPermanently(targets) { count ->
+                                        selectedIds = emptySet()
+                                        Toast.makeText(
+                                            context,
+                                            if (isHindi) "$count स्थायी रूप से हटे" else "Deleted $count permanently",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("privacy_batch_delete_btn"),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = HybridCoralRed, contentColor = Color.White)
+                            ) {
+                                Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (isHindi) "हटाएँ" else "Delete", fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, maxLines = 1)
                             }
                         }
                     }
@@ -601,104 +883,226 @@ fun PrivateFolderScreen(
                 .padding(innerPadding)
         ) {
             if (!isPinSet) {
-                PrivateFolderPinPad(
-                    title = if (setupStep == 1) {
-                        if (isHindi) "प्राइवेसी पिन बनाएँ" else "Set Privacy PIN"
-                    } else {
-                        if (isHindi) "पिन की पुष्टि करें" else "Confirm Your PIN"
-                    },
-                    subtitle = if (setupStep == 1) {
-                        if (isHindi) "अपने निजी वीडियो और गानों को छिपाने के लिए 4 अंकों का पिन चुनें"
-                        else "Create a 4-digit PIN to keep your personal videos and music private"
-                    } else {
-                        if (isHindi) "पुष्टि करने के लिए वही 4 अंकों का पिन फिर से डालें"
-                        else "Re-enter the same 4-digit PIN to confirm"
-                    },
-                    stepBadge = if (setupStep == 1) {
-                        if (isHindi) "चरण 1 / 2" else "Step 1 of 2"
-                    } else {
-                        if (isHindi) "चरण 2 / 2" else "Step 2 of 2"
-                    },
-                    pinDigits = pinDigits,
-                    errorMessage = keypadErrorMessage,
-                    errorTrigger = errorShakeTrigger,
-                    accentColor = accentColor,
-                    isHindi = isHindi,
-                    onDigitPress = { digit ->
-                        if (pinDigits.length < 4) {
-                            pinDigits += digit
-                            keypadErrorMessage = null
-                            if (pinDigits.length == 4) {
-                                if (pinDigits == "0000") {
-                                    keypadErrorMessage = if (isHindi) "0000 मान्य नहीं है, कोई और पिन चुनें" else "0000 is reserved. Please choose another PIN."
-                                    pinDigits = ""
-                                    errorShakeTrigger++
-                                } else if (setupStep == 1) {
-                                    setupFirstPin = pinDigits
-                                    pinDigits = ""
-                                    setupStep = 2
-                                } else if (pinDigits == setupFirstPin) {
-                                    viewModel.setupVaultPin(pinDigits)
-                                    Toast.makeText(
-                                        context,
-                                        if (isHindi) "प्राइवेसी फ़ोल्डर तैयार है!" else "Privacy Folder Ready!",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                } else {
-                                    keypadErrorMessage = if (isHindi) "पिन मैच नहीं हुआ, फिर से डालें" else "PINs did not match. Try again."
-                                    setupStep = 1
-                                    pinDigits = ""
-                                    errorShakeTrigger++
-                                }
+                if (setupLockMode == VaultLockType.PATTERN) {
+                    PrivateFolderPatternLockPad(
+                        title = if (setupStep == 1) {
+                            if (isHindi) "प्राइवेसी पैटर्न बनाएँ" else "Set Privacy Pattern"
+                        } else {
+                            if (isHindi) "पैटर्न की पुष्टि करें" else "Confirm Your Pattern"
+                        },
+                        subtitle = if (setupStep == 1) {
+                            if (isHindi) "कम से कम 4 बिंदुओं को जोड़ें" else "Connect at least 4 dots to protect your private files"
+                        } else {
+                            if (isHindi) "पुष्टि करने के लिए वही पैटर्न दोबारा बनाएँ" else "Draw the same pattern again to confirm"
+                        },
+                        stepBadge = if (setupStep == 1) {
+                            if (isHindi) "चरण 1 / 2" else "Step 1 of 2"
+                        } else {
+                            if (isHindi) "चरण 2 / 2" else "Step 2 of 2"
+                        },
+                        errorMessage = keypadErrorMessage,
+                        errorTrigger = errorShakeTrigger,
+                        accentColor = accentColor,
+                        isHindi = isHindi,
+                        onPatternComplete = { nodes ->
+                            if (nodes.size < 4) {
+                                keypadErrorMessage = if (isHindi) "कम से कम 4 बिंदु जोड़ें" else "Connect at least 4 dots"
+                                errorShakeTrigger++
+                            } else if (setupStep == 1) {
+                                setupFirstPattern = nodes
+                                keypadErrorMessage = null
+                                setupStep = 2
+                            } else if (nodes == setupFirstPattern) {
+                                viewModel.setupVaultPattern(nodes)
+                                Toast.makeText(
+                                    context,
+                                    if (isHindi) "प्राइवेसी पैटर्न तैयार है!" else "Privacy Vault Ready!",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                keypadErrorMessage = if (isHindi) "पैटर्न मैच नहीं हुआ" else "Patterns did not match. Try again."
+                                setupStep = 1
+                                setupFirstPattern = emptyList()
+                                errorShakeTrigger++
                             }
-                        }
-                    },
-                    onBackspace = { if (pinDigits.isNotEmpty()) pinDigits = pinDigits.dropLast(1) },
-                    onClearPin = { pinDigits = "" }
-                )
-            } else if (!isUnlocked) {
-                val isLockedOut = lockoutSeconds > 0
-                PrivateFolderPinPad(
-                    title = if (isLockedOut) {
-                        if (isHindi) "अस्थायी रूप से लॉक (${lockoutSeconds}s)" else "Temporarily Locked (${lockoutSeconds}s)"
-                    } else {
-                        if (isHindi) "प्राइवेसी पिन डालें" else "Enter Privacy PIN"
-                    },
-                    subtitle = if (isLockedOut) {
-                        if (isHindi) "बहुत अधिक गलत प्रयास! कृपया ${lockoutSeconds} सेकंड प्रतीक्षा करें।"
-                        else "Too many incorrect attempts. Please wait ${lockoutSeconds}s before trying again."
-                    } else {
-                        if (isHindi) "अपने छिपे हुए वीडियो और गाने देखने के लिए अनलॉक करें"
-                        else "Unlock to access your hidden videos and music"
-                    },
-                    pinDigits = pinDigits,
-                    errorMessage = if (isLockedOut) null else keypadErrorMessage,
-                    errorTrigger = errorShakeTrigger,
-                    accentColor = accentColor,
-                    isLockedOut = isLockedOut,
-                    showForgotPin = true,
-                    isHindi = isHindi,
-                    onDigitPress = { digit ->
-                        if (isLockedOut) return@PrivateFolderPinPad
-                        if (pinDigits.length < 4) {
-                            pinDigits += digit
+                        },
+                        secondaryActionLabel = if (isHindi) "4-अंक पिन का उपयोग करें" else "Switch to 4-Digit PIN Setup",
+                        onSecondaryActionClick = {
+                            setupLockMode = VaultLockType.PIN_4
+                            setupStep = 1
+                            pinDigits = ""
                             keypadErrorMessage = null
-                            if (pinDigits.length == 4) {
-                                val entered = pinDigits
-                                viewModel.verifyVaultPin(entered) { matched ->
-                                    if (!matched) {
-                                        keypadErrorMessage = if (isHindi) "गलत पिन! कृपया दोबारा कोशिश करें" else "Incorrect PIN. Please try again."
+                        }
+                    )
+                } else {
+                    val targetLen = if (setupLockMode == VaultLockType.PIN_6) 6 else 4
+                    PrivateFolderPinPad(
+                        title = if (setupStep == 1) {
+                            if (isHindi) "प्राइवेसी पिन बनाएँ" else "Set Privacy PIN"
+                        } else {
+                            if (isHindi) "पिन की पुष्टि करें" else "Confirm Your PIN"
+                        },
+                        subtitle = if (setupStep == 1) {
+                            if (isHindi) "अपने निजी वीडियो, फ़ोटो और PDF छिपाने के लिए $targetLen अंकों का पिन चुनें"
+                            else "Create a $targetLen-digit PIN to encrypt your private videos, music, photos & PDFs"
+                        } else {
+                            if (isHindi) "पुष्टि करने के लिए वही $targetLen अंकों का पिन फिर से डालें"
+                            else "Re-enter the same $targetLen-digit PIN to confirm"
+                        },
+                        stepBadge = if (setupStep == 1) {
+                            if (isHindi) "चरण 1 / 2" else "Step 1 of 2"
+                        } else {
+                            if (isHindi) "चरण 2 / 2" else "Step 2 of 2"
+                        },
+                        pinDigits = pinDigits,
+                        pinLength = targetLen,
+                        errorMessage = keypadErrorMessage,
+                        errorTrigger = errorShakeTrigger,
+                        accentColor = accentColor,
+                        isHindi = isHindi,
+                        onDigitPress = { digit ->
+                            if (pinDigits.length < targetLen) {
+                                pinDigits += digit
+                                keypadErrorMessage = null
+                                if (pinDigits.length == targetLen) {
+                                    if (pinDigits == FakeVaultHelper.DECOY_PIN || pinDigits == FakeVaultHelper.DECOY_PIN_6) {
+                                        keypadErrorMessage = if (isHindi) "$pinDigits मान्य नहीं है, कोई और पिन चुनें" else "$pinDigits is reserved for Decoy Vault. Choose another PIN."
+                                        pinDigits = ""
+                                        errorShakeTrigger++
+                                    } else if (setupStep == 1) {
+                                        setupFirstPin = pinDigits
+                                        pinDigits = ""
+                                        setupStep = 2
+                                    } else if (pinDigits == setupFirstPin) {
+                                        viewModel.setupVaultPin(pinDigits)
+                                        Toast.makeText(
+                                            context,
+                                            if (isHindi) "प्राइवेसी वॉल्ट तैयार है!" else "Privacy Vault Ready!",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        keypadErrorMessage = if (isHindi) "पिन मैच नहीं हुआ, फिर से डालें" else "PINs did not match. Try again."
+                                        setupStep = 1
                                         pinDigits = ""
                                         errorShakeTrigger++
                                     }
                                 }
                             }
+                        },
+                        onBackspace = { if (pinDigits.isNotEmpty()) pinDigits = pinDigits.dropLast(1) },
+                        onClearPin = { pinDigits = "" },
+                        secondaryActionLabel = when (setupLockMode) {
+                            VaultLockType.PIN_4 -> if (isHindi) "6-अंक पिन या पैटर्न चुनें" else "Switch to 6-Digit PIN"
+                            else -> if (isHindi) "पैटर्न लॉक का उपयोग करें" else "Switch to Pattern Lock"
+                        },
+                        onSecondaryActionClick = {
+                            setupLockMode = if (setupLockMode == VaultLockType.PIN_4) VaultLockType.PIN_6 else VaultLockType.PATTERN
+                            setupStep = 1
+                            pinDigits = ""
+                            setupFirstPin = ""
+                            keypadErrorMessage = null
                         }
-                    },
-                    onBackspace = { if (!isLockedOut && pinDigits.isNotEmpty()) pinDigits = pinDigits.dropLast(1) },
-                    onClearPin = { if (!isLockedOut) pinDigits = "" },
-                    onForgotPinClick = { showForgotPinDialog = true }
-                )
+                    )
+                }
+            } else if (!isUnlocked) {
+                val isLockedOut = lockoutSeconds > 0
+                when {
+                    vaultStealthCalcEnabled -> {
+                        PrivateFolderStealthCalculatorPad(
+                            accentColor = accentColor,
+                            isLockedOut = isLockedOut,
+                            lockoutSeconds = lockoutSeconds,
+                            showBiometricButton = vaultBiometricEnabled && biometricAvailable,
+                            isHindi = isHindi,
+                            onVerifyStealthPin = { candidate, callback ->
+                                viewModel.verifyVaultPin(candidate, callback)
+                            },
+                            onBiometricClick = { launchBiometricPrompt() },
+                            onForgotPinClick = { showForgotPinDialog = true }
+                        )
+                    }
+                    vaultLockType == VaultLockType.PATTERN -> {
+                        PrivateFolderPatternLockPad(
+                            title = if (isLockedOut) {
+                                if (isHindi) "अस्थायी रूप से लॉक (${lockoutSeconds}s)" else "Temporarily Locked (${lockoutSeconds}s)"
+                            } else {
+                                if (isHindi) "प्राइवेसी पैटर्न बनाएँ" else "Draw Privacy Pattern"
+                            },
+                            subtitle = if (isLockedOut) {
+                                if (isHindi) "बहुत अधिक गलत प्रयास! ${lockoutSeconds} सेकंड प्रतीक्षा करें।"
+                                else "Too many incorrect attempts. Wait ${lockoutSeconds}s."
+                            } else {
+                                if (isHindi) "अपने छिपे हुए मीडिया को अनलॉक करने के लिए पैटर्न बनाएँ"
+                                else "Draw your pattern to unlock your encrypted vault"
+                            },
+                            errorMessage = if (isLockedOut) null else keypadErrorMessage,
+                            errorTrigger = errorShakeTrigger,
+                            accentColor = accentColor,
+                            isLockedOut = isLockedOut,
+                            showForgotPin = true,
+                            showBiometricButton = vaultBiometricEnabled && biometricAvailable,
+                            isHindi = isHindi,
+                            onPatternComplete = { nodes ->
+                                if (isLockedOut) return@PrivateFolderPatternLockPad
+                                viewModel.verifyVaultPattern(nodes) { matched ->
+                                    if (!matched) {
+                                        keypadErrorMessage = if (isHindi) "गलत पैटर्न! फिर से कोशिश करें" else "Incorrect pattern. Try again."
+                                        errorShakeTrigger++
+                                    }
+                                }
+                            },
+                            onBiometricClick = { launchBiometricPrompt() },
+                            onForgotPinClick = { showForgotPinDialog = true }
+                        )
+                    }
+                    else -> {
+                        val expectedLen = vaultLockType.expectedDigits.coerceIn(4, 6)
+                        PrivateFolderPinPad(
+                            title = if (isLockedOut) {
+                                if (isHindi) "अस्थायी रूप से लॉक (${lockoutSeconds}s)" else "Temporarily Locked (${lockoutSeconds}s)"
+                            } else {
+                                if (isHindi) "प्राइवेसी पिन डालें" else "Enter Privacy PIN"
+                            },
+                            subtitle = if (isLockedOut) {
+                                if (isHindi) "बहुत अधिक गलत प्रयास! कृपया ${lockoutSeconds} सेकंड प्रतीक्षा करें।"
+                                else "Too many incorrect attempts. Please wait ${lockoutSeconds}s before trying again."
+                            } else {
+                                if (isHindi) "अपने छिपे हुए वीडियो, गाने, फ़ोटो और दस्तावेज़ देखने के लिए अनलॉक करें"
+                                else "Unlock to access your encrypted videos, music, photos & docs"
+                            },
+                            pinDigits = pinDigits,
+                            pinLength = expectedLen,
+                            errorMessage = if (isLockedOut) null else keypadErrorMessage,
+                            errorTrigger = errorShakeTrigger,
+                            accentColor = accentColor,
+                            isLockedOut = isLockedOut,
+                            showForgotPin = true,
+                            showBiometricButton = vaultBiometricEnabled && biometricAvailable,
+                            isHindi = isHindi,
+                            onDigitPress = { digit ->
+                                if (isLockedOut) return@PrivateFolderPinPad
+                                if (pinDigits.length < expectedLen) {
+                                    pinDigits += digit
+                                    keypadErrorMessage = null
+                                    if (pinDigits.length == expectedLen) {
+                                        val entered = pinDigits
+                                        viewModel.verifyVaultPin(entered) { matched ->
+                                            if (!matched) {
+                                                keypadErrorMessage = if (isHindi) "गलत पिन! कृपया दोबारा कोशिश करें" else "Incorrect PIN. Please try again."
+                                                pinDigits = ""
+                                                errorShakeTrigger++
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            onBackspace = { if (!isLockedOut && pinDigits.isNotEmpty()) pinDigits = pinDigits.dropLast(1) },
+                            onClearPin = { if (!isLockedOut) pinDigits = "" },
+                            onBiometricClick = { launchBiometricPrompt() },
+                            onForgotPinClick = { showForgotPinDialog = true }
+                        )
+                    }
+                }
             } else {
                 Column(modifier = Modifier.fillMaxSize()) {
                     // Gentle one-time security question prompt if not yet configured
@@ -741,38 +1145,61 @@ fun PrivateFolderScreen(
                         }
                     }
 
-                    // Category Filter Row: All | Videos | Music
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    // Category Filter Row: All | Videos | Music | Photos | Docs
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        VaultCategoryChip(
-                            modifier = Modifier.weight(1f),
-                            label = if (isHindi) "सभी (${allVaultItems.size})" else "All (${allVaultItems.size})",
-                            selected = vaultCategoryTab == VaultCategoryTab.ALL,
-                            accent = effectiveAccent,
-                            onClick = { vaultCategoryTab = VaultCategoryTab.ALL }
-                        )
-                        VaultCategoryChip(
-                            modifier = Modifier.weight(1f),
-                            label = if (isHindi) "वीडियो ($vaultVideosCount)" else "Videos ($vaultVideosCount)",
-                            selected = vaultCategoryTab == VaultCategoryTab.VIDEOS,
-                            accent = if (isSimpleMode) effectiveAccent else HybridCyan,
-                            onClick = { vaultCategoryTab = VaultCategoryTab.VIDEOS }
-                        )
-                        VaultCategoryChip(
-                            modifier = Modifier.weight(1f),
-                            label = if (isHindi) "गाने ($vaultAudiosCount)" else "Music ($vaultAudiosCount)",
-                            selected = vaultCategoryTab == VaultCategoryTab.AUDIO,
-                            accent = if (isSimpleMode) effectiveAccent else HybridGold,
-                            onClick = { vaultCategoryTab = VaultCategoryTab.AUDIO }
-                        )
+                        item {
+                            VaultCategoryChip(
+                                label = if (isHindi) "सभी (${allVaultItems.size})" else "All (${allVaultItems.size})",
+                                selected = vaultCategoryTab == VaultCategoryTab.ALL,
+                                accent = effectiveAccent,
+                                testTag = "vault_tab_all",
+                                onClick = { vaultCategoryTab = VaultCategoryTab.ALL }
+                            )
+                        }
+                        item {
+                            VaultCategoryChip(
+                                label = if (isHindi) "वीडियो ($vaultVideosCount)" else "Videos ($vaultVideosCount)",
+                                selected = vaultCategoryTab == VaultCategoryTab.VIDEOS,
+                                accent = if (isSimpleMode) effectiveAccent else HybridCyan,
+                                testTag = "vault_tab_videos",
+                                onClick = { vaultCategoryTab = VaultCategoryTab.VIDEOS }
+                            )
+                        }
+                        item {
+                            VaultCategoryChip(
+                                label = if (isHindi) "गाने ($vaultAudiosCount)" else "Music ($vaultAudiosCount)",
+                                selected = vaultCategoryTab == VaultCategoryTab.AUDIO,
+                                accent = if (isSimpleMode) effectiveAccent else HybridGold,
+                                testTag = "vault_tab_audio",
+                                onClick = { vaultCategoryTab = VaultCategoryTab.AUDIO }
+                            )
+                        }
+                        item {
+                            VaultCategoryChip(
+                                label = if (isHindi) "फ़ोटो ($vaultPhotosCount)" else "Photos ($vaultPhotosCount)",
+                                selected = vaultCategoryTab == VaultCategoryTab.PHOTOS,
+                                accent = if (isSimpleMode) effectiveAccent else HybridEmerald,
+                                testTag = "vault_tab_photos",
+                                onClick = { vaultCategoryTab = VaultCategoryTab.PHOTOS }
+                            )
+                        }
+                        item {
+                            VaultCategoryChip(
+                                label = if (isHindi) "दस्तावेज़ ($vaultDocsCount)" else "Docs ($vaultDocsCount)",
+                                selected = vaultCategoryTab == VaultCategoryTab.DOCS,
+                                accent = if (isSimpleMode) effectiveAccent else HybridGold,
+                                testTag = "vault_tab_docs",
+                                onClick = { vaultCategoryTab = VaultCategoryTab.DOCS }
+                            )
+                        }
                     }
 
-                    // Source Folder Chips when 2+ folders exist in Privacy Folder
-                    if (availableFolders.size > 1) {
+                    // Vault Folder Chips + New Folder button
+                    if (!isDecoyVault) {
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -781,6 +1208,7 @@ fun PrivateFolderScreen(
                                 FilterChip(
                                     selected = selectedFolderFilter == null,
                                     onClick = { selectedFolderFilter = null },
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                     label = {
                                         Text(
                                             text = if (isHindi) "सभी फ़ोल्डर" else "All Folders",
@@ -801,11 +1229,12 @@ fun PrivateFolderScreen(
                                     )
                                 )
                             }
-                            items(availableFolders) { folder ->
+                            items(availableFolders, key = { it }) { folder ->
                                 val isSelected = selectedFolderFilter == folder
                                 FilterChip(
                                     selected = isSelected,
                                     onClick = { selectedFolderFilter = if (isSelected) null else folder },
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                     label = { Text(folder, fontSize = 12.sp, maxLines = 1) },
                                     leadingIcon = {
                                         Icon(
@@ -828,6 +1257,29 @@ fun PrivateFolderScreen(
                                         borderColor = Color.White.copy(alpha = 0.12f),
                                         selectedBorderColor = effectiveAccent.copy(alpha = 0.6f)
                                     )
+                                )
+                            }
+                            item {
+                                AssistChip(
+                                    onClick = { showCreateFolderDialog = true },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("vault_new_folder_chip"),
+                                    label = {
+                                        Text(
+                                            text = if (isHindi) "+ नया फ़ोल्डर" else "+ Folder",
+                                            fontSize = 12.sp,
+                                            color = effectiveAccent
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.CreateNewFolder,
+                                            contentDescription = "New Folder",
+                                            tint = effectiveAccent,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
                                 )
                             }
                         }
@@ -856,26 +1308,61 @@ fun PrivateFolderScreen(
                                     item = item,
                                     isSelected = item.id in selectedIds,
                                     isSelectionMode = isSelectionMode,
+                                    isDecoyVault = isDecoyVault,
                                     accentColor = effectiveAccent,
                                     isHindi = isHindi,
                                     onClick = {
                                         if (isSelectionMode) {
                                             toggleSelection(item.id)
                                         } else {
-                                            playVaultItem(item)
+                                            openVaultItem(item)
                                         }
                                     },
                                     onLongClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         toggleSelection(item.id)
                                     },
+                                    onMoveFolder = { moveTargetItems = listOf(item) },
+                                    onToggleDecoySafe = {
+                                        val next = item.coverUrl != "decoy_visible"
+                                        viewModel.setVaultItemsDecoyVisible(listOf(item), next) {
+                                            Toast.makeText(
+                                                context,
+                                                if (next) {
+                                                    if (isHindi) "डेकॉय वॉल्ट में जोड़ा गया" else "Marked visible in Decoy Vault"
+                                                } else {
+                                                    if (isHindi) "डेकॉय वॉल्ट से हटाया गया" else "Removed from Decoy Vault"
+                                                },
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
                                     onUnlock = {
-                                        viewModel.toggleVaultLock(item)
-                                        Toast.makeText(
-                                            context,
-                                            if (isHindi) "गैलरी में अनलॉक किया गया" else "Restored to public library",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                        viewModel.unlockItemsFromVault(listOf(item)) {
+                                            Toast.makeText(
+                                                context,
+                                                if (isHindi) "वापस गैलरी में अनलॉक किया गया" else "Restored to public library",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    onMoveToRecycleBin = {
+                                        viewModel.moveVaultItemsToRecycleBin(listOf(item)) {
+                                            Toast.makeText(
+                                                context,
+                                                if (isHindi) "रीसायकल बिन में भेजा गया (30 दिन सुरक्षित)" else "Moved to Recycle Bin (30 Days Safe)",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    onDeletePermanently = {
+                                        viewModel.deleteVaultItemsPermanently(listOf(item)) {
+                                            Toast.makeText(
+                                                context,
+                                                if (isHindi) "हमेशा के लिए हटाया गया" else "Deleted permanently from device",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
                                     },
                                     onShowInfo = { infoDialogItem = item }
                                 )
@@ -892,26 +1379,61 @@ fun PrivateFolderScreen(
                                     item = item,
                                     isSelected = item.id in selectedIds,
                                     isSelectionMode = isSelectionMode,
+                                    isDecoyVault = isDecoyVault,
                                     accentColor = effectiveAccent,
                                     isHindi = isHindi,
                                     onClick = {
                                         if (isSelectionMode) {
                                             toggleSelection(item.id)
                                         } else {
-                                            playVaultItem(item)
+                                            openVaultItem(item)
                                         }
                                     },
                                     onLongClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         toggleSelection(item.id)
                                     },
+                                    onMoveFolder = { moveTargetItems = listOf(item) },
+                                    onToggleDecoySafe = {
+                                        val next = item.coverUrl != "decoy_visible"
+                                        viewModel.setVaultItemsDecoyVisible(listOf(item), next) {
+                                            Toast.makeText(
+                                                context,
+                                                if (next) {
+                                                    if (isHindi) "डेकॉय वॉल्ट में जोड़ा गया" else "Marked visible in Decoy Vault"
+                                                } else {
+                                                    if (isHindi) "डेकॉय वॉल्ट से हटाया गया" else "Removed from Decoy Vault"
+                                                },
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
                                     onUnlock = {
-                                        viewModel.toggleVaultLock(item)
-                                        Toast.makeText(
-                                            context,
-                                            if (isHindi) "गैलरी में अनलॉक किया गया" else "Restored to public library",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                        viewModel.unlockItemsFromVault(listOf(item)) {
+                                            Toast.makeText(
+                                                context,
+                                                if (isHindi) "वापस गैलरी में अनलॉक किया गया" else "Restored to public library",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    onMoveToRecycleBin = {
+                                        viewModel.moveVaultItemsToRecycleBin(listOf(item)) {
+                                            Toast.makeText(
+                                                context,
+                                                if (isHindi) "रीसायकल बिन में भेजा गया (30 दिन सुरक्षित)" else "Moved to Recycle Bin (30 Days Safe)",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    onDeletePermanently = {
+                                        viewModel.deleteVaultItemsPermanently(listOf(item)) {
+                                            Toast.makeText(
+                                                context,
+                                                if (isHindi) "हमेशा के लिए हटाया गया" else "Deleted permanently from device",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
                                     },
                                     onShowInfo = { infoDialogItem = item }
                                 )
@@ -926,22 +1448,58 @@ fun PrivateFolderScreen(
     // Dialogs
     if (showSettingsDialog) {
         PrivateFolderSettingsDialog(
-            autoLockOnMinimize = autoLockOnMinimize,
+            lockType = vaultLockType,
+            hasPatternConfigured = viewModel.hasVaultPatternConfigured(),
+            hasCustomDecoyPin = viewModel.hasCustomDecoyPin(),
+            biometricAvailable = biometricAvailable,
+            biometricEnabled = vaultBiometricEnabled,
+            autoLockTimeout = vaultAutoLockTimeout,
+            stealthCalcEnabled = vaultStealthCalcEnabled,
             panicShakeLock = panicShakeLock,
+            flipToLockEnabled = vaultFlipToLockEnabled,
+            intruderSelfieEnabled = vaultIntruderSelfieEnabled,
             hasRecoveryQuestion = viewModel.hasVaultRecoveryQuestion(),
             intruderCount = intruderLogs.size,
             accentColor = effectiveAccent,
             isHindi = isHindi,
+            onSelectLockType = { nextType ->
+                if (nextType == VaultLockType.PATTERN && !viewModel.hasVaultPatternConfigured()) {
+                    showSettingsDialog = false
+                    showPatternSetupDialog = true
+                } else {
+                    viewModel.setVaultLockType(nextType)
+                }
+            },
             onChangePin = {
                 showSettingsDialog = false
                 showChangePinDialog = true
+            },
+            onSetupPattern = {
+                showSettingsDialog = false
+                showPatternSetupDialog = true
+            },
+            onSetupDecoyPin = {
+                showSettingsDialog = false
+                showCustomDecoyDialog = true
             },
             onSetupRecovery = {
                 showSettingsDialog = false
                 showRecoverySetupDialog = true
             },
-            onToggleAutoLock = { viewModel.toggleAutoLockOnMinimize() },
+            onToggleBiometric = { viewModel.toggleVaultBiometric() },
+            onSelectAutoLockTimeout = { timeout -> viewModel.setVaultAutoLockTimeout(timeout) },
+            onToggleStealthCalc = { viewModel.toggleVaultStealthCalculator() },
             onTogglePanicShake = { viewModel.togglePanicShakeVaultLock() },
+            onToggleFlipToLock = { viewModel.toggleVaultFlipToLock() },
+            onToggleIntruderSelfie = {
+                if (vaultIntruderSelfieEnabled) {
+                    viewModel.setVaultIntruderSelfieEnabled(false)
+                } else if (IntruderSelfieHelper.hasCameraPermission(context)) {
+                    viewModel.setVaultIntruderSelfieEnabled(true)
+                } else {
+                    cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+                }
+            },
             onOpenIntruderLogs = {
                 showSettingsDialog = false
                 showIntruderDialog = true
@@ -951,6 +1509,82 @@ fun PrivateFolderScreen(
                 viewModel.lockVault()
             },
             onDismiss = { showSettingsDialog = false }
+        )
+    }
+
+    if (showPatternSetupDialog) {
+        VaultPatternSetupDialog(
+            accentColor = effectiveAccent,
+            isHindi = isHindi,
+            onSavePattern = { nodes ->
+                viewModel.setupVaultPattern(nodes)
+                showPatternSetupDialog = false
+                Toast.makeText(
+                    context,
+                    if (isHindi) "नया पैटर्न सेव हो गया!" else "Pattern Lock updated!",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onDismiss = { showPatternSetupDialog = false }
+        )
+    }
+
+    if (showCustomDecoyDialog) {
+        VaultCustomDecoyPinDialog(
+            accentColor = effectiveAccent,
+            isHindi = isHindi,
+            onSaveDecoyPin = { decoy -> viewModel.setCustomDecoyPin(decoy) },
+            onSuccess = {
+                showCustomDecoyDialog = false
+                Toast.makeText(
+                    context,
+                    if (isHindi) "कस्टम डेकॉय पिन सेव हो गया!" else "Custom Decoy Vault PIN saved!",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onDismiss = { showCustomDecoyDialog = false }
+        )
+    }
+
+    if (showCreateFolderDialog) {
+        VaultCreateFolderDialog(
+            accentColor = effectiveAccent,
+            isHindi = isHindi,
+            onCreate = { name ->
+                viewModel.createVaultFolder(name)
+                showCreateFolderDialog = false
+                selectedFolderFilter = name
+                Toast.makeText(
+                    context,
+                    if (isHindi) "फ़ोल्डर '$name' बन गया" else "Created folder '$name'",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onDismiss = { showCreateFolderDialog = false }
+        )
+    }
+
+    moveTargetItems?.let { targets ->
+        VaultFolderPickerDialog(
+            folders = availableFolders,
+            accentColor = effectiveAccent,
+            isHindi = isHindi,
+            onSelectFolder = { folder ->
+                viewModel.moveVaultItemsToFolder(targets, folder) {
+                    moveTargetItems = null
+                    selectedIds = emptySet()
+                    Toast.makeText(
+                        context,
+                        if (isHindi) "$folder में ले जाया गया" else "Moved to $folder",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onCreateNewFolderClick = {
+                moveTargetItems = null
+                showCreateFolderDialog = true
+            },
+            onDismiss = { moveTargetItems = null }
         )
     }
 
@@ -1003,7 +1637,7 @@ fun PrivateFolderScreen(
                 keypadErrorMessage = null
                 Toast.makeText(
                     context,
-                    if (isHindi) "नया पिन सेट हो गया!" else "New PIN set & Privacy Folder unlocked!",
+                    if (isHindi) "नया पिन सेट हो गया!" else "New PIN set & Privacy Vault unlocked!",
                     Toast.LENGTH_SHORT
                 ).show()
             },
@@ -1040,17 +1674,30 @@ private fun VaultGridMediaCard(
     item: MediaItem,
     isSelected: Boolean,
     isSelectionMode: Boolean,
+    isDecoyVault: Boolean,
     accentColor: Color,
     isHindi: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onMoveFolder: () -> Unit,
+    onToggleDecoySafe: () -> Unit,
     onUnlock: () -> Unit,
+    onMoveToRecycleBin: () -> Unit,
+    onDeletePermanently: () -> Unit,
     onShowInfo: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val simpleMode = SimpleModeUiState.isEnabled
     val cardAccent = if (simpleMode) SimpleModeUiState.accentColor() else accentColor
-    val itemAccent = if (simpleMode) SimpleModeUiState.accentColor() else if (item.isVideo) HybridCyan else HybridEmerald
+    val isPhoto = isVaultPhotoItem(item)
+    val isDoc = isVaultDocItem(item)
+    val isDecoySafe = item.coverUrl == "decoy_visible"
+    val itemAccent = when {
+        simpleMode -> SimpleModeUiState.accentColor()
+        item.isVideo -> HybridCyan
+        isDoc -> HybridGold
+        else -> HybridEmerald
+    }
 
     Column(
         modifier = Modifier
@@ -1074,22 +1721,36 @@ private fun VaultGridMediaCard(
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
-        // 16:10 thumbnail header with gradient scrim, badges, and selection checkbox
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 10f)
                 .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
         ) {
-            GuaranteedAlbumArt(
-                mediaPath = item.path,
-                title = item.cleanTitle,
-                isVideo = item.isVideo,
-                modifier = Modifier.fillMaxSize(),
-                cornerRadius = 0.dp,
-                accentColor = itemAccent
-            )
-            // Subtle bottom scrim for crisp badges
+            if (isDoc) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(itemAccent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (item.format.equals("pdf", ignoreCase = true)) Icons.Default.PictureAsPdf else Icons.Default.Description,
+                        contentDescription = null,
+                        tint = itemAccent,
+                        modifier = Modifier.size(38.dp)
+                    )
+                }
+            } else {
+                GuaranteedAlbumArt(
+                    mediaPath = item.path,
+                    title = item.cleanTitle,
+                    isVideo = item.isVideo,
+                    modifier = Modifier.fillMaxSize(),
+                    cornerRadius = 0.dp,
+                    accentColor = itemAccent
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1101,7 +1762,6 @@ private fun VaultGridMediaCard(
                         )
                     )
             )
-            // Top-left format/resolution badge
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -1111,13 +1771,17 @@ private fun VaultGridMediaCard(
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = if (item.isVideo) item.resolution.uppercase() else item.format.uppercase(),
+                    text = when {
+                        isPhoto -> "PHOTO"
+                        isDoc -> item.format.uppercase()
+                        item.isVideo -> item.resolution.uppercase()
+                        else -> item.format.uppercase()
+                    },
                     color = itemAccent,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
             }
-            // Top-right selection checkbox OR lock emblem
             if (isSelectionMode) {
                 Box(
                     modifier = Modifier
@@ -1149,16 +1813,20 @@ private fun VaultGridMediaCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Lock,
+                        imageVector = if (isDecoySafe && !isDecoyVault) Icons.Default.TheaterComedy else Icons.Default.Lock,
                         contentDescription = null,
-                        tint = cardAccent,
+                        tint = if (isDecoySafe && !isDecoyVault) HybridGold else cardAccent,
                         modifier = Modifier.size(12.dp)
                     )
                 }
             }
-            // Bottom-left media type icon + Bottom-right duration pill
             Icon(
-                imageVector = if (item.isVideo) Icons.Default.PlayCircleFilled else Icons.Default.MusicNote,
+                imageVector = when {
+                    isPhoto -> Icons.Default.Image
+                    isDoc -> Icons.Default.Description
+                    item.isVideo -> Icons.Default.PlayCircleFilled
+                    else -> Icons.Default.MusicNote
+                },
                 contentDescription = null,
                 tint = Color.White.copy(alpha = 0.9f),
                 modifier = Modifier
@@ -1166,24 +1834,25 @@ private fun VaultGridMediaCard(
                     .padding(7.dp)
                     .size(18.dp)
             )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(7.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.72f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = item.formattedDuration,
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold
-                )
+            if (!isPhoto && !isDoc) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(7.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = item.formattedDuration,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
-        // Title + size + 3-dot overflow menu
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1208,10 +1877,11 @@ private fun VaultGridMediaCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (!isSelectionMode) {
+            if (!isSelectionMode && !isDecoyVault) {
                 Box {
                     IconButton(
-                        onClick = { menuExpanded = true }
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.testTag("vault_item_menu_${item.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
@@ -1223,15 +1893,32 @@ private fun VaultGridMediaCard(
                     VaultItemOverflowMenu(
                         expanded = menuExpanded,
                         isHindi = isHindi,
+                        isDecoySafe = isDecoySafe,
                         accentColor = cardAccent,
                         onDismiss = { menuExpanded = false },
                         onPlay = {
                             menuExpanded = false
                             onClick()
                         },
+                        onMoveFolder = {
+                            menuExpanded = false
+                            onMoveFolder()
+                        },
+                        onToggleDecoySafe = {
+                            menuExpanded = false
+                            onToggleDecoySafe()
+                        },
                         onUnlock = {
                             menuExpanded = false
                             onUnlock()
+                        },
+                        onMoveToRecycleBin = {
+                            menuExpanded = false
+                            onMoveToRecycleBin()
+                        },
+                        onDeletePermanently = {
+                            menuExpanded = false
+                            onDeletePermanently()
                         },
                         onProperties = {
                             menuExpanded = false
@@ -1250,17 +1937,30 @@ private fun VaultListMediaCard(
     item: MediaItem,
     isSelected: Boolean,
     isSelectionMode: Boolean,
+    isDecoyVault: Boolean,
     accentColor: Color,
     isHindi: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onMoveFolder: () -> Unit,
+    onToggleDecoySafe: () -> Unit,
     onUnlock: () -> Unit,
+    onMoveToRecycleBin: () -> Unit,
+    onDeletePermanently: () -> Unit,
     onShowInfo: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val simpleMode = SimpleModeUiState.isEnabled
     val cardAccent = if (simpleMode) SimpleModeUiState.accentColor() else accentColor
-    val itemAccent = if (simpleMode) SimpleModeUiState.accentColor() else if (item.isVideo) HybridCyan else HybridEmerald
+    val isPhoto = isVaultPhotoItem(item)
+    val isDoc = isVaultDocItem(item)
+    val isDecoySafe = item.coverUrl == "decoy_visible"
+    val itemAccent = when {
+        simpleMode -> SimpleModeUiState.accentColor()
+        item.isVideo -> HybridCyan
+        isDoc -> HybridGold
+        else -> HybridEmerald
+    }
 
     Row(
         modifier = Modifier
@@ -1291,28 +1991,46 @@ private fun VaultListMediaCard(
                 .size(width = if (item.isVideo) 88.dp else 58.dp, height = 56.dp)
                 .clip(RoundedCornerShape(12.dp))
         ) {
-            GuaranteedAlbumArt(
-                mediaPath = item.path,
-                title = item.cleanTitle,
-                isVideo = item.isVideo,
-                modifier = Modifier.fillMaxSize(),
-                cornerRadius = 12.dp,
-                accentColor = itemAccent
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(3.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color.Black.copy(alpha = 0.74f))
-                    .padding(horizontal = 4.dp, vertical = 1.dp)
-            ) {
-                Text(
-                    text = item.formattedDuration,
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold
+            if (isDoc) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(itemAccent.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (item.format.equals("pdf", ignoreCase = true)) Icons.Default.PictureAsPdf else Icons.Default.Description,
+                        contentDescription = null,
+                        tint = itemAccent,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            } else {
+                GuaranteedAlbumArt(
+                    mediaPath = item.path,
+                    title = item.cleanTitle,
+                    isVideo = item.isVideo,
+                    modifier = Modifier.fillMaxSize(),
+                    cornerRadius = 12.dp,
+                    accentColor = itemAccent
                 )
+            }
+            if (!isPhoto && !isDoc) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(3.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.74f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = item.formattedDuration,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
@@ -1356,9 +2074,12 @@ private fun VaultListMediaCard(
                     )
                 }
             }
-        } else {
+        } else if (!isDecoyVault) {
             Box {
-                IconButton(onClick = { menuExpanded = true }) {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.testTag("vault_item_menu_${item.id}")
+                ) {
                     Icon(
                         Icons.Default.MoreVert,
                         contentDescription = "Options",
@@ -1368,15 +2089,32 @@ private fun VaultListMediaCard(
                 VaultItemOverflowMenu(
                     expanded = menuExpanded,
                     isHindi = isHindi,
+                    isDecoySafe = isDecoySafe,
                     accentColor = cardAccent,
                     onDismiss = { menuExpanded = false },
                     onPlay = {
                         menuExpanded = false
                         onClick()
                     },
+                    onMoveFolder = {
+                        menuExpanded = false
+                        onMoveFolder()
+                    },
+                    onToggleDecoySafe = {
+                        menuExpanded = false
+                        onToggleDecoySafe()
+                    },
                     onUnlock = {
                         menuExpanded = false
                         onUnlock()
+                    },
+                    onMoveToRecycleBin = {
+                        menuExpanded = false
+                        onMoveToRecycleBin()
+                    },
+                    onDeletePermanently = {
+                        menuExpanded = false
+                        onDeletePermanently()
                     },
                     onProperties = {
                         menuExpanded = false
@@ -1392,10 +2130,15 @@ private fun VaultListMediaCard(
 private fun VaultItemOverflowMenu(
     expanded: Boolean,
     isHindi: Boolean,
+    isDecoySafe: Boolean,
     accentColor: Color,
     onDismiss: () -> Unit,
     onPlay: () -> Unit,
+    onMoveFolder: () -> Unit,
+    onToggleDecoySafe: () -> Unit,
     onUnlock: () -> Unit,
+    onMoveToRecycleBin: () -> Unit,
+    onDeletePermanently: () -> Unit,
     onProperties: () -> Unit
 ) {
     val isSimple = SimpleModeUiState.isEnabled
@@ -1405,15 +2148,56 @@ private fun VaultItemOverflowMenu(
         containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg
     ) {
         DropdownMenuItem(
-            text = { Text(if (isHindi) "चलाएँ" else "Play Now", color = Color.White) },
+            text = { Text(if (isHindi) "खोलें / चलाएँ" else "Open / Play", color = Color.White) },
             leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = accentColor) },
             onClick = onPlay
+        )
+        DropdownMenuItem(
+            text = { Text(if (isHindi) "फ़ोल्डर में ले जाएँ" else "Move to Folder", color = Color.White) },
+            leadingIcon = { Icon(Icons.Default.DriveFileMove, contentDescription = null, tint = accentColor) },
+            onClick = onMoveFolder
+        )
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = if (isDecoySafe) {
+                        if (isHindi) "डेकॉय वॉल्ट से हटाएँ" else "Hide from Decoy Vault"
+                    } else {
+                        if (isHindi) "डेकॉय वॉल्ट में दिखाएँ" else "Show in Decoy Vault"
+                    },
+                    color = Color.White
+                )
+            },
+            leadingIcon = { Icon(Icons.Default.TheaterComedy, contentDescription = null, tint = HybridGold) },
+            onClick = onToggleDecoySafe
         )
         DropdownMenuItem(
             text = { Text(if (isHindi) "अनलॉक करें (वापस लाएँ)" else "Unlock & Restore", color = HybridGold) },
             leadingIcon = { Icon(Icons.Default.LockOpen, contentDescription = null, tint = HybridGold) },
             onClick = onUnlock
         )
+        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = if (isHindi) "रीसायकल बिन (30 दिन सुरक्षित)" else "Move to Recycle Bin (30 Days Safe)",
+                    color = HybridGold
+                )
+            },
+            leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = HybridGold) },
+            onClick = onMoveToRecycleBin
+        )
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = if (isHindi) "फ़ोन से हमेशा के लिए हटाएँ" else "Permanent Delete from Phone",
+                    color = HybridCoralRed
+                )
+            },
+            leadingIcon = { Icon(Icons.Default.DeleteForever, contentDescription = null, tint = HybridCoralRed) },
+            onClick = onDeletePermanently
+        )
+        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
         DropdownMenuItem(
             text = { Text(if (isHindi) "फ़ाइल जानकारी" else "Properties", color = Color.White) },
             leadingIcon = {
@@ -1452,19 +2236,21 @@ private fun VaultSortMenuItem(
 
 @Composable
 private fun VaultCategoryChip(
-    modifier: Modifier = Modifier,
     label: String,
     selected: Boolean,
     accent: Color,
+    testTag: String,
     onClick: () -> Unit
 ) {
     Box(
-        modifier = modifier
+        modifier = Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.05f))
             .border(1.dp, if (selected) accent else Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 9.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -1515,7 +2301,7 @@ private fun VaultEmptyState(
             Text(
                 text = when {
                     hasSearchQuery -> if (isHindi) "कोई फ़ाइल नहीं मिली" else "No matching files"
-                    else -> if (isHindi) "प्राइवेसी फ़ोल्डर खाली है" else "Your Privacy Folder is Empty"
+                    else -> if (isHindi) "प्राइवेसी वॉल्ट खाली है" else "Your Privacy Vault is Empty"
                 },
                 color = Color.White,
                 fontWeight = FontWeight.ExtraBold,
@@ -1527,9 +2313,9 @@ private fun VaultEmptyState(
                 text = when {
                     hasSearchQuery -> if (isHindi) "कृपया कोई दूसरा नाम खोजें" else "Try searching with a different keyword"
                     else -> if (isHindi) {
-                        "अपने निजी वीडियो और गानों को पिन लॉक के पीछे सुरक्षित रखें।"
+                        "अपने निजी वीडियो, गाने, फ़ोटो और PDF दस्तावेज़ AES-256 लॉक के पीछे सुरक्षित रखें।"
                     } else {
-                        "Hide personal videos and music here behind your PIN. Play them anytime with the built-in player."
+                        "Hide personal videos, music, photos & PDF docs inside your AES-256 encrypted vault."
                     }
                 },
                 color = HybridTextSecondary,
@@ -1554,7 +2340,7 @@ private fun VaultEmptyState(
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (isHindi) "वीडियो और गाने जोड़ें" else "Add Videos & Music",
+                        text = if (isHindi) "वीडियो, फ़ोटो और PDF जोड़ें" else "Add Videos, Photos & Docs",
                         fontWeight = FontWeight.ExtraBold
                     )
                 }

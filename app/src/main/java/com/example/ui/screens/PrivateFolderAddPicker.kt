@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,7 +28,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.MediaItem
+import com.example.helpers.VaultCryptoStorageEngine
 import com.example.ui.components.GuaranteedAlbumArt
+import com.example.ui.components.SimpleModeUiState
 import com.example.ui.theme.*
 import java.util.Locale
 
@@ -45,6 +48,12 @@ private data class PickerFolderGroup(
 @Composable
 internal fun PrivateFolderAddPickerScreen(
     publicMedia: List<MediaItem>,
+    customFolders: List<String>,
+    selectedTargetFolder: String,
+    onSelectTargetFolder: (String) -> Unit,
+    onCreateFolder: (String) -> Unit,
+    onImportPhotosClick: () -> Unit,
+    onImportDocsClick: () -> Unit,
     accentColor: Color,
     isHindi: Boolean,
     onConfirmLock: (List<MediaItem>) -> Unit,
@@ -56,6 +65,14 @@ internal fun PrivateFolderAddPickerScreen(
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+
+    val isSimple = SimpleModeUiState.isEnabled
+    val effectiveAccent = if (isSimple) SimpleModeUiState.accentColor() else accentColor
+    val effectiveBg = if (isSimple) SimpleModeUiState.bgColor() else HybridDarkBg
+    val effectiveSurface = if (isSimple) SimpleModeUiState.surfaceColor() else HybridSurfaceBg
+    val effectiveCardBg = if (isSimple) SimpleModeUiState.surfaceColor() else HybridCardBg
+    val effectiveDivider = if (isSimple) SimpleModeUiState.dividerColor() else HybridCardBorder
 
     BackHandler {
         when {
@@ -106,11 +123,15 @@ internal fun PrivateFolderAddPickerScreen(
         currentVisibleFiles.isNotEmpty() && currentVisibleFiles.all { it.id in selectedIds }
     }
 
+    val distinctFolders = remember(customFolders) {
+        (listOf(VaultCryptoStorageEngine.DEFAULT_VAULT_FOLDER) + customFolders).distinct()
+    }
+
     Scaffold(
-        containerColor = HybridDarkBg,
+        containerColor = effectiveBg,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = HybridDarkBg),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = effectiveBg),
                 navigationIcon = {
                     IconButton(
                         onClick = {
@@ -152,7 +173,7 @@ internal fun PrivateFolderAddPickerScreen(
                                 unfocusedIndicatorColor = Color.Transparent,
                                 focusedTextColor = Color.White,
                                 unfocusedTextColor = Color.White,
-                                cursorColor = accentColor
+                                cursorColor = effectiveAccent
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -162,7 +183,7 @@ internal fun PrivateFolderAddPickerScreen(
                         Column {
                             Text(
                                 text = openedFolderName
-                                    ?: if (isHindi) "प्राइवेसी फ़ोल्डर में जोड़ें" else "Add to Privacy Folder",
+                                    ?: if (isHindi) "प्राइवेसी वॉल्ट में जोड़ें" else "Add to Privacy Vault",
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 17.sp,
@@ -171,11 +192,11 @@ internal fun PrivateFolderAddPickerScreen(
                             )
                             Text(
                                 text = if (selectedIds.isEmpty()) {
-                                    if (isHindi) "छिपाने के लिए फ़ाइलें चुनें" else "Select videos or songs to hide"
+                                    if (isHindi) "वीडियो, गाने, फ़ोटो या PDF चुनें" else "Videos, music, photos & PDF docs"
                                 } else {
                                     if (isHindi) "${selectedIds.size} फ़ाइलें चुनी गईं" else "${selectedIds.size} selected"
                                 },
-                                color = if (selectedIds.isEmpty()) HybridTextSecondary else accentColor,
+                                color = if (selectedIds.isEmpty()) HybridTextSecondary else effectiveAccent,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium
                             )
@@ -205,7 +226,9 @@ internal fun PrivateFolderAddPickerScreen(
                                     selectedIds + currentVisibleFiles.map { it.id }
                                 }
                             },
-                            modifier = Modifier.testTag("privacy_picker_select_all")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("privacy_picker_select_all")
                         ) {
                             Text(
                                 text = if (allVisibleSelected) {
@@ -213,7 +236,7 @@ internal fun PrivateFolderAddPickerScreen(
                                 } else {
                                     if (isHindi) "सभी चुनें" else "Select All"
                                 },
-                                color = accentColor,
+                                color = effectiveAccent,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp
                             )
@@ -224,14 +247,14 @@ internal fun PrivateFolderAddPickerScreen(
         },
         bottomBar = {
             Surface(
-                color = HybridSurfaceBg,
-                tonalElevation = 6.dp,
+                color = effectiveSurface,
+                tonalElevation = if (isSimple) 0.dp else 6.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
             ) {
                 Column {
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    HorizontalDivider(color = effectiveDivider)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -252,8 +275,8 @@ internal fun PrivateFolderAddPickerScreen(
                                 .testTag("privacy_picker_confirm_btn"),
                             shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = accentColor,
-                                contentColor = Color.Black,
+                                containerColor = effectiveAccent,
+                                contentColor = contrastContentColor(effectiveAccent),
                                 disabledContainerColor = Color.White.copy(alpha = 0.08f),
                                 disabledContentColor = HybridTextSecondary
                             )
@@ -262,13 +285,15 @@ internal fun PrivateFolderAddPickerScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = if (selectedIds.isEmpty()) {
-                                    if (isHindi) "फ़ाइलें चुनें" else "Select Files to Hide"
+                                    if (isHindi) "मीडिया फ़ाइलें चुनें" else "Select Videos / Songs to Lock"
                                 } else {
-                                    if (isHindi) "प्राइवेसी फ़ोल्डर में छिपाएँ (${selectedIds.size})"
-                                    else "Hide in Privacy Folder (${selectedIds.size})"
+                                    if (isHindi) "एन्क्रिप्ट कर वॉल्ट में छिपाएँ (${selectedIds.size})"
+                                    else "Encrypt & Lock in $selectedTargetFolder (${selectedIds.size})"
                                 },
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 14.sp
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -282,31 +307,146 @@ internal fun PrivateFolderAddPickerScreen(
                 .padding(innerPadding)
         ) {
             if (openedFolderName == null) {
+                // Target Vault Folder selector
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item {
+                        Text(
+                            text = if (isHindi) "फ़ोल्डर:" else "Target:",
+                            color = HybridTextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    items(distinctFolders, key = { it }) { folder ->
+                        val selected = selectedTargetFolder == folder
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) effectiveAccent.copy(alpha = 0.20f) else effectiveCardBg)
+                                .border(
+                                    1.dp,
+                                    if (selected) effectiveAccent else effectiveDivider,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable { onSelectTargetFolder(folder) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = folder,
+                                color = if (selected) effectiveAccent else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(1.dp, effectiveAccent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                .clickable { showCreateFolderDialog = true }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("privacy_picker_new_folder_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = effectiveAccent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isHindi) "नया" else "New",
+                                    color = effectiveAccent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Zero-permission Photo Picker & SAF PDF/Document Importers
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = onImportPhotosClick,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = (if (isSimple) effectiveAccent else HybridCyan).copy(alpha = 0.16f),
+                            contentColor = if (isSimple) effectiveAccent else HybridCyan
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("privacy_picker_import_photos")
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isHindi) "फ़ोटो जोड़ें" else "Import Photos",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onImportDocsClick,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = (if (isSimple) effectiveAccent else HybridGold).copy(alpha = 0.16f),
+                            contentColor = if (isSimple) effectiveAccent else HybridGold
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("privacy_picker_import_docs")
+                    ) {
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isHindi) "PDF / दस्तावेज़" else "Import PDF / Docs",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     PickerTabChip(
                         modifier = Modifier.weight(1f),
                         label = if (isHindi) "फ़ोल्डर (${folderGroups.size})" else "Folders (${folderGroups.size})",
                         selected = activeTab == PickerBrowseTab.FOLDERS,
-                        accent = accentColor,
+                        accent = effectiveAccent,
                         onClick = { activeTab = PickerBrowseTab.FOLDERS }
                     )
                     PickerTabChip(
                         modifier = Modifier.weight(1f),
                         label = if (isHindi) "वीडियो (${videoItems.size})" else "Videos (${videoItems.size})",
                         selected = activeTab == PickerBrowseTab.VIDEOS,
-                        accent = HybridCyan,
+                        accent = if (isSimple) effectiveAccent else HybridCyan,
                         onClick = { activeTab = PickerBrowseTab.VIDEOS }
                     )
                     PickerTabChip(
                         modifier = Modifier.weight(1f),
                         label = if (isHindi) "गाने (${songItems.size})" else "Songs (${songItems.size})",
                         selected = activeTab == PickerBrowseTab.SONGS,
-                        accent = HybridGold,
+                        accent = if (isSimple) effectiveAccent else HybridGold,
                         onClick = { activeTab = PickerBrowseTab.SONGS }
                     )
                 }
@@ -316,7 +456,7 @@ internal fun PrivateFolderAddPickerScreen(
                 if (folderGroups.isEmpty()) {
                     PickerEmptyState(
                         isHindi = isHindi,
-                        text = if (isHindi) "छिपाने के लिए कोई मीडिया नहीं मिला" else "No public media available to hide"
+                        text = if (isHindi) "छिपाने के लिए कोई वीडियो/ऑडियो नहीं मिला (ऊपर से फ़ोटो/PDF चुनें)" else "No public videos/audio found. Use Import Photos or PDF above."
                     )
                 } else {
                     LazyColumn(
@@ -329,11 +469,12 @@ internal fun PrivateFolderAddPickerScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(HybridCardBg)
+                                    .background(effectiveCardBg)
                                     .border(
                                         1.dp,
-                                        if (selectedInFolder > 0) accentColor.copy(alpha = 0.55f) else HybridCardBorder,
+                                        if (selectedInFolder > 0) effectiveAccent.copy(alpha = 0.55f) else effectiveDivider,
                                         RoundedCornerShape(16.dp)
                                     )
                                     .clickable { openedFolderName = group.folderName }
@@ -344,13 +485,13 @@ internal fun PrivateFolderAddPickerScreen(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(accentColor.copy(alpha = 0.14f)),
+                                        .background(effectiveAccent.copy(alpha = 0.14f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Folder,
                                         contentDescription = null,
-                                        tint = accentColor,
+                                        tint = effectiveAccent,
                                         modifier = Modifier.size(26.dp)
                                     )
                                 }
@@ -373,12 +514,12 @@ internal fun PrivateFolderAddPickerScreen(
                                 }
                                 if (selectedInFolder > 0) {
                                     Surface(
-                                        color = accentColor.copy(alpha = 0.18f),
+                                        color = effectiveAccent.copy(alpha = 0.18f),
                                         shape = RoundedCornerShape(999.dp)
                                     ) {
                                         Text(
                                             text = "$selectedInFolder",
-                                            color = accentColor,
+                                            color = effectiveAccent,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
@@ -409,15 +550,16 @@ internal fun PrivateFolderAddPickerScreen(
                     ) {
                         items(currentVisibleFiles, key = { it.id }) { media ->
                             val isSelected = media.id in selectedIds
-                            val mediaAccent = if (media.isVideo) HybridCyan else HybridEmerald
+                            val mediaAccent = if (isSimple) effectiveAccent else if (media.isVideo) HybridCyan else HybridEmerald
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
                                     .clip(RoundedCornerShape(15.dp))
-                                    .background(if (isSelected) accentColor.copy(alpha = 0.14f) else HybridCardBg)
+                                    .background(if (isSelected) effectiveAccent.copy(alpha = 0.14f) else effectiveCardBg)
                                     .border(
                                         1.dp,
-                                        if (isSelected) accentColor else HybridCardBorder,
+                                        if (isSelected) effectiveAccent else effectiveDivider,
                                         RoundedCornerShape(15.dp)
                                     )
                                     .clickable {
@@ -485,10 +627,10 @@ internal fun PrivateFolderAddPickerScreen(
                                     modifier = Modifier
                                         .size(24.dp)
                                         .clip(CircleShape)
-                                        .background(if (isSelected) accentColor else Color.Transparent)
+                                        .background(if (isSelected) effectiveAccent else Color.Transparent)
                                         .border(
                                             width = 1.5.dp,
-                                            color = if (isSelected) accentColor else Color.White.copy(alpha = 0.35f),
+                                            color = if (isSelected) effectiveAccent else Color.White.copy(alpha = 0.35f),
                                             shape = CircleShape
                                         ),
                                     contentAlignment = Alignment.Center
@@ -497,7 +639,7 @@ internal fun PrivateFolderAddPickerScreen(
                                         Icon(
                                             imageVector = Icons.Default.Check,
                                             contentDescription = "Selected",
-                                            tint = Color.Black,
+                                            tint = contrastContentColor(effectiveAccent),
                                             modifier = Modifier.size(15.dp)
                                         )
                                     }
@@ -508,6 +650,19 @@ internal fun PrivateFolderAddPickerScreen(
                 }
             }
         }
+    }
+
+    if (showCreateFolderDialog) {
+        VaultCreateFolderDialog(
+            accentColor = effectiveAccent,
+            isHindi = isHindi,
+            onCreate = { newName ->
+                onCreateFolder(newName)
+                onSelectTargetFolder(newName)
+                showCreateFolderDialog = false
+            },
+            onDismiss = { showCreateFolderDialog = false }
+        )
     }
 }
 
@@ -521,18 +676,19 @@ private fun PickerTabChip(
 ) {
     Box(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) accent.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.05f))
             .border(1.dp, if (selected) accent else Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 9.dp),
+            .padding(vertical = 12.dp, horizontal = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             color = if (selected) accent else Color.White,
             fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

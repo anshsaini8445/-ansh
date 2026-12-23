@@ -604,7 +604,7 @@ fun MeToolkitScreen(
                             SimpleMeListRow(
                                 icon = Icons.Default.Lock,
                                 title = if (isHindi) "प्राइवेट वॉल्ट" else "Private Vault",
-                                subtitle = if (isHindi) "PIN सुरक्षित फ़ोल्डर" else "PIN locked private videos & audio",
+                                subtitle = if (isHindi) "PIN • पैटर्न • फ़ोटो • PDF वॉल्ट" else "PIN, Pattern, Photos & PDF Vault",
                                 iconTint = simpleAccent,
                                 testTag = "me_box_private_vault",
                                 onClick = onOpenPrivacyVault
@@ -1210,7 +1210,7 @@ fun MeToolkitScreen(
                                 modifier = Modifier.weight(1f),
                                 icon = Icons.Default.Lock,
                                 title = if (isHindi) "प्राइवेट वॉल्ट" else "Private Vault",
-                                subtitle = if (isHindi) "PIN सुरक्षित फ़ोल्डर" else "PIN Locked Media",
+                                subtitle = if (isHindi) "PIN • पैटर्न • फ़ोटो • PDF" else "AES-256 • Photos • PDF",
                                 accentColor = Color(0xFFFFB300),
                                 testTag = "me_box_private_vault",
                                 onClick = onOpenPrivacyVault

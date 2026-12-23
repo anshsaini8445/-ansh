@@ -48,13 +48,18 @@ import java.nio.ByteBuffer
 import kotlin.math.sin
 
 /**
- * 1. Dual-PIN Privacy Vault Helper (Real PIN vs "0000" Decoy Empty Vault).
+ * 1. Dual-PIN Privacy Vault Helper (Real PIN vs Custom or Default Decoy Safe Vault).
  */
 object FakeVaultHelper {
     const val DECOY_PIN = "0000"
+    const val DECOY_PIN_6 = "000000"
 
     fun isDecoyPin(enteredPin: String): Boolean {
-        return enteredPin == DECOY_PIN
+        return enteredPin == DECOY_PIN || enteredPin == DECOY_PIN_6
+    }
+
+    fun isDecoyPin(context: Context, enteredPin: String): Boolean {
+        return VaultSecurityPrefs.isCustomOrDefaultDecoyPin(context, enteredPin)
     }
 }
 

@@ -5,9 +5,13 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -15,7 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.*
@@ -24,17 +31,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.helpers.FakeVaultHelper
+import com.example.helpers.StealthCalculatorEngine
 import com.example.ui.components.SimpleModeUiState
 import com.example.ui.theme.*
+import kotlin.math.hypot
 
 @Composable
 internal fun PrivateFolderPinPad(
@@ -42,21 +61,27 @@ internal fun PrivateFolderPinPad(
     subtitle: String,
     stepBadge: String? = null,
     pinDigits: String,
+    pinLength: Int = 4,
     errorMessage: String?,
     errorTrigger: Int,
     accentColor: Color,
     isLockedOut: Boolean = false,
     showForgotPin: Boolean = false,
+    showBiometricButton: Boolean = false,
     isHindi: Boolean = false,
     onDigitPress: (String) -> Unit,
     onBackspace: () -> Unit,
     onClearPin: () -> Unit,
-    onForgotPinClick: () -> Unit = {}
+    onBiometricClick: () -> Unit = {},
+    onForgotPinClick: () -> Unit = {},
+    secondaryActionLabel: String? = null,
+    onSecondaryActionClick: (() -> Unit)? = null
 ) {
     val haptic = LocalHapticFeedback.current
     val shakeOffset = remember { Animatable(0f) }
     val isSimpleMode = SimpleModeUiState.isEnabled
     val effectiveAccent = if (isSimpleMode) SimpleModeUiState.accentColor() else accentColor
+    val effectiveDotCount = pinLength.coerceIn(4, 6)
 
     LaunchedEffect(errorTrigger) {
         if (errorTrigger > 0) {
@@ -90,7 +115,7 @@ internal fun PrivateFolderPinPad(
             Surface(
                 color = effectiveAccent.copy(alpha = 0.16f),
                 shape = RoundedCornerShape(999.dp),
-                border = androidx.compose.foundation.BorderStroke(
+                border = BorderStroke(
                     1.dp,
                     if (isSimpleMode) SimpleModeUiState.dividerColor() else effectiveAccent.copy(alpha = 0.35f)
                 )
@@ -103,13 +128,13 @@ internal fun PrivateFolderPinPad(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                 )
             }
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
         }
 
         // Clean shield badge icon
         Box(
             modifier = Modifier
-                .size(78.dp)
+                .size(74.dp)
                 .clip(CircleShape)
                 .background(
                     if (isSimpleMode) {
@@ -143,11 +168,11 @@ internal fun PrivateFolderPinPad(
                 imageVector = if (isLockedOut) Icons.Default.Lock else Icons.Default.Shield,
                 contentDescription = "Privacy Folder Lock",
                 tint = if (isLockedOut) HybridCoralRed else effectiveAccent,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(34.dp)
             )
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
         Text(
             text = title,
@@ -168,17 +193,17 @@ internal fun PrivateFolderPinPad(
             modifier = Modifier.widthIn(max = 310.dp)
         )
 
-        Spacer(modifier = Modifier.height(26.dp))
+        Spacer(modifier = Modifier.height(22.dp))
 
-        // Animated 4-dot PIN indicator with shake feedback
+        // Animated 4-dot or 6-dot PIN indicator with shake feedback
         Row(
             modifier = Modifier
                 .offset(x = shakeOffset.value.dp)
                 .testTag("privacy_pin_dots"),
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (effectiveDotCount >= 6) 14.dp else 20.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            repeat(4) { index ->
+            repeat(effectiveDotCount) { index ->
                 val filled = index < pinDigits.length
                 val scale by animateFloatAsState(
                     targetValue = if (filled) 1.18f else 1f,
@@ -202,7 +227,7 @@ internal fun PrivateFolderPinPad(
                 }
                 Box(
                     modifier = Modifier
-                        .size(18.dp)
+                        .size(if (effectiveDotCount >= 6) 15.dp else 18.dp)
                         .scale(scale)
                         .clip(CircleShape)
                         .background(dotColor)
@@ -211,7 +236,7 @@ internal fun PrivateFolderPinPad(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         Box(
             modifier = Modifier.height(22.dp),
@@ -228,11 +253,11 @@ internal fun PrivateFolderPinPad(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         // Circular T9 numeric keypad
         Column(
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             keypadRows.forEach { row ->
@@ -245,7 +270,7 @@ internal fun PrivateFolderPinPad(
                             "CLR" -> {
                                 Box(
                                     modifier = Modifier
-                                        .size(72.dp)
+                                        .size(68.dp)
                                         .clip(CircleShape)
                                         .clickable(enabled = !isLockedOut && pinDigits.isNotEmpty()) {
                                             onClearPin()
@@ -266,7 +291,7 @@ internal fun PrivateFolderPinPad(
                             "DEL" -> {
                                 Box(
                                     modifier = Modifier
-                                        .size(72.dp)
+                                        .size(68.dp)
                                         .clip(CircleShape)
                                         .background(Color.White.copy(alpha = 0.05f))
                                         .clickable(enabled = !isLockedOut && pinDigits.isNotEmpty()) {
@@ -287,7 +312,7 @@ internal fun PrivateFolderPinPad(
                             else -> {
                                 Box(
                                     modifier = Modifier
-                                        .size(72.dp)
+                                        .size(68.dp)
                                         .clip(CircleShape)
                                         .background(
                                             when {
@@ -338,18 +363,663 @@ internal fun PrivateFolderPinPad(
             }
         }
 
-        if (showForgotPin) {
-            Spacer(modifier = Modifier.height(20.dp))
-            TextButton(
-                onClick = onForgotPinClick,
-                modifier = Modifier.testTag("privacy_forgot_pin_button")
+        if ((showBiometricButton && !isLockedOut) || showForgotPin || (secondaryActionLabel != null && onSecondaryActionClick != null)) {
+            Spacer(modifier = Modifier.height(16.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (showBiometricButton && !isLockedOut) {
+                    FilledTonalButton(
+                        onClick = onBiometricClick,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = effectiveAccent.copy(alpha = 0.16f),
+                            contentColor = effectiveAccent
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("privacy_biometric_btn")
+                    ) {
+                        Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isHindi) "फिंगरप्रिंट" else "Biometric",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+                if (showForgotPin) {
+                    TextButton(
+                        onClick = onForgotPinClick,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("privacy_forgot_pin_button")
+                    ) {
+                        Text(
+                            text = if (isHindi) "पिन भूल गए?" else "Forgot PIN?",
+                            color = effectiveAccent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+            if (secondaryActionLabel != null && onSecondaryActionClick != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                TextButton(
+                    onClick = onSecondaryActionClick,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("privacy_pin_secondary_action")
+                ) {
+                    Text(
+                        text = secondaryActionLabel,
+                        color = HybridTextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PrivateFolderPatternLockPad(
+    title: String,
+    subtitle: String,
+    stepBadge: String? = null,
+    errorMessage: String?,
+    errorTrigger: Int,
+    accentColor: Color,
+    isLockedOut: Boolean = false,
+    showForgotPin: Boolean = false,
+    showBiometricButton: Boolean = false,
+    isHindi: Boolean = false,
+    onPatternComplete: (List<Int>) -> Unit,
+    onBiometricClick: () -> Unit = {},
+    onForgotPinClick: () -> Unit = {},
+    secondaryActionLabel: String? = null,
+    onSecondaryActionClick: (() -> Unit)? = null
+) {
+    val haptic = LocalHapticFeedback.current
+    val shakeOffset = remember { Animatable(0f) }
+    val isSimpleMode = SimpleModeUiState.isEnabled
+    val effectiveAccent = if (isSimpleMode) SimpleModeUiState.accentColor() else accentColor
+
+    var selectedNodes by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var activePointer by remember { mutableStateOf<Offset?>(null) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+
+    LaunchedEffect(errorTrigger) {
+        if (errorTrigger > 0) {
+            selectedNodes = emptyList()
+            activePointer = null
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            val offsets = listOf(-18f, 18f, -14f, 14f, -8f, 8f, 0f)
+            offsets.forEach { target ->
+                shakeOffset.animateTo(target, animationSpec = tween(durationMillis = 36))
+            }
+        }
+    }
+
+    fun nodeCenter(index: Int, size: IntSize): Offset {
+        val col = index % 3
+        val row = index / 3
+        val cellW = size.width / 3f
+        val cellH = size.height / 3f
+        return Offset(col * cellW + cellW / 2f, row * cellH + cellH / 2f)
+    }
+
+    fun interpolateMidNode(last: Int, next: Int): Int? {
+        val r1 = last / 3
+        val c1 = last % 3
+        val r2 = next / 3
+        val c2 = next % 3
+        val dr = r2 - r1
+        val dc = c2 - c1
+        if (dr % 2 == 0 && dc % 2 == 0 && (dr != 0 || dc != 0)) {
+            val midR = r1 + dr / 2
+            val midC = c1 + dc / 2
+            return midR * 3 + midC
+        }
+        return null
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        if (stepBadge != null) {
+            Surface(
+                color = effectiveAccent.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (isSimpleMode) SimpleModeUiState.dividerColor() else effectiveAccent.copy(alpha = 0.35f)
+                )
             ) {
                 Text(
-                    text = if (isHindi) "पिन भूल गए?" else "Forgot PIN?",
+                    text = stepBadge,
                     color = effectiveAccent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(
+                    (if (isLockedOut) HybridCoralRed else effectiveAccent).copy(alpha = 0.18f)
+                )
+                .border(
+                    1.5.dp,
+                    (if (isLockedOut) HybridCoralRed else effectiveAccent).copy(alpha = 0.45f),
+                    CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (isLockedOut) Icons.Default.Lock else Icons.Default.GridOn,
+                contentDescription = "Pattern Lock",
+                tint = if (isLockedOut) HybridCoralRed else effectiveAccent,
+                modifier = Modifier.size(30.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.ExtraBold,
+            textAlign = TextAlign.Center
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = subtitle,
+            color = HybridTextSecondary,
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 310.dp)
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Box(
+            modifier = Modifier.height(22.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (errorMessage != null) {
+                Text(
+                    text = errorMessage,
+                    color = HybridCoralRed,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Box(
+            modifier = Modifier
+                .offset(x = shakeOffset.value.dp)
+                .size(276.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(
+                    if (isSimpleMode) SimpleModeUiState.surfaceColor()
+                    else HybridCardBg.copy(alpha = 0.72f)
+                )
+                .border(
+                    1.dp,
+                    if (isSimpleMode) SimpleModeUiState.dividerColor() else Color.White.copy(alpha = 0.12f),
+                    RoundedCornerShape(24.dp)
+                )
+                .onSizeChanged { canvasSize = it }
+                .pointerInput(isLockedOut) {
+                    if (isLockedOut) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val hitRadius = (size.width / 3f) * 0.34f
+                        val currentList = mutableListOf<Int>()
+
+                        fun hitTest(pos: Offset) {
+                            for (i in 0..8) {
+                                if (i !in currentList) {
+                                    val center = nodeCenter(i, size)
+                                    val d = hypot(pos.x - center.x, pos.y - center.y)
+                                    if (d <= hitRadius) {
+                                        currentList.lastOrNull()?.let { prev ->
+                                            val mid = interpolateMidNode(prev, i)
+                                            if (mid != null && mid !in currentList) {
+                                                currentList.add(mid)
+                                            }
+                                        }
+                                        currentList.add(i)
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        break
+                                    }
+                                }
+                            }
+                        }
+
+                        hitTest(down.position)
+                        selectedNodes = currentList.toList()
+                        activePointer = down.position
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull() ?: break
+                            if (!change.pressed) {
+                                break
+                            }
+                            change.consume()
+                            activePointer = change.position
+                            hitTest(change.position)
+                            val updated = currentList.toList()
+                            if (updated != selectedNodes) {
+                                selectedNodes = updated
+                            }
+                        }
+                        activePointer = null
+                        val finalPattern = currentList.toList()
+                        selectedNodes = emptyList()
+                        if (finalPattern.isNotEmpty()) {
+                            onPatternComplete(finalPattern)
+                        }
+                    }
+                }
+                .testTag("privacy_pattern_pad")
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val activeColor = if (isLockedOut) HybridCoralRed else effectiveAccent
+                if (selectedNodes.isNotEmpty() && canvasSize.width > 0) {
+                    val path = Path()
+                    val firstCenter = nodeCenter(selectedNodes.first(), canvasSize)
+                    path.moveTo(firstCenter.x, firstCenter.y)
+                    for (idx in 1 until selectedNodes.size) {
+                        val c = nodeCenter(selectedNodes[idx], canvasSize)
+                        path.lineTo(c.x, c.y)
+                    }
+                    activePointer?.let { pt ->
+                        path.lineTo(pt.x, pt.y)
+                    }
+                    drawPath(
+                        path = path,
+                        color = activeColor.copy(alpha = 0.72f),
+                        style = Stroke(
+                            width = 7.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+                }
+
+                for (i in 0..8) {
+                    val center = nodeCenter(i, canvasSize)
+                    val isHit = i in selectedNodes
+                    if (isHit) {
+                        drawCircle(
+                            color = activeColor.copy(alpha = 0.22f),
+                            radius = 22.dp.toPx(),
+                            center = center
+                        )
+                        drawCircle(
+                            color = activeColor,
+                            radius = 9.dp.toPx(),
+                            center = center
+                        )
+                    } else {
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.14f),
+                            radius = 16.dp.toPx(),
+                            center = center,
+                            style = Stroke(width = 1.5.dp.toPx())
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.45f),
+                            radius = 5.dp.toPx(),
+                            center = center
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (showBiometricButton && !isLockedOut) {
+                FilledTonalButton(
+                    onClick = onBiometricClick,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = effectiveAccent.copy(alpha = 0.16f),
+                        contentColor = effectiveAccent
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("privacy_pattern_biometric_btn")
+                ) {
+                    Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (isHindi) "फिंगरप्रिंट" else "Biometric", fontWeight = FontWeight.Bold)
+                }
+            }
+            if (showForgotPin) {
+                TextButton(
+                    onClick = onForgotPinClick,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("privacy_pattern_forgot_btn")
+                ) {
+                    Text(
+                        text = if (isHindi) "पैटर्न भूल गए?" else "Forgot Pattern?",
+                        color = effectiveAccent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        if (secondaryActionLabel != null && onSecondaryActionClick != null) {
+            TextButton(
+                onClick = onSecondaryActionClick,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("privacy_pattern_secondary_action")
+            ) {
+                Text(
+                    text = secondaryActionLabel,
+                    color = HybridTextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PrivateFolderStealthCalculatorPad(
+    accentColor: Color,
+    isLockedOut: Boolean = false,
+    lockoutSeconds: Int = 0,
+    showBiometricButton: Boolean = false,
+    isHindi: Boolean = false,
+    onVerifyStealthPin: (pinCandidate: String, onResult: (Boolean) -> Unit) -> Unit,
+    onBiometricClick: () -> Unit = {},
+    onForgotPinClick: () -> Unit = {}
+) {
+    val haptic = LocalHapticFeedback.current
+    val isSimpleMode = SimpleModeUiState.isEnabled
+    val effectiveAccent = if (isSimpleMode) SimpleModeUiState.accentColor() else accentColor
+    val effectiveSurface = if (isSimpleMode) SimpleModeUiState.surfaceColor() else HybridCardBg
+    val effectiveBg = if (isSimpleMode) SimpleModeUiState.bgColor() else HybridDarkBg
+
+    var expression by remember { mutableStateOf("") }
+    var displayResult by remember { mutableStateOf("0") }
+    var showRecoveryMenu by remember { mutableStateOf(false) }
+
+    val livePreview = remember(expression) {
+        val hasOperator = expression.any { it in setOf('+', '-', '×', '÷', '*', '/', '%') }
+        if (hasOperator) {
+            val eval = StealthCalculatorEngine.evaluateExpression(expression)
+            if (eval == "Error") "" else eval
+        } else ""
+    }
+
+    fun appendToken(token: String) {
+        val operators = setOf("+", "-", "×", "÷", "%")
+        if (token in operators) {
+            if (expression.isEmpty()) {
+                if (displayResult != "0" && displayResult != "Error") {
+                    expression = displayResult + token
+                }
+                return
+            }
+            if (expression.last().toString() in operators) {
+                expression = expression.dropLast(1) + token
+                return
+            }
+        }
+        if (expression.length < 32) {
+            expression += token
+        }
+    }
+
+    fun handleEquals() {
+        if (expression.isBlank()) return
+        val candidate = StealthCalculatorEngine.extractPinCandidate(expression)
+        if (candidate != null && !isLockedOut) {
+            onVerifyStealthPin(candidate) { unlocked ->
+                if (!unlocked) {
+                    // Preserve discreet calculator illusion when non-PIN number is entered
+                    displayResult = candidate
+                } else {
+                    expression = ""
+                    displayResult = "0"
+                }
+            }
+        } else {
+            val result = StealthCalculatorEngine.evaluateExpression(expression)
+            displayResult = result
+            expression = if (result == "Error") "" else result
+        }
+    }
+
+    val rows = remember {
+        listOf(
+            listOf("C", "⌫", "%", "÷"),
+            listOf("7", "8", "9", "×"),
+            listOf("4", "5", "6", "-"),
+            listOf("1", "2", "3", "+"),
+            listOf("0", ".", "=")
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(effectiveBg)
+            .navigationBarsPadding()
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        // Subtle Calculator header with discreet unlock options icon
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Calculate,
+                    contentDescription = null,
+                    tint = HybridTextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isHindi) "कैलकुलेटर" else "Calculator",
+                    color = HybridTextSecondary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+            }
+            Box {
+                IconButton(
+                    onClick = { showRecoveryMenu = true },
+                    modifier = Modifier.testTag("stealth_calc_options_btn")
+                ) {
+                    Icon(
+                        imageVector = if (showBiometricButton) Icons.Default.Fingerprint else Icons.Default.Lock,
+                        contentDescription = "Calculator Vault Options",
+                        tint = HybridTextSecondary.copy(alpha = 0.65f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = showRecoveryMenu,
+                    onDismissRequest = { showRecoveryMenu = false },
+                    containerColor = effectiveSurface
+                ) {
+                    if (showBiometricButton && !isLockedOut) {
+                        DropdownMenuItem(
+                            text = { Text(if (isHindi) "फिंगरप्रिंट से खोलें" else "Unlock with Biometric", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Default.Fingerprint, contentDescription = null, tint = effectiveAccent) },
+                            onClick = {
+                                showRecoveryMenu = false
+                                onBiometricClick()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(if (isHindi) "पिन भूल गए?" else "Forgot PIN / Reset", color = Color.White) },
+                        leadingIcon = { Icon(Icons.Default.Shield, contentDescription = null, tint = HybridGold) },
+                        onClick = {
+                            showRecoveryMenu = false
+                            onForgotPinClick()
+                        }
+                    )
+                }
+            }
+        }
+
+        // Display Panel
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.Bottom
+        ) {
+            if (isLockedOut) {
+                Text(
+                    text = if (isHindi) "सुरक्षा प्रतीक्षा: ${lockoutSeconds}s" else "Locked • Wait ${lockoutSeconds}s",
+                    color = HybridCoralRed,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+            Text(
+                text = expression.ifBlank { displayResult },
+                color = Color.White,
+                fontSize = if ((expression.ifBlank { displayResult }).length > 10) 36.sp else 48.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("stealth_calc_display")
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = livePreview.ifBlank { " " },
+                color = HybridTextSecondary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                textAlign = TextAlign.End
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = if (isHindi) "पिन डालकर '=' दबाएँ" else "Enter PIN then tap '=' to unlock",
+                color = HybridTextSecondary.copy(alpha = 0.42f),
+                fontSize = 11.sp
+            )
+        }
+
+        HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(bottom = 14.dp))
+
+        // Keypad Grid
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            rows.forEach { row ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    row.forEach { label ->
+                        val isEquals = label == "="
+                        val isOperator = label in setOf("÷", "×", "-", "+", "%")
+                        val isClear = label == "C" || label == "⌫"
+                        val weight = if (label == "0") 2f else 1f
+                        val bg = when {
+                            isEquals -> effectiveAccent
+                            isOperator -> effectiveAccent.copy(alpha = 0.16f)
+                            isClear -> Color.White.copy(alpha = 0.08f)
+                            else -> effectiveSurface
+                        }
+                        val fg = when {
+                            isEquals -> contrastContentColor(effectiveAccent)
+                            isOperator -> effectiveAccent
+                            isClear -> HybridGold
+                            else -> Color.White
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(weight)
+                                .height(62.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(bg)
+                                .border(
+                                    1.dp,
+                                    if (isEquals) effectiveAccent else Color.White.copy(alpha = 0.08f),
+                                    RoundedCornerShape(18.dp)
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    when (label) {
+                                        "C" -> {
+                                            expression = ""
+                                            displayResult = "0"
+                                        }
+                                        "⌫" -> {
+                                            if (expression.isNotEmpty()) {
+                                                expression = expression.dropLast(1)
+                                            }
+                                        }
+                                        "=" -> handleEquals()
+                                        else -> appendToken(label)
+                                    }
+                                }
+                                .testTag("stealth_calc_key_$label"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = fg,
+                                fontSize = if (isEquals) 26.sp else 22.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -400,12 +1070,15 @@ internal fun PrivateFolderRecoverySetupDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     text = if (isHindi) {
-                        "अगर आप कभी पिन भूल जाएँ, तो इस सवाल से प्राइवेसी फ़ोल्डर रीसेट कर सकते हैं।"
+                        "अगर आप कभी पिन या पैटर्न भूल जाएँ, तो इस सवाल से प्राइवेसी वॉल्ट रीसेट कर सकते हैं।"
                     } else {
-                        "If you ever forget your PIN, you can reset your Privacy Folder using this question."
+                        "If you ever forget your PIN or Pattern, you can reset your Privacy Vault using this question."
                     },
                     color = HybridTextSecondary,
                     fontSize = 12.sp
@@ -415,6 +1088,7 @@ internal fun PrivateFolderRecoverySetupDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (isSelected) accentColor.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.05f))
                             .border(
@@ -481,13 +1155,15 @@ internal fun PrivateFolderRecoverySetupDialog(
                     containerColor = accentColor,
                     contentColor = contrastContentColor(accentColor)
                 ),
-                modifier = Modifier.testTag("privacy_recovery_save_btn")
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("privacy_recovery_save_btn")
             ) {
                 Text(if (isHindi) "सेव करें" else "Save", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(if (isHindi) "बाद में" else "Later", color = HybridTextSecondary)
             }
         }
@@ -517,7 +1193,7 @@ internal fun PrivateFolderForgotPinDialog(
         shape = RoundedCornerShape(22.dp),
         title = {
             Text(
-                text = if (isHindi) "पिन रीसेट करें" else "Reset Privacy PIN",
+                text = if (isHindi) "पिन रीसेट करें" else "Reset Privacy Access",
                 color = Color.White,
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 18.sp
@@ -529,7 +1205,7 @@ internal fun PrivateFolderForgotPinDialog(
                     text = if (isHindi) {
                         "अभी तक कोई सुरक्षा प्रश्न सेट नहीं किया गया है। अनलॉक करने के बाद सेटिंग्स में जाकर सुरक्षा प्रश्न ज़रूर सेट करें।"
                     } else {
-                        "No security question has been set yet. Once unlocked, open Privacy Folder Settings to add a security question for easy PIN recovery."
+                        "No security question has been set yet. Once unlocked, open Privacy Vault Settings to add a security question for recovery."
                     },
                     color = HybridTextSecondary,
                     fontSize = 13.sp,
@@ -568,19 +1244,19 @@ internal fun PrivateFolderForgotPinDialog(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = if (isHindi) "नया 4-अंकों का पिन डालें" else "Create a new 4-digit PIN",
+                        text = if (isHindi) "नया 4 या 6 अंकों का पिन डालें" else "Create a new 4 or 6-digit PIN",
                         color = HybridTextSecondary,
                         fontSize = 13.sp
                     )
                     OutlinedTextField(
                         value = newPin,
                         onValueChange = { value ->
-                            if (value.length <= 4 && value.all { it.isDigit() }) {
+                            if (value.length <= 6 && value.all { it.isDigit() }) {
                                 newPin = value
                                 errorMsg = null
                             }
                         },
-                        label = { Text(if (isHindi) "नया पिन (4 अंक)" else "New PIN (4 digits)") },
+                        label = { Text(if (isHindi) "नया पिन (4 या 6 अंक)" else "New PIN (4 or 6 digits)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -593,7 +1269,7 @@ internal fun PrivateFolderForgotPinDialog(
                     OutlinedTextField(
                         value = confirmPin,
                         onValueChange = { value ->
-                            if (value.length <= 4 && value.all { it.isDigit() }) {
+                            if (value.length <= 6 && value.all { it.isDigit() }) {
                                 confirmPin = value
                                 errorMsg = null
                             }
@@ -616,7 +1292,7 @@ internal fun PrivateFolderForgotPinDialog(
         },
         confirmButton = {
             if (!hasRecoveryQuestion) {
-                TextButton(onClick = onDismiss) {
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(if (isHindi) "ठीक है" else "OK", color = accentColor, fontWeight = FontWeight.Bold)
                 }
             } else if (step == 1) {
@@ -632,7 +1308,8 @@ internal fun PrivateFolderForgotPinDialog(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = accentColor,
                         contentColor = contrastContentColor(accentColor)
-                    )
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text(if (isHindi) "सत्यापित करें" else "Verify", fontWeight = FontWeight.Bold)
                 }
@@ -640,8 +1317,9 @@ internal fun PrivateFolderForgotPinDialog(
                 Button(
                     onClick = {
                         when {
-                            newPin.length != 4 -> errorMsg = if (isHindi) "4 अंकों का पिन डालें" else "Enter a 4-digit PIN"
-                            newPin == "0000" -> errorMsg = if (isHindi) "0000 मान्य नहीं है" else "0000 is reserved; pick another PIN"
+                            newPin.length != 4 && newPin.length != 6 -> errorMsg = if (isHindi) "4 या 6 अंकों का पिन डालें" else "Enter a 4 or 6-digit PIN"
+                            newPin == FakeVaultHelper.DECOY_PIN || newPin == FakeVaultHelper.DECOY_PIN_6 ->
+                                errorMsg = if (isHindi) "यह डेकॉय पिन आरक्षित है" else "$newPin is reserved for Decoy Vault"
                             newPin != confirmPin -> errorMsg = if (isHindi) "पिन मैच नहीं हुआ" else "PINs do not match"
                             else -> onResetPin(newPin)
                         }
@@ -649,7 +1327,8 @@ internal fun PrivateFolderForgotPinDialog(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = accentColor,
                         contentColor = contrastContentColor(accentColor)
-                    )
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text(if (isHindi) "पिन बदलें" else "Reset PIN", fontWeight = FontWeight.Bold)
                 }
@@ -657,7 +1336,7 @@ internal fun PrivateFolderForgotPinDialog(
         },
         dismissButton = {
             if (hasRecoveryQuestion) {
-                TextButton(onClick = onDismiss) {
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(if (isHindi) "रद्द करें" else "Cancel", color = HybridTextSecondary)
                 }
             }

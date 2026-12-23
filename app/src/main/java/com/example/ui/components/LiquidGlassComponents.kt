@@ -126,6 +126,25 @@ fun GuaranteedAlbumArt(
 
                 AlbumArtBitmapCache.extractionSemaphore.withPermit {
                     AlbumArtBitmapCache.get(mediaPath)?.let { return@withPermit it }
+                    if (com.example.helpers.VaultCryptoStorageEngine.isVaultUri(mediaPath)) {
+                        val targetPx = com.example.helpers.HybridPerformanceGuard.thumbnailDecodeSizePx(context)
+                        val rawBmp = com.example.helpers.VaultCryptoStorageEngine.decodeVaultThumbnail(
+                            context = context,
+                            vaultUri = mediaPath,
+                            targetPx = targetPx,
+                            isVideo = isVideo
+                        )
+                        return@withPermit if (rawBmp != null) {
+                            val scaled = Bitmap.createScaledBitmap(rawBmp, targetPx, targetPx, true)
+                            if (scaled !== rawBmp) rawBmp.recycle()
+                            val imgBmp = scaled.asImageBitmap()
+                            AlbumArtBitmapCache.put(mediaPath, imgBmp)
+                            imgBmp
+                        } else {
+                            AlbumArtBitmapCache.markEmpty(mediaPath)
+                            null
+                        }
+                    }
                     val isContentUri = mediaPath.startsWith("content://")
                     if (!isContentUri) {
                         val file = File(mediaPath)

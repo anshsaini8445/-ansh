@@ -242,6 +242,11 @@ private fun saveSnapshotBitmapToGallery(
             val retriever = android.media.MediaMetadataRetriever()
             try {
                 when {
+                    VaultCryptoStorageEngine.isVaultUri(videoPath) -> {
+                        val encFile = VaultCryptoStorageEngine.resolveEncryptedFileForUri(context, videoPath)
+                            ?: return false
+                        retriever.setDataSource(VaultMediaDataSource(context, encFile))
+                    }
                     videoPath.startsWith("http://", true) || videoPath.startsWith("https://", true) ->
                         retriever.setDataSource(videoPath, HashMap())
                     videoPath.startsWith("content://") ->
@@ -604,7 +609,10 @@ fun VideoPlayerView(
     var partialPlayableDurationMs by remember(videoPath) { mutableStateOf(0L) }
     var partialLiveBytes by remember(videoPath) { mutableStateOf(0L) }
     LaunchedEffect(videoPath) {
-        if (!videoPath.startsWith("content://") && !videoPath.startsWith("http", true)) {
+        if (!videoPath.startsWith("content://") &&
+            !videoPath.startsWith("http", true) &&
+            !VaultCryptoStorageEngine.isVaultUri(videoPath)
+        ) {
             val (detectedPartial, liveLen) = withContext(Dispatchers.IO) {
                 val f = File(videoPath)
                 val isPart = com.example.data.scanner.DeepMediaScanner.isFileNamePartialDownload(videoPath, f)
@@ -1336,6 +1344,7 @@ fun VideoPlayerView(
     }
 
     fun postComposeVideoNotification(playingState: Boolean = isPlaying, posMs: Long = currentPosMs) {
+        val isVaultPrivate = VaultCryptoStorageEngine.isVaultUri(videoPath)
         MediaNotificationHelper.showOrUpdateNotification(
             context = context,
             title = displayTitle,
@@ -1349,7 +1358,8 @@ fun VideoPlayerView(
             isShuffle = isShuffleActive,
             repeatMode = if (isLoopSingleActive) 2 else 0,
             isFavorite = isFavorite,
-            contentIntentActivity = com.example.MainActivity::class.java
+            contentIntentActivity = com.example.MainActivity::class.java,
+            privateMask = isVaultPrivate
         )
     }
 
@@ -1495,7 +1505,10 @@ fun VideoPlayerView(
             var companionAudioExo: ExoPlayer? = null
             var companionAudioReady = false
             val swSourceUri = when {
-                isNetworkStream ||
+                VaultCryptoStorageEngine.isVaultUri(videoPath) ||
+                    isNetworkStream ||
+                    videoPath.startsWith("http://", true) ||
+                    videoPath.startsWith("https://", true) ||
                     videoPath.startsWith("content://") ||
                     videoPath.startsWith("android.resource://") -> Uri.parse(videoPath)
                 else -> {
@@ -1504,14 +1517,14 @@ fun VideoPlayerView(
                 }
             }
             try {
-                val startAudioAtMs = maxOf(currentPosMs, latestKnownPositionMs, initialPositionMs).coerceAtLeast(0L)
+                val startAudioAtMs = currentPosMs.coerceAtLeast(0L)
                 val audioOnlyRenderers = HybridMediaEngineFactory.createAudioRenderersFactory(
                     context = context,
                     stereoProcessor = null,
-                    preferSoftwareAudio = false
+                    preferSoftwareAudio = true
                 )
                 val audioMediaFactory = DefaultMediaSourceFactory(
-                    DefaultDataSource.Factory(context),
+                    VaultCryptoStorageEngine.createDefaultDataSourceFactory(context),
                     HybridMediaEngineFactory.createUniversalExtractorsFactory()
                 )
                 val audioExo = ExoPlayer.Builder(context, audioOnlyRenderers)
@@ -1555,7 +1568,12 @@ fun VideoPlayerView(
                     val retriever = android.media.MediaMetadataRetriever()
                     var pfd: android.os.ParcelFileDescriptor? = null
                     try {
-                        if (videoPath.startsWith("content://")) {
+                        if (VaultCryptoStorageEngine.isVaultUri(videoPath)) {
+                            val encFile = VaultCryptoStorageEngine.resolveEncryptedFileForUri(context, videoPath)
+                            if (encFile != null) {
+                                retriever.setDataSource(VaultMediaDataSource(context, encFile))
+                            }
+                        } else if (videoPath.startsWith("content://")) {
                             pfd = context.contentResolver.openFileDescriptor(Uri.parse(videoPath), "r")
                             if (pfd != null) {
                                 retriever.setDataSource(pfd.fileDescriptor)
@@ -2341,7 +2359,10 @@ fun VideoPlayerView(
                                         .setAllowCrossProtocolRedirects(true)
                                         .setConnectTimeoutMs(12_000)
                                         .setReadTimeoutMs(15_000)
-                                    val dataSourceFactory = DefaultDataSource.Factory(ctx, httpFactory)
+                                    val dataSourceFactory = VaultCryptoStorageEngine.createDataSourceFactory(
+                                        ctx,
+                                        DefaultDataSource.Factory(ctx, httpFactory)
+                                    )
                                     val extractorsFactory = HybridMediaEngineFactory.createUniversalExtractorsFactory()
                                     val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
                                     // Dual HW+SW ExoPlayer Engine (480p / 720p / 1080p / 2K / 4K / 8K UHD + All Codecs)
@@ -2401,6 +2422,7 @@ fun VideoPlayerView(
 
                                     val sourceUri = when {
                                         isNetworkStream ||
+                                            VaultCryptoStorageEngine.isVaultUri(videoPath) ||
                                             videoPath.startsWith("content://") ||
                                             videoPath.startsWith("android.resource://") -> Uri.parse(videoPath)
                                         else -> {

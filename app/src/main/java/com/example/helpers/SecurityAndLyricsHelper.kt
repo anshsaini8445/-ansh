@@ -1052,7 +1052,8 @@ fun VerticalVolumeBrightnessPillHud(
 data class IntruderLogEntry(
     val timestamp: String,
     val pinMask: String,
-    val detail: String
+    val detail: String,
+    val photoPath: String? = null
 )
 
 data class SecurityLayerCheck(
@@ -1088,13 +1089,18 @@ object SecurityDefenseEngine {
         }
     }
 
-    fun recordFailedPinAttempt(context: Context, enteredPin: String): Int {
+    fun recordFailedPinAttempt(context: Context, enteredPin: String, photoPath: String? = null): Int {
         val prefs = context.getSharedPreferences(PREFS_SECURITY, Context.MODE_PRIVATE)
         val newCount = prefs.getInt(KEY_FAILED_COUNT, 0) + 1
         val now = System.currentTimeMillis()
         val timeFmt = SimpleDateFormat("dd MMM HH:mm:ss", Locale.US).format(Date(now))
-        val masked = if (enteredPin.length >= 2) "${enteredPin.first()}**${enteredPin.last()}" else "****"
-        val newEntry = "$timeFmt||PIN: $masked||Attempt #$newCount Blocked (${Build.MODEL})"
+        val masked = when {
+            enteredPin.startsWith("PAT:") -> "Pattern (${enteredPin.removePrefix("PAT:").split("-").size} dots)"
+            enteredPin.length >= 2 -> "${enteredPin.first()}${"*".repeat((enteredPin.length - 2).coerceAtLeast(1))}${enteredPin.last()}"
+            else -> "****"
+        }
+        val cleanPhoto = photoPath.orEmpty()
+        val newEntry = "$timeFmt||PIN: $masked||Attempt #$newCount Blocked (${Build.MODEL})||$cleanPhoto"
 
         val existingRaw = prefs.getString(KEY_INTRUDER_LOGS, "").orEmpty()
         val updatedList = (listOf(newEntry) + existingRaw.split("\n").filter { it.isNotBlank() }).take(25)
@@ -1109,6 +1115,20 @@ object SecurityDefenseEngine {
         }
         editor.apply()
         return newCount
+    }
+
+    fun attachPhotoToLatestIntruderLog(context: Context, photoPath: String) {
+        if (photoPath.isBlank()) return
+        val prefs = context.getSharedPreferences(PREFS_SECURITY, Context.MODE_PRIVATE)
+        val existingRaw = prefs.getString(KEY_INTRUDER_LOGS, "").orEmpty()
+        if (existingRaw.isBlank()) return
+        val rows = existingRaw.split("\n").filter { it.isNotBlank() }.toMutableList()
+        if (rows.isEmpty()) return
+        val parts = rows[0].split("||")
+        if (parts.size >= 3) {
+            rows[0] = "${parts[0]}||${parts[1]}||${parts[2]}||$photoPath"
+            prefs.edit().putString(KEY_INTRUDER_LOGS, rows.joinToString("\n")).apply()
+        }
     }
 
     fun resetFailedPinAttempts(context: Context) {
@@ -1136,13 +1156,23 @@ object SecurityDefenseEngine {
                 IntruderLogEntry(
                     timestamp = parts[0],
                     pinMask = parts[1],
-                    detail = parts[2]
+                    detail = parts[2],
+                    photoPath = parts.getOrNull(3)?.takeIf { it.isNotBlank() }
                 )
             } else null
         }
     }
 
     fun clearIntruderLogs(context: Context) {
+        val existingLogs = getIntruderLogs(context)
+        existingLogs.forEach { entry ->
+            entry.photoPath?.let { path ->
+                runCatching { File(path).delete() }
+            }
+        }
+        runCatching {
+            VaultCryptoStorageEngine.getIntruderPhotosDir(context).listFiles()?.forEach { it.delete() }
+        }
         val prefs = context.getSharedPreferences(PREFS_SECURITY, Context.MODE_PRIVATE)
         prefs.edit().remove(KEY_INTRUDER_LOGS).putInt(KEY_FAILED_COUNT, 0).apply()
     }
@@ -1174,20 +1204,20 @@ object SecurityDefenseEngine {
                 statusBadge = if (flagSecureEnabled) "ACTIVE" else "VAULT ONLY"
             ),
             SecurityLayerCheck(
-                name = "2. SHA-256 Cryptographic Dual-PIN Vault",
-                description = "Salted SHA-256 Real PIN + Decoy '0000' Safe Vault",
+                name = "2. AES-256 Encrypted Private Vault & Dual-PIN",
+                description = "AES-256-CTR Sandbox (.nomedia) + Custom Decoy Safe Vault",
                 isSecure = vaultPinSet,
-                statusBadge = if (vaultPinSet) "ENCRYPTED" else "READY"
+                statusBadge = if (vaultPinSet) "AES-256" else "READY"
             ),
             SecurityLayerCheck(
                 name = "3. Brute-Force Cooldown & Intruder Trap",
-                description = "Auto 30s keypad lockout after 3 wrong PINs + Intruder Log",
+                description = "Auto 30s lockout after 3 wrong attempts + Intruder Log & Selfie",
                 isSecure = true,
                 statusBadge = "ARMED"
             ),
             SecurityLayerCheck(
                 name = "4. Instant Background Auto-Lock (ON_STOP)",
-                description = "Locks Privacy Vault immediately when app minimizes or screen locks",
+                description = "Configurable Auto-Lock Timer + Flip-Down Lock",
                 isSecure = autoLockOnMinimize,
                 statusBadge = if (autoLockOnMinimize) "PROTECTED" else "OFF"
             ),
@@ -1204,8 +1234,8 @@ object SecurityDefenseEngine {
                 statusBadge = if (!isRooted) "CLEAN OS" else "ROOT DETECTED"
             ),
             SecurityLayerCheck(
-                name = "7. Anti-Debugger & Sandbox Isolation",
-                description = "Verifies JVM debugger detachment & private storage sandbox",
+                name = "7. Anti-Debugger & Zero-Trace Isolation",
+                description = "Verifies debugger detachment & private playback isolation",
                 isSecure = !isDebuggerAttached,
                 statusBadge = if (!isDebuggerAttached) (if (adbEnabled) "ADB ON / SAFE" else "SEALED") else "DEBUGGER"
             )

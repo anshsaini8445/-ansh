@@ -678,19 +678,23 @@ object MediaNotificationHelper {
         isShuffle: Boolean = false,
         repeatMode: Int = 0, // 0 = Order List, 1 = Repeat All, 2 = Repeat One
         isFavorite: Boolean = false,
-        contentIntentActivity: Class<*>? = null
+        contentIntentActivity: Class<*>? = null,
+        privateMask: Boolean = false
     ): Notification {
         ensureChannel(context)
         val session = getOrCreateMediaSession(context)
         if (!session.isActive) {
             session.isActive = true
         }
-        lastShownKey = "$mediaPath|$title|$isVideo"
+        val effectiveTitle = if (privateMask) "Private Media" else title
+        val effectiveSubtitle = if (privateMask) "Protected Vault Session" else subtitle
+        val effectiveMediaPath = if (privateMask) "" else mediaPath
+        lastShownKey = "$effectiveMediaPath|$effectiveTitle|$isVideo"
         val artwork = getCachedOrFallbackArtworkAsync(
             context = context,
-            path = mediaPath,
-            title = title,
-            subtitle = subtitle,
+            path = effectiveMediaPath,
+            title = effectiveTitle,
+            subtitle = effectiveSubtitle,
             isVideo = isVideo,
             isPlaying = isPlaying,
             positionMs = positionMs,
@@ -725,10 +729,10 @@ object MediaNotificationHelper {
             playbackSpeed = playbackSpeed
         )
 
-        // Update MediaSession metadata & seekbar state
+        // Update MediaSession metadata & seekbar state (respect privateMask to leak zero metadata)
         val metadata = MediaMetadata.Builder()
-            .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-            .putString(MediaMetadata.METADATA_KEY_ARTIST, subtitle)
+            .putString(MediaMetadata.METADATA_KEY_TITLE, effectiveTitle)
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, effectiveSubtitle)
             .putString(MediaMetadata.METADATA_KEY_ALBUM, "Hybrid Player")
             .putLong(MediaMetadata.METADATA_KEY_DURATION, safeDuration)
             .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artwork)
@@ -800,7 +804,7 @@ object MediaNotificationHelper {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_OPEN_FROM_NOTIFICATION, true)
                 putExtra(EXTRA_OPEN_IS_BG_VIDEO, isVideo)
-                putExtra(EXTRA_OPEN_MEDIA_PATH, mediaPath)
+                putExtra(EXTRA_OPEN_MEDIA_PATH, effectiveMediaPath)
             }
             PendingIntent.getActivity(
                 context,
@@ -833,16 +837,25 @@ object MediaNotificationHelper {
         builder
             .setSmallIcon(R.drawable.ic_notif_play)
             .setLargeIcon(artwork)
-            .setContentTitle(title)
-            .setContentText("$subtitle • ${leftSpec.label} • ${rightSpec.label}")
-            .setSubText(if (isVideo) "🎬 Video Background Audio" else "🎵 Hybrid Audio • ${activeStyle.titleEn}")
+            .setContentTitle(effectiveTitle)
+            .setContentText(
+                if (privateMask) effectiveSubtitle
+                else "$effectiveSubtitle • ${leftSpec.label} • ${rightSpec.label}"
+            )
+            .setSubText(
+                when {
+                    privateMask -> "Protected Session"
+                    isVideo -> "🎬 Video Background Audio"
+                    else -> "🎵 Hybrid Audio • ${activeStyle.titleEn}"
+                }
+            )
             .setColor(activeStyle.primaryColorHex.toInt())
             .setColorized(true)
             .setOngoing(isPlaying)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(if (privateMask) Notification.VISIBILITY_PRIVATE else Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setDeleteIntent(stopPending)
             // 0 (Far Left): User-selected live Left Slot
@@ -894,8 +907,8 @@ object MediaNotificationHelper {
             builder = builder,
             session = session,
             style = activeStyle,
-            title = title,
-            subtitle = subtitle,
+            title = effectiveTitle,
+            subtitle = effectiveSubtitle,
             artwork = artwork,
             isVideo = isVideo,
             isPlaying = isPlaying,
@@ -919,6 +932,9 @@ object MediaNotificationHelper {
             openAppPending = openAppIntent
         )
 
+        if (privateMask) {
+            builder.setVisibility(Notification.VISIBILITY_PRIVATE)
+        }
         if (openAppIntent != null) {
             builder.setContentIntent(openAppIntent)
         }
@@ -940,24 +956,29 @@ object MediaNotificationHelper {
         repeatMode: Int = 0,
         isFavorite: Boolean = false,
         contentIntentActivity: Class<*>? = null,
-        mediaId: String = ""
+        mediaId: String = "",
+        privateMask: Boolean = false
     ) {
-        saveSnapshot(
-            context = context,
-            mediaId = mediaId,
-            title = title,
-            subtitle = subtitle,
-            mediaPath = mediaPath,
-            isVideo = isVideo,
-            isPlaying = isPlaying,
-            positionMs = positionMs,
-            durationMs = durationMs,
-            playbackSpeed = playbackSpeed,
-            isShuffle = isShuffle,
-            repeatMode = repeatMode,
-            isFavorite = isFavorite,
-            activeSession = true
-        )
+        if (privateMask) {
+            markSnapshotInactive(context)
+        } else {
+            saveSnapshot(
+                context = context,
+                mediaId = mediaId,
+                title = title,
+                subtitle = subtitle,
+                mediaPath = mediaPath,
+                isVideo = isVideo,
+                isPlaying = isPlaying,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                playbackSpeed = playbackSpeed,
+                isShuffle = isShuffle,
+                repeatMode = repeatMode,
+                isFavorite = isFavorite,
+                activeSession = true
+            )
+        }
         val resolvedActivity = contentIntentActivity ?: resolveMainActivityClass()
         val notification = buildMediaNotification(
             context = context,
@@ -972,7 +993,8 @@ object MediaNotificationHelper {
             isShuffle = isShuffle,
             repeatMode = repeatMode,
             isFavorite = isFavorite,
-            contentIntentActivity = resolvedActivity
+            contentIntentActivity = resolvedActivity,
+            privateMask = privateMask
         )
         lastNotification = notification
         lastIsPlaying = isPlaying
