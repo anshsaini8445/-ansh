@@ -205,4 +205,33 @@ class HybridSyncMusicEngineTest {
         assertEquals("secret99", parsedBeacon.hotspotPass)
         assertEquals("Hotspot 5G", parsedBeacon.transport)
     }
+
+    @Test
+    fun shareQrPayloadAndHotspotMetadataRoundTrip() {
+        val qr = WifiDirectTransferEngine.buildShareQrPayload(
+            deviceName = "Hybrid Test",
+            ip = "192.168.187.1",
+            port = WifiDirectTransferEngine.DEFAULT_PORT,
+            blePsm = 142,
+            hotspotSsid = "HybridShare_5G",
+            hotspotPass = "key#9876"
+        )
+        // Own node ID payload must be filtered out
+        assertEquals(null, WifiDirectTransferEngine.parsePairingInput(qr, "192.168.187.42"))
+
+        // Remote peer parsing extracts hotspot credentials and BLE L2CAP PSM
+        val parsed = WifiDirectTransferEngine.parsePairingInput(
+            rawInput = qr,
+            localIp = "192.168.187.42",
+            ownNodeId = "remote_peer_node"
+        )
+        assertNotNull(parsed)
+        assertEquals("Hybrid Test", parsed!!.deviceName)
+        assertEquals("192.168.187.1", parsed.ipAddress)
+        assertEquals(WifiDirectTransferEngine.DEFAULT_PORT, parsed.port)
+        assertEquals(142, parsed.bleL2capPsm)
+        assertEquals("HybridShare_5G", parsed.hotspotSsid)
+        assertEquals("key#9876", parsed.hotspotPass)
+        assertTrue(WifiDirectTransferEngine.getBoundHotspotGatewayIp().isEmpty())
+    }
 }

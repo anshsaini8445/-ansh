@@ -113,54 +113,39 @@ internal fun PrivateFolderPinPad(
     ) {
         if (stepBadge != null) {
             Surface(
-                color = effectiveAccent.copy(alpha = 0.16f),
-                shape = RoundedCornerShape(999.dp),
+                color = if (isSimpleMode) SimpleModeUiState.surfaceColor() else VaultPlateSurface,
+                shape = RoundedCornerShape(8.dp),
                 border = BorderStroke(
                     1.dp,
-                    if (isSimpleMode) SimpleModeUiState.dividerColor() else effectiveAccent.copy(alpha = 0.35f)
+                    if (isSimpleMode) SimpleModeUiState.dividerColor() else effectiveAccent.copy(alpha = 0.45f)
                 )
             ) {
                 Text(
                     text = stepBadge,
                     color = effectiveAccent,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.6.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
         }
 
-        // Clean shield badge icon
+        // Architectural Matte Security Shield Plate
         Box(
             modifier = Modifier
-                .size(74.dp)
-                .clip(CircleShape)
-                .background(
-                    if (isSimpleMode) {
-                        Brush.radialGradient(
-                            colors = listOf(
-                                SimpleModeUiState.surfaceColor(),
-                                SimpleModeUiState.surfaceColor()
-                            )
-                        )
-                    } else {
-                        Brush.radialGradient(
-                            colors = listOf(
-                                (if (isLockedOut) HybridCoralRed else effectiveAccent).copy(alpha = 0.28f),
-                                (if (isLockedOut) HybridCoralRed else effectiveAccent).copy(alpha = 0.05f)
-                            )
-                        )
-                    }
-                )
+                .size(64.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (isSimpleMode) SimpleModeUiState.surfaceColor() else VaultPlateSurface)
                 .border(
-                    width = if (isSimpleMode) 1.dp else 1.5.dp,
+                    width = 1.dp,
                     color = when {
-                        isLockedOut -> HybridCoralRed.copy(alpha = 0.55f)
+                        isLockedOut -> HybridCoralRed.copy(alpha = 0.65f)
                         isSimpleMode -> SimpleModeUiState.dividerColor()
-                        else -> effectiveAccent.copy(alpha = 0.45f)
+                        else -> VaultPlateBorder
                     },
-                    shape = CircleShape
+                    shape = RoundedCornerShape(14.dp)
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -168,7 +153,7 @@ internal fun PrivateFolderPinPad(
                 imageVector = if (isLockedOut) Icons.Default.Lock else Icons.Default.Shield,
                 contentDescription = "Privacy Folder Lock",
                 tint = if (isLockedOut) HybridCoralRed else effectiveAccent,
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(30.dp)
             )
         }
 
@@ -193,46 +178,68 @@ internal fun PrivateFolderPinPad(
             modifier = Modifier.widthIn(max = 310.dp)
         )
 
-        Spacer(modifier = Modifier.height(22.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
-        // Animated 4-dot or 6-dot PIN indicator with shake feedback
+        // Crisp Horizontal PIN Slot Plates with shake feedback
         Row(
             modifier = Modifier
                 .offset(x = shakeOffset.value.dp)
                 .testTag("privacy_pin_dots"),
-            horizontalArrangement = Arrangement.spacedBy(if (effectiveDotCount >= 6) 14.dp else 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (effectiveDotCount >= 6) 8.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             repeat(effectiveDotCount) { index ->
                 val filled = index < pinDigits.length
                 val scale by animateFloatAsState(
-                    targetValue = if (filled) 1.18f else 1f,
+                    targetValue = if (filled) 1.05f else 1f,
                     animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
                     ),
                     label = "pinDotScale_$index"
                 )
-                val dotColor = when {
-                    isLockedOut -> HybridCoralRed.copy(alpha = 0.45f)
-                    errorMessage != null && pinDigits.isEmpty() -> HybridCoralRed.copy(alpha = 0.35f)
-                    filled -> effectiveAccent
-                    else -> Color.White.copy(alpha = 0.10f)
+                val slotBg = when {
+                    isLockedOut -> HybridCoralRed.copy(alpha = 0.14f)
+                    errorMessage != null && pinDigits.isEmpty() -> HybridCoralRed.copy(alpha = 0.12f)
+                    filled -> effectiveAccent.copy(alpha = 0.16f)
+                    isSimpleMode -> SimpleModeUiState.surfaceColor()
+                    else -> VaultPlateSurface
                 }
-                val borderColor = when {
+                val slotBorder = when {
                     isLockedOut -> HybridCoralRed
                     errorMessage != null && pinDigits.isEmpty() -> HybridCoralRed
                     filled -> effectiveAccent
-                    else -> Color.White.copy(alpha = 0.30f)
+                    isSimpleMode -> SimpleModeUiState.dividerColor()
+                    else -> VaultPlateBorder
                 }
                 Box(
                     modifier = Modifier
-                        .size(if (effectiveDotCount >= 6) 15.dp else 18.dp)
+                        .size(
+                            width = if (effectiveDotCount >= 6) 36.dp else 44.dp,
+                            height = if (effectiveDotCount >= 6) 44.dp else 48.dp
+                        )
                         .scale(scale)
-                        .clip(CircleShape)
-                        .background(dotColor)
-                        .border(1.5.dp, borderColor, CircleShape)
-                )
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(slotBg)
+                        .border(if (filled) 1.5.dp else 1.dp, slotBorder, RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (filled) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(effectiveAccent)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .width(10.dp)
+                                .height(2.dp)
+                                .background(Color.White.copy(alpha = 0.22f))
+                        )
+                    }
+                }
             }
         }
 
@@ -255,45 +262,53 @@ internal fun PrivateFolderPinPad(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Circular T9 numeric keypad
+        // Flat Architectural Matte Numeric Key Plates
         Column(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.widthIn(max = 320.dp)
         ) {
+            val plateSurface = if (isSimpleMode) SimpleModeUiState.surfaceColor() else VaultPlateSurface
+            val plateBorder = if (isSimpleMode) SimpleModeUiState.dividerColor() else VaultPlateBorder
             keypadRows.forEach { row ->
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(22.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     row.forEach { (key, letters) ->
                         when (key) {
                             "CLR" -> {
                                 Box(
                                     modifier = Modifier
-                                        .size(68.dp)
-                                        .clip(CircleShape)
+                                        .weight(1f)
+                                        .height(60.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(plateSurface.copy(alpha = if (pinDigits.isNotEmpty()) 1f else 0.45f))
+                                        .border(1.dp, plateBorder, RoundedCornerShape(12.dp))
                                         .clickable(enabled = !isLockedOut && pinDigits.isNotEmpty()) {
                                             onClearPin()
                                         }
                                         .testTag("privacy_pin_clear"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (pinDigits.isNotEmpty()) {
-                                        Text(
-                                            text = if (isHindi) "साफ़" else "Clear",
-                                            color = HybridTextSecondary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
+                                    Text(
+                                        text = if (isHindi) "साफ़" else "CLR",
+                                        color = if (pinDigits.isNotEmpty()) HybridTextSecondary else HybridTextSecondary.copy(alpha = 0.35f),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 0.6.sp
+                                    )
                                 }
                             }
                             "DEL" -> {
                                 Box(
                                     modifier = Modifier
-                                        .size(68.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.05f))
+                                        .weight(1f)
+                                        .height(60.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(plateSurface)
+                                        .border(1.dp, plateBorder, RoundedCornerShape(12.dp))
                                         .clickable(enabled = !isLockedOut && pinDigits.isNotEmpty()) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             onBackspace()
@@ -304,31 +319,27 @@ internal fun PrivateFolderPinPad(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.Backspace,
                                         contentDescription = "Delete digit",
-                                        tint = if (pinDigits.isNotEmpty()) Color.White else HybridTextSecondary.copy(alpha = 0.45f),
-                                        modifier = Modifier.size(24.dp)
+                                        tint = if (pinDigits.isNotEmpty()) Color.White else HybridTextSecondary.copy(alpha = 0.40f),
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
                             }
                             else -> {
                                 Box(
                                     modifier = Modifier
-                                        .size(68.dp)
-                                        .clip(CircleShape)
+                                        .weight(1f)
+                                        .height(60.dp)
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(
                                             when {
-                                                isLockedOut -> Color.White.copy(alpha = 0.03f)
-                                                isSimpleMode -> SimpleModeUiState.surfaceColor()
-                                                else -> HybridCardBg.copy(alpha = 0.92f)
+                                                isLockedOut -> plateSurface.copy(alpha = 0.45f)
+                                                else -> plateSurface
                                             }
                                         )
                                         .border(
                                             width = 1.dp,
-                                            color = when {
-                                                isLockedOut -> Color.White.copy(alpha = 0.06f)
-                                                isSimpleMode -> SimpleModeUiState.dividerColor()
-                                                else -> Color.White.copy(alpha = 0.14f)
-                                            },
-                                            shape = CircleShape
+                                            color = if (isLockedOut) plateBorder.copy(alpha = 0.45f) else plateBorder,
+                                            shape = RoundedCornerShape(12.dp)
                                         )
                                         .clickable(enabled = !isLockedOut) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -341,16 +352,16 @@ internal fun PrivateFolderPinPad(
                                         Text(
                                             text = key,
                                             color = if (isLockedOut) HybridTextSecondary else Color.White,
-                                            fontSize = 24.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            lineHeight = 26.sp
+                                            fontSize = 23.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            lineHeight = 25.sp
                                         )
                                         if (letters.isNotEmpty()) {
                                             Text(
                                                 text = letters,
                                                 color = HybridTextSecondary.copy(alpha = 0.72f),
                                                 fontSize = 10.sp,
-                                                fontWeight = FontWeight.Medium,
+                                                fontWeight = FontWeight.SemiBold,
                                                 letterSpacing = 1.sp
                                             )
                                         }
@@ -498,19 +509,19 @@ internal fun PrivateFolderPatternLockPad(
     ) {
         if (stepBadge != null) {
             Surface(
-                color = effectiveAccent.copy(alpha = 0.16f),
-                shape = RoundedCornerShape(999.dp),
+                color = if (isSimpleMode) SimpleModeUiState.surfaceColor() else VaultPlateSurface,
+                shape = RoundedCornerShape(8.dp),
                 border = BorderStroke(
                     1.dp,
-                    if (isSimpleMode) SimpleModeUiState.dividerColor() else effectiveAccent.copy(alpha = 0.35f)
+                    if (isSimpleMode) SimpleModeUiState.dividerColor() else effectiveAccent.copy(alpha = 0.45f)
                 )
             ) {
                 Text(
                     text = stepBadge,
                     color = effectiveAccent,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -518,15 +529,13 @@ internal fun PrivateFolderPatternLockPad(
 
         Box(
             modifier = Modifier
-                .size(64.dp)
-                .clip(CircleShape)
-                .background(
-                    (if (isLockedOut) HybridCoralRed else effectiveAccent).copy(alpha = 0.18f)
-                )
+                .size(60.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (isSimpleMode) SimpleModeUiState.surfaceColor() else VaultPlateSurface)
                 .border(
-                    1.5.dp,
-                    (if (isLockedOut) HybridCoralRed else effectiveAccent).copy(alpha = 0.45f),
-                    CircleShape
+                    1.dp,
+                    if (isLockedOut) HybridCoralRed.copy(alpha = 0.65f) else VaultPlateBorder,
+                    RoundedCornerShape(14.dp)
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -534,7 +543,7 @@ internal fun PrivateFolderPatternLockPad(
                 imageVector = if (isLockedOut) Icons.Default.Lock else Icons.Default.GridOn,
                 contentDescription = "Pattern Lock",
                 tint = if (isLockedOut) HybridCoralRed else effectiveAccent,
-                modifier = Modifier.size(30.dp)
+                modifier = Modifier.size(28.dp)
             )
         }
 
@@ -581,15 +590,15 @@ internal fun PrivateFolderPatternLockPad(
             modifier = Modifier
                 .offset(x = shakeOffset.value.dp)
                 .size(276.dp)
-                .clip(RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(
                     if (isSimpleMode) SimpleModeUiState.surfaceColor()
-                    else HybridCardBg.copy(alpha = 0.72f)
+                    else VaultPlateSurface
                 )
                 .border(
                     1.dp,
-                    if (isSimpleMode) SimpleModeUiState.dividerColor() else Color.White.copy(alpha = 0.12f),
-                    RoundedCornerShape(24.dp)
+                    if (isSimpleMode) SimpleModeUiState.dividerColor() else VaultPlateBorder,
+                    RoundedCornerShape(14.dp)
                 )
                 .onSizeChanged { canvasSize = it }
                 .pointerInput(isLockedOut) {
@@ -773,8 +782,9 @@ internal fun PrivateFolderStealthCalculatorPad(
     val haptic = LocalHapticFeedback.current
     val isSimpleMode = SimpleModeUiState.isEnabled
     val effectiveAccent = if (isSimpleMode) SimpleModeUiState.accentColor() else accentColor
-    val effectiveSurface = if (isSimpleMode) SimpleModeUiState.surfaceColor() else HybridCardBg
-    val effectiveBg = if (isSimpleMode) SimpleModeUiState.bgColor() else HybridDarkBg
+    val effectiveSurface = if (isSimpleMode) SimpleModeUiState.surfaceColor() else VaultPlateSurface
+    val effectiveBg = if (isSimpleMode) SimpleModeUiState.bgColor() else VaultPlateCanvasBg
+    val effectiveBorder = if (isSimpleMode) SimpleModeUiState.dividerColor() else VaultPlateBorder
 
     var expression by remember { mutableStateOf("") }
     var displayResult by remember { mutableStateOf("0") }
@@ -842,10 +852,10 @@ internal fun PrivateFolderStealthCalculatorPad(
             .fillMaxSize()
             .background(effectiveBg)
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Subtle Calculator header with discreet unlock options icon
+        // Subtle Calculator header plate with discreet unlock options icon
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -905,12 +915,16 @@ internal fun PrivateFolderStealthCalculatorPad(
             }
         }
 
-        // Display Panel
+        // Recessed Matte Display Plate
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(horizontal = 8.dp, vertical = 12.dp),
+                .padding(vertical = 8.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(effectiveSurface)
+                .border(1.dp, effectiveBorder, RoundedCornerShape(14.dp))
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.Bottom
         ) {
@@ -926,7 +940,7 @@ internal fun PrivateFolderStealthCalculatorPad(
             Text(
                 text = expression.ifBlank { displayResult },
                 color = Color.White,
-                fontSize = if ((expression.ifBlank { displayResult }).length > 10) 36.sp else 48.sp,
+                fontSize = if ((expression.ifBlank { displayResult }).length > 10) 34.sp else 46.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -939,7 +953,7 @@ internal fun PrivateFolderStealthCalculatorPad(
             Text(
                 text = livePreview.ifBlank { " " },
                 color = HybridTextSecondary,
-                fontSize = 22.sp,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 textAlign = TextAlign.End
@@ -947,14 +961,14 @@ internal fun PrivateFolderStealthCalculatorPad(
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = if (isHindi) "पिन डालकर '=' दबाएँ" else "Enter PIN then tap '=' to unlock",
-                color = HybridTextSecondary.copy(alpha = 0.42f),
+                color = HybridTextSecondary.copy(alpha = 0.45f),
                 fontSize = 11.sp
             )
         }
 
-        HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(bottom = 14.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
-        // Keypad Grid
+        // Matte Calculator Key Plates
         Column(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth()
@@ -971,8 +985,8 @@ internal fun PrivateFolderStealthCalculatorPad(
                         val weight = if (label == "0") 2f else 1f
                         val bg = when {
                             isEquals -> effectiveAccent
-                            isOperator -> effectiveAccent.copy(alpha = 0.16f)
-                            isClear -> Color.White.copy(alpha = 0.08f)
+                            isOperator -> effectiveAccent.copy(alpha = 0.14f)
+                            isClear -> VaultPlateSurfaceElevated
                             else -> effectiveSurface
                         }
                         val fg = when {
@@ -984,13 +998,13 @@ internal fun PrivateFolderStealthCalculatorPad(
                         Box(
                             modifier = Modifier
                                 .weight(weight)
-                                .height(62.dp)
-                                .clip(RoundedCornerShape(18.dp))
+                                .height(60.dp)
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(bg)
                                 .border(
                                     1.dp,
-                                    if (isEquals) effectiveAccent else Color.White.copy(alpha = 0.08f),
-                                    RoundedCornerShape(18.dp)
+                                    if (isEquals) effectiveAccent else effectiveBorder,
+                                    RoundedCornerShape(12.dp)
                                 )
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1059,8 +1073,8 @@ internal fun PrivateFolderRecoverySetupDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
-        shape = RoundedCornerShape(22.dp),
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else VaultPlateSurface,
+        shape = RoundedCornerShape(14.dp),
         title = {
             Text(
                 text = if (isHindi) "सुरक्षा प्रश्न सेट करें" else "Set Security Question",
@@ -1089,12 +1103,12 @@ internal fun PrivateFolderRecoverySetupDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSelected) accentColor.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.05f))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSelected) accentColor.copy(alpha = 0.16f) else VaultPlateSurfaceElevated)
                             .border(
                                 1.dp,
-                                if (isSelected) accentColor else Color.White.copy(alpha = 0.10f),
-                                RoundedCornerShape(12.dp)
+                                if (isSelected) accentColor else VaultPlateBorder,
+                                RoundedCornerShape(10.dp)
                             )
                             .clickable { selectedQuestion = q }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1189,8 +1203,8 @@ internal fun PrivateFolderForgotPinDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
-        shape = RoundedCornerShape(22.dp),
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else VaultPlateSurface,
+        shape = RoundedCornerShape(14.dp),
         title = {
             Text(
                 text = if (isHindi) "पिन रीसेट करें" else "Reset Privacy Access",

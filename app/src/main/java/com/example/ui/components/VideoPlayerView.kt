@@ -1052,12 +1052,35 @@ fun VideoPlayerView(
         Toast.makeText(context, "🔒 Screen Locked — Tap the Lock icon to unlock", Toast.LENGTH_SHORT).show()
     }
 
-    fun applyNavAndStatusBarPolicy(forceControlsShown: Boolean = showControls) {
+    val isAnyOverlayDialogOpen = showThreeDotSheet ||
+        showAudioTrackDialog ||
+        showSubtitleDialog ||
+        showFilterDialog ||
+        showQueueDialog ||
+        showMediaInfoDialog ||
+        showSpeedDialog
+
+    val latestShowControls by rememberUpdatedState(showControls)
+    val latestIsScreenLocked by rememberUpdatedState(isScreenLocked)
+    val latestAnyOverlayDialogOpen by rememberUpdatedState(isAnyOverlayDialogOpen)
+
+    fun applyNavAndStatusBarPolicy(
+        forceControlsShown: Boolean = latestShowControls,
+        locked: Boolean = latestIsScreenLocked,
+        overlayOpen: Boolean = latestAnyOverlayDialogOpen
+    ) {
         try {
             val activity = context as? Activity
             val window = activity?.window ?: return
-            val gestureNav = SystemNavBarModeHelper.isGestureNavigationEnabled(context, hostView)
+            val navMode = SystemNavBarModeHelper.detectSystemNavMode(context, hostView)
+            val gestureNav = navMode == SystemNavMode.GESTURE
             isGestureNavMode = gestureNav
+            val showSystemBars = SystemNavBarModeHelper.shouldShowSystemBarsInVideoPlayer(
+                navMode = navMode,
+                controlsVisible = forceControlsShown,
+                isScreenLocked = locked,
+                isAnyOverlayDialogOpen = overlayOpen
+            )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 window.attributes = window.attributes.apply {
                     layoutInDisplayCutoutMode =
@@ -1071,17 +1094,31 @@ fun VideoPlayerView(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 window.isNavigationBarContrastEnforced = false
             }
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                @Suppress("DEPRECATION")
-                window.navigationBarColor = android.graphics.Color.BLACK
-            }
             val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
             controller.isAppearanceLightStatusBars = false
             controller.isAppearanceLightNavigationBars = false
             controller.systemBarsBehavior =
                 androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
-            if (gestureNav) {
+            if (showSystemBars) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    @Suppress("DEPRECATION")
+                    window.navigationBarColor = android.graphics.Color.BLACK
+                }
+                controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                    @Suppress("DEPRECATION")
+                    window.decorView.systemUiVisibility = (
+                        android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                            or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        )
+                }
+            } else {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    @Suppress("DEPRECATION")
+                    window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                }
                 controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                     @Suppress("DEPRECATION")
@@ -1094,37 +1131,35 @@ fun VideoPlayerView(
                             or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
                         )
                 }
-            } else {
-                // 3-Button / 2-Button system navigation: always keep the bottom 3 buttons accessible & unhidden
-                controller.show(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
-                if (!forceControlsShown || isScreenLocked) {
-                    controller.hide(androidx.core.view.WindowInsetsCompat.Type.statusBars())
-                } else {
-                    controller.show(androidx.core.view.WindowInsetsCompat.Type.statusBars())
-                }
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-                    @Suppress("DEPRECATION")
-                    window.decorView.systemUiVisibility = (
-                        android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                            or android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
-                        )
-                }
             }
         } catch (_: Exception) {
         }
     }
 
-    // Observe live Android system navigation bar mode changes (Gesture <-> 3-Button)
+    // Observe live Android system navigation bar mode changes (Gesture <-> 3-Button) and window focus regain
     DisposableEffect(context, hostView) {
         val disposeNavObserver = SystemNavBarModeHelper.registerNavModeObserver(context) {
             applyNavAndStatusBarPolicy()
         }
-        onDispose { disposeNavObserver() }
+        val activity = context as? Activity
+        val decorView = activity?.window?.decorView
+        val focusListener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus) {
+                applyNavAndStatusBarPolicy()
+            }
+        }
+        runCatching {
+            decorView?.viewTreeObserver?.addOnWindowFocusChangeListener(focusListener)
+        }
+        onDispose {
+            disposeNavObserver()
+            runCatching {
+                decorView?.viewTreeObserver?.removeOnWindowFocusChangeListener(focusListener)
+            }
+        }
     }
 
-    // Apply Navigation Bar Policy (Hide on Gesture Nav, Keep 3-Button Nav Accessible)
+    // Apply Navigation Bar Policy (Hide ALL system bars including 3-button nav whenever HUD hides or locked)
     DisposableEffect(isCurrentlyLandscape, isScreenLocked, isGestureNavMode) {
         applyNavAndStatusBarPolicy()
         onDispose { }
@@ -1162,7 +1197,13 @@ fun VideoPlayerView(
                     lp.screenBrightness = originalWindowBrightness
                     window.attributes = lp
                     window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    val controller = androidx.core.view.WindowCompat.getInsetsController(window, hostView)
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                        @Suppress("DEPRECATION")
+                        window.navigationBarColor = android.graphics.Color.BLACK
+                    }
+                    val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+                    controller.systemBarsBehavior =
+                        androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
                     controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                         @Suppress("DEPRECATION")
@@ -1192,14 +1233,6 @@ fun VideoPlayerView(
         }
     }
 
-    val isAnyOverlayDialogOpen = showThreeDotSheet ||
-        showAudioTrackDialog ||
-        showSubtitleDialog ||
-        showFilterDialog ||
-        showQueueDialog ||
-        showMediaInfoDialog ||
-        showSpeedDialog
-
     LaunchedEffect(isAnyOverlayDialogOpen) {
         if (!isAnyOverlayDialogOpen) {
             lastInteractionTime = System.currentTimeMillis()
@@ -1217,9 +1250,19 @@ fun VideoPlayerView(
         }
     }
 
-    // Enforce Gesture-Nav Immersive vs 3-Button Visible behavior whenever controls toggle or screen locks
-    LaunchedEffect(showControls, isScreenLocked, isGestureNavMode) {
-        applyNavAndStatusBarPolicy(forceControlsShown = showControls)
+    // Enforce synchronized HUD + system bar visibility (3-button & status bar hide cleanly with controls / lock)
+    LaunchedEffect(showControls, isScreenLocked, isGestureNavMode, isAnyOverlayDialogOpen, isCurrentlyLandscape) {
+        applyNavAndStatusBarPolicy(
+            forceControlsShown = showControls,
+            locked = isScreenLocked,
+            overlayOpen = isAnyOverlayDialogOpen
+        )
+        if (!showControls || isScreenLocked || isGestureNavMode) {
+            delay(180L)
+            if (!latestShowControls || latestIsScreenLocked || isGestureNavMode) {
+                applyNavAndStatusBarPolicy()
+            }
+        }
     }
 
     // Auto-clear transient gesture / zoom / step overlay pills cleanly
@@ -4193,17 +4236,18 @@ fun VideoPlayerView(
         }
         }
 
-        // --- 25 PRO TOOLS INLINE TRANSPARENT OVERLAY (Full Transparent Backdrop + Right Side Drawer in Landscape) ---
+        // --- 25 PRO TOOLS INLINE TRANSPARENT OVERLAY (Fixed Upper-Safe Anchor in Portrait + Lifted Right Drawer in Landscape) ---
         androidx.activity.compose.BackHandler(enabled = showThreeDotSheet) {
             showThreeDotSheet = false
         }
+        val proToolsScrollState = androidx.compose.foundation.rememberScrollState()
         AnimatedVisibility(
             visible = showThreeDotSheet,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Transparent)
@@ -4213,37 +4257,57 @@ fun VideoPlayerView(
                         onClick = { showThreeDotSheet = false }
                     )
             ) {
-                AnimatedVisibility(
-                    visible = showThreeDotSheet,
-                    enter = if (isCurrentlyLandscape) {
-                        slideInHorizontally(initialOffsetX = { it }) + fadeIn()
-                    } else {
-                        fadeIn() + scaleIn(initialScale = 0.94f)
-                    },
-                    exit = if (isCurrentlyLandscape) {
-                        slideOutHorizontally(targetOffsetX = { it }) + fadeOut()
-                    } else {
-                        fadeOut() + scaleOut(targetScale = 0.94f)
-                    },
-                    modifier = if (isCurrentlyLandscape) {
-                        Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                            .navigationBarsPadding()
-                            .statusBarsPadding()
-                            .padding(vertical = 8.dp)
-                    } else {
-                        Modifier
-                            .align(Alignment.Center)
-                            .padding(horizontal = 14.dp)
-                    }
+                val isCompactSheetHeight = maxHeight < 520.dp
+                val portraitTopPad = if (isCompactSheetHeight) 10.dp else 44.dp
+                val portraitBottomPad = if (isCompactSheetHeight) 28.dp else 84.dp
+                val portraitMaxScrollHeight = (maxHeight - if (isCompactSheetHeight) 104.dp else 224.dp)
+                    .coerceIn(180.dp, 420.dp)
+                val landscapeTopPad = if (maxHeight < 420.dp) 6.dp else 10.dp
+                val landscapeBottomPad = if (maxHeight < 420.dp) 22.dp else 30.dp
+
+                val panelShape = if (isCurrentlyLandscape) {
+                    RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 0.dp, bottomEnd = 0.dp)
+                } else {
+                    RoundedCornerShape(18.dp)
+                }
+                Box(
+                    modifier = Modifier
+                        .animateEnterExit(
+                            enter = if (isCurrentlyLandscape) {
+                                slideInHorizontally(initialOffsetX = { it }) + fadeIn()
+                            } else {
+                                fadeIn() + scaleIn(initialScale = 0.94f)
+                            },
+                            exit = if (isCurrentlyLandscape) {
+                                slideOutHorizontally(targetOffsetX = { it }) + fadeOut()
+                            } else {
+                                fadeOut() + scaleOut(targetScale = 0.94f)
+                            }
+                        )
+                        .then(
+                            if (isCurrentlyLandscape) {
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .fillMaxHeight()
+                                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                                    .statusBarsPadding()
+                                    .navigationBarsPadding()
+                                    .padding(top = landscapeTopPad, bottom = landscapeBottomPad)
+                            } else {
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                                    .statusBarsPadding()
+                                    .navigationBarsPadding()
+                                    .padding(
+                                        start = 14.dp,
+                                        end = 14.dp,
+                                        top = portraitTopPad,
+                                        bottom = portraitBottomPad
+                                    )
+                            }
+                        )
                 ) {
-                    val panelShape = if (isCurrentlyLandscape) {
-                        RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 0.dp, bottomEnd = 0.dp)
-                    } else {
-                        RoundedCornerShape(18.dp)
-                    }
                     Surface(
                         modifier = (if (isCurrentlyLandscape) {
                             Modifier
@@ -4253,18 +4317,20 @@ fun VideoPlayerView(
                             Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = 390.dp)
-                        }).clickable(
-                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                            indication = null,
-                            onClick = {}
-                        ),
+                        })
+                            .testTag("video_pro_tools_sheet")
+                            .clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null,
+                                onClick = {}
+                            ),
                         shape = panelShape,
-                        color = Color(0x46060A12),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.48f)),
+                        color = Color(0x52060A12),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.52f)),
                         shadowElevation = 0.dp
                     ) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             // Header
@@ -4317,12 +4383,15 @@ fun VideoPlayerView(
                                             )
                                         }
                                     }
-                                    IconButton(onClick = { showThreeDotSheet = false }) {
+                                    IconButton(
+                                        onClick = { showThreeDotSheet = false },
+                                        modifier = Modifier.testTag("video_pro_tools_close_btn")
+                                    ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
                                             contentDescription = "Close Studio Tools",
                                             tint = Color.White,
-                                            modifier = Modifier.size(17.dp)
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
@@ -4333,22 +4402,25 @@ fun VideoPlayerView(
                                     .fillMaxWidth()
                                     .then(
                                         if (isCurrentlyLandscape) Modifier.weight(1f)
-                                        else Modifier.heightIn(max = 430.dp)
+                                        else Modifier.heightIn(max = portraitMaxScrollHeight)
                                     )
-                                    .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                                    .verticalScroll(proToolsScrollState),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                // 1. SLEEP TIMER (Compact Pure White Translucent Glass)
+                                // 1. SLEEP TIMER (Compact Pure White Translucent Glass with full 48dp hit targets)
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(Color(0x3405080F))
                                         .border(0.9.dp, Color.White.copy(alpha = 0.34f), RoundedCornerShape(12.dp))
-                                        .padding(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(bottom = 2.dp)
+                                    ) {
                                         Box(
                                             modifier = Modifier
                                                 .size(20.dp)
@@ -4387,29 +4459,37 @@ fun VideoPlayerView(
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
+                                                    .heightIn(min = 48.dp)
                                                     .clip(RoundedCornerShape(8.dp))
-                                                    .background(if (selected) Color(0x48FFFFFF) else Color(0x18FFFFFF))
-                                                    .border(
-                                                        if (selected) 1.2.dp else 0.8.dp,
-                                                        if (selected) Color.White else Color.White.copy(alpha = 0.26f),
-                                                        RoundedCornerShape(8.dp)
-                                                    )
                                                     .clickable {
                                                         sleepAtEndOfVideo = false
                                                         videoSleepTimerTotalMinutes = mins
                                                         videoSleepRemainingSeconds = if (mins == 0) 0 else mins * 60
-                                                    }
-                                                    .padding(vertical = 5.dp),
+                                                    },
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Text(
-                                                    text = label,
-                                                    color = Color.White,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 10.5.sp,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(34.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(if (selected) Color(0x48FFFFFF) else Color(0x18FFFFFF))
+                                                        .border(
+                                                            if (selected) 1.2.dp else 0.8.dp,
+                                                            if (selected) Color.White else Color.White.copy(alpha = 0.26f),
+                                                            RoundedCornerShape(8.dp)
+                                                        ),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        fontSize = 10.5.sp,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -4421,13 +4501,8 @@ fun VideoPlayerView(
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
+                                                    .heightIn(min = 48.dp)
                                                     .clip(RoundedCornerShape(8.dp))
-                                                    .background(if (selected) Color(0x48FFFFFF) else Color(0x18FFFFFF))
-                                                    .border(
-                                                        if (selected) 1.2.dp else 0.8.dp,
-                                                        if (selected) Color.White else Color.White.copy(alpha = 0.26f),
-                                                        RoundedCornerShape(8.dp)
-                                                    )
                                                     .clickable {
                                                         if (mins == -1) {
                                                             sleepAtEndOfVideo = true
@@ -4438,32 +4513,45 @@ fun VideoPlayerView(
                                                             videoSleepTimerTotalMinutes = mins
                                                             videoSleepRemainingSeconds = mins * 60
                                                         }
-                                                    }
-                                                    .padding(vertical = 5.dp),
+                                                    },
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Text(
-                                                    text = label,
-                                                    color = Color.White,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 10.5.sp,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(34.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(if (selected) Color(0x48FFFFFF) else Color(0x18FFFFFF))
+                                                        .border(
+                                                            if (selected) 1.2.dp else 0.8.dp,
+                                                            if (selected) Color.White else Color.White.copy(alpha = 0.26f),
+                                                            RoundedCornerShape(8.dp)
+                                                        ),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        fontSize = 10.5.sp,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 }
 
-                                // 2. PICTURE-IN-PICTURE (PiP) WINDOW SIZE CONTROL (Compact)
+                                // 2. PICTURE-IN-PICTURE (PiP) WINDOW SIZE CONTROL (Compact with 48dp hit targets)
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(Color(0x3405080F))
                                         .border(0.9.dp, Color.White.copy(alpha = 0.34f), RoundedCornerShape(12.dp))
-                                        .padding(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -4496,22 +4584,30 @@ fun VideoPlayerView(
                                         }
                                         Box(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(7.dp))
-                                                .background(Color(0x28FFFFFF))
-                                                .border(0.9.dp, Color.White.copy(alpha = 0.72f), RoundedCornerShape(7.dp))
+                                                .heightIn(min = 48.dp)
+                                                .clip(RoundedCornerShape(8.dp))
                                                 .clickable {
                                                     showThreeDotSheet = false
                                                     enterCompactSystemPip()
-                                                }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                },
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Text(
-                                                text = "Open PiP",
-                                                color = Color.White,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                maxLines = 1
-                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(Color(0x28FFFFFF))
+                                                    .border(0.9.dp, Color.White.copy(alpha = 0.72f), RoundedCornerShape(7.dp))
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "Open PiP",
+                                                    color = Color.White,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    maxLines = 1
+                                                )
+                                            }
                                         }
                                     }
                                     val pipSizes = listOf(
@@ -4528,34 +4624,42 @@ fun VideoPlayerView(
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
+                                                    .heightIn(min = 48.dp)
                                                     .clip(RoundedCornerShape(8.dp))
-                                                    .background(if (selected) Color(0x48FFFFFF) else Color(0x18FFFFFF))
-                                                    .border(
-                                                        if (selected) 1.2.dp else 0.8.dp,
-                                                        if (selected) Color.White else Color.White.copy(alpha = 0.26f),
-                                                        RoundedCornerShape(8.dp)
-                                                    )
                                                     .clickable {
                                                         pipSizeMode = HybridPipHelper.saveSizeMode(context, modeKey)
                                                         gestureOverlayText = "PiP Size: $modeKey"
-                                                    }
-                                                    .padding(vertical = 5.dp),
+                                                    },
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Text(
-                                                    text = modeLabel,
-                                                    color = Color.White,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 10.5.sp,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(34.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(if (selected) Color(0x48FFFFFF) else Color(0x18FFFFFF))
+                                                        .border(
+                                                            if (selected) 1.2.dp else 0.8.dp,
+                                                            if (selected) Color.White else Color.White.copy(alpha = 0.26f),
+                                                            RoundedCornerShape(8.dp)
+                                                        ),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = modeLabel,
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        fontSize = 10.5.sp,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 }
 
-                                // 3. PRO ACTION BUTTONS (Translucent 2-Column Grid)
+                                // 3. PRO ACTION BUTTONS (Translucent 2-Column Grid with live active feedback)
                                 val proTools = listOf(
                                     Triple(Icons.Default.Speed, "Playback Speed", "${playbackSpeed}x Speed") to {
                                         showThreeDotSheet = false
@@ -4680,14 +4784,27 @@ fun VideoPlayerView(
                                     Triple(Icons.Default.Share, "Turbo Share", "Send Video") to {
                                         showThreeDotSheet = false
                                         try {
+                                            val shareUri = when {
+                                                videoPath.startsWith("content://", ignoreCase = true) ||
+                                                    videoPath.startsWith("http://", ignoreCase = true) ||
+                                                    videoPath.startsWith("https://", ignoreCase = true) -> Uri.parse(videoPath)
+                                                else -> {
+                                                    val file = File(videoPath)
+                                                    androidx.core.content.FileProvider.getUriForFile(
+                                                        context,
+                                                        "${context.packageName}.fileprovider",
+                                                        file
+                                                    )
+                                                }
+                                            }
                                             val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                                                 type = "video/*"
-                                                putExtra(android.content.Intent.EXTRA_STREAM, Uri.parse(videoPath))
+                                                putExtra(android.content.Intent.EXTRA_STREAM, shareUri)
                                                 addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                             }
                                             context.startActivity(android.content.Intent.createChooser(shareIntent, "Share Video via"))
                                         } catch (_: Exception) {
-                                            Toast.makeText(context, "Sharing: $displayTitle", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "Unable to share this video", Toast.LENGTH_SHORT).show()
                                         }
                                     },
                                     Triple(Icons.Default.CameraAlt, "Snapshot Capture", "Save Frame") to {
@@ -4776,35 +4893,59 @@ fun VideoPlayerView(
                                     }
                                 )
 
-                                    for (i in proTools.indices step 2) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            val item1 = proTools[i]
+                                val isToolActive: (String) -> Boolean = { title ->
+                                    when (title) {
+                                        "Playback Speed" -> playbackSpeed != 1.0f
+                                        "Subtitles & CC" -> subtitlesEnabled
+                                        "Aspect Ratio" -> aspectRatioMode != "Original Fit"
+                                        "A-B Looper" -> abPointA != null
+                                        "Color Filters" -> visualFilter != "Original"
+                                        "200% Vol Boost" -> volumePercent > 100
+                                        "Mascot Overlay" -> showMascotOverlay
+                                        "Mute / Unmute" -> isMuted
+                                        "Favorite" -> isFavorite
+                                        "Mirror Flip 180°" -> isMirrorFlipped
+                                        "Night Eye" -> isNightEyeActive
+                                        "Auto-Play Next" -> isAutoPlayNextEnabled
+                                        "Repeat 1 Video" -> isLoopSingleActive
+                                        "Shuffle Queue" -> isShuffleActive
+                                        "Decoder Engine" -> isSoftwareFallbackActive || preferSoftwareExoCodec
+                                        else -> false
+                                    }
+                                }
+
+                                for (i in proTools.indices step 2) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        val item1 = proTools[i]
+                                        ProToolButton(
+                                            icon = item1.first.first,
+                                            title = item1.first.second,
+                                            subtitle = item1.first.third,
+                                            accentColor = Color.White,
+                                            isActive = isToolActive(item1.first.second),
+                                            onClick = item1.second,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (i + 1 < proTools.size) {
+                                            val item2 = proTools[i + 1]
                                             ProToolButton(
-                                                icon = item1.first.first,
-                                                title = item1.first.second,
-                                                subtitle = item1.first.third,
+                                                icon = item2.first.first,
+                                                title = item2.first.second,
+                                                subtitle = item2.first.third,
                                                 accentColor = Color.White,
-                                                onClick = item1.second,
+                                                isActive = isToolActive(item2.first.second),
+                                                onClick = item2.second,
                                                 modifier = Modifier.weight(1f)
                                             )
-                                            if (i + 1 < proTools.size) {
-                                                val item2 = proTools[i + 1]
-                                                ProToolButton(
-                                                    icon = item2.first.first,
-                                                    title = item2.first.second,
-                                                    subtitle = item2.first.third,
-                                                    accentColor = Color.White,
-                                                    onClick = item2.second,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            } else {
-                                                Spacer(modifier = Modifier.weight(1f))
-                                            }
+                                        } else {
+                                            Spacer(modifier = Modifier.weight(1f))
                                         }
                                     }
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
                             }
                         }
                     }
@@ -6005,7 +6146,7 @@ private fun PlayerInlineGlassOverlay(
         exit = fadeOut(),
         modifier = Modifier.fillMaxSize()
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Transparent)
@@ -6015,39 +6156,55 @@ private fun PlayerInlineGlassOverlay(
                     onClick = onDismiss
                 )
         ) {
-            AnimatedVisibility(
-                visible = visible,
-                enter = if (isCurrentlyLandscape) {
-                    slideInHorizontally(initialOffsetX = { it }) + fadeIn()
-                } else {
-                    fadeIn() + scaleIn(initialScale = 0.94f)
-                },
-                exit = if (isCurrentlyLandscape) {
-                    slideOutHorizontally(targetOffsetX = { it }) + fadeOut()
-                } else {
-                    fadeOut() + scaleOut(targetScale = 0.94f)
-                },
-                modifier = if (isCurrentlyLandscape) {
-                    Modifier
-                        .align(Alignment.CenterEnd)
-                        .fillMaxHeight()
-                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                        .navigationBarsPadding()
-                        .statusBarsPadding()
-                        .padding(vertical = 8.dp)
-                } else {
-                    Modifier
-                        .align(Alignment.Center)
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                }
+            val isCompactOverlayHeight = maxHeight < 520.dp
+            val portraitTopPad = if (isCompactOverlayHeight) 10.dp else 44.dp
+            val portraitBottomPad = if (isCompactOverlayHeight) 28.dp else 84.dp
+            val landscapeTopPad = if (maxHeight < 420.dp) 6.dp else 10.dp
+            val landscapeBottomPad = if (maxHeight < 420.dp) 22.dp else 30.dp
+
+            val panelShape = if (isCurrentlyLandscape) {
+                RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 0.dp, bottomEnd = 0.dp)
+            } else {
+                RoundedCornerShape(18.dp)
+            }
+            Box(
+                modifier = Modifier
+                    .animateEnterExit(
+                        enter = if (isCurrentlyLandscape) {
+                            slideInHorizontally(initialOffsetX = { it }) + fadeIn()
+                        } else {
+                            fadeIn() + scaleIn(initialScale = 0.94f)
+                        },
+                        exit = if (isCurrentlyLandscape) {
+                            slideOutHorizontally(targetOffsetX = { it }) + fadeOut()
+                        } else {
+                            fadeOut() + scaleOut(targetScale = 0.94f)
+                        }
+                    )
+                    .then(
+                        if (isCurrentlyLandscape) {
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .fillMaxHeight()
+                                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                                .padding(top = landscapeTopPad, bottom = landscapeBottomPad)
+                        } else {
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                                .padding(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = portraitTopPad,
+                                    bottom = portraitBottomPad
+                                )
+                        }
+                    )
             ) {
-                val panelShape = if (isCurrentlyLandscape) {
-                    RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 0.dp, bottomEnd = 0.dp)
-                } else {
-                    RoundedCornerShape(18.dp)
-                }
                 Surface(
                     modifier = (if (isCurrentlyLandscape) {
                         Modifier
@@ -6063,8 +6220,8 @@ private fun PlayerInlineGlassOverlay(
                         onClick = {}
                     ),
                     shape = panelShape,
-                    color = Color(0x4E060A12),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.48f)),
+                    color = Color(0x52060A12),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.52f)),
                     shadowElevation = 0.dp
                 ) {
                     Column(
@@ -6253,14 +6410,20 @@ private fun ProToolButton(
     title: String,
     subtitle: String,
     accentColor: Color = Color.White,
+    isActive: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0x2A060A12))
-            .border(0.9.dp, accentColor.copy(alpha = 0.34f), RoundedCornerShape(10.dp))
+            .background(if (isActive) accentColor.copy(alpha = 0.24f) else Color(0x2A060A12))
+            .border(
+                if (isActive) 1.2.dp else 0.9.dp,
+                if (isActive) accentColor.copy(alpha = 0.92f) else accentColor.copy(alpha = 0.34f),
+                RoundedCornerShape(10.dp)
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 7.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -6269,8 +6432,8 @@ private fun ProToolButton(
             modifier = Modifier
                 .size(23.dp)
                 .clip(CircleShape)
-                .background(accentColor.copy(alpha = 0.18f))
-                .border(0.9.dp, accentColor.copy(alpha = 0.65f), CircleShape),
+                .background(if (isActive) accentColor.copy(alpha = 0.34f) else accentColor.copy(alpha = 0.18f))
+                .border(0.9.dp, if (isActive) accentColor else accentColor.copy(alpha = 0.65f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -6292,9 +6455,9 @@ private fun ProToolButton(
             )
             Text(
                 text = subtitle,
-                color = Color.White.copy(alpha = 0.78f),
+                color = if (isActive) Color.White else Color.White.copy(alpha = 0.78f),
                 fontSize = 9.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

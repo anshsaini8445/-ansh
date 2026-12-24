@@ -1438,6 +1438,17 @@ fun ShareKaroTransferScreen(
                     ),
                     label = "orb_pulse"
                 )
+                val wifiBandBadge = remember(localIpAddress, isShareHotspotActive, isWifiP2pConnected, isWifiRadioOn) {
+                    val band = WifiDirectTransferEngine.getWifiBandInfoLabel(context)
+                    when {
+                        isWifiP2pConnected -> "Wi-Fi Direct 5G"
+                        isShareHotspotActive -> if (isHindi) "हॉटस्पॉट चालू" else "Hotspot ON"
+                        band.isNotBlank() -> band
+                        isWifiRadioOn -> "Wi-Fi Ready"
+                        else -> if (isHindi) "Wi-Fi बंद" else "Wi-Fi Off"
+                    }
+                }
+                val plateSurface = if (isSimpleMode) SimpleModeUiState.surfaceColor() else Color(0xFF0E1726)
 
                 Column(
                     modifier = Modifier.fillMaxSize(),
@@ -1454,31 +1465,28 @@ fun ShareKaroTransferScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = if (isHindi) "बिना इंटरनेट • डायरेक्ट QR और रडार" else "No internet • Direct QR & Radar Transfer",
-                        color = Color.White.copy(alpha = 0.65f),
+                        color = Color.White.copy(alpha = 0.68f),
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(28.dp))
+                    Spacer(modifier = Modifier.height(22.dp))
 
-                    // Strictly 2 Clean Flagship Cards: SEND & RECEIVE ONLY
+                    // Strictly 2 Clean Flagship Plates: SEND & RECEIVE
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // SEND CARD -> Goes directly to clean File Picker
-                        LiquidGlassBox(
+                        // SEND PLATE -> Goes directly to clean File Picker
+                        Surface(
+                            onClick = { stage = HybridShareStage.SEND_MEDIA_PICKER },
+                            color = plateSurface,
+                            shape = RoundedCornerShape(24.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(248.dp)
-                                .testTag("share_send_big_btn"),
-                            cornerRadius = 28.dp,
-                            tintColor = accent,
-                            glassAlpha = 0.22f,
-                            isActive = true,
-                            onClick = {
-                                stage = HybridShareStage.SEND_MEDIA_PICKER
-                            }
+                                .height(236.dp)
+                                .border(1.2.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+                                .testTag("share_send_big_btn")
                         ) {
                             Column(
                                 modifier = Modifier
@@ -1488,36 +1496,32 @@ fun ShareKaroTransferScreen(
                                 verticalArrangement = Arrangement.SpaceEvenly
                             ) {
                                 Box(
-                                    modifier = Modifier.size(90.dp),
+                                    modifier = Modifier.size(86.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Canvas(modifier = Modifier.fillMaxSize()) {
                                         drawCircle(
-                                            color = accent.copy(alpha = 0.20f),
+                                            color = accent.copy(alpha = 0.16f),
                                             radius = (size.minDimension / 2f) * orbPulse
                                         )
                                         drawCircle(
-                                            color = accent.copy(alpha = 0.50f),
+                                            color = accent.copy(alpha = 0.45f),
                                             radius = (size.minDimension / 2f) * 0.84f,
-                                            style = Stroke(width = 2.dp.toPx())
+                                            style = Stroke(width = 1.6.dp.toPx())
                                         )
                                     }
                                     Box(
                                         modifier = Modifier
-                                            .size(68.dp)
+                                            .size(64.dp)
                                             .clip(CircleShape)
-                                            .background(
-                                                Brush.linearGradient(
-                                                    listOf(accent, Color(0xFF2979FF))
-                                                )
-                                            ),
+                                            .background(accent),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.ArrowUpward,
                                             contentDescription = "Send",
                                             tint = contrastContentColor(accent),
-                                            modifier = Modifier.size(34.dp)
+                                            modifier = Modifier.size(32.dp)
                                         )
                                     }
                                 }
@@ -1543,19 +1547,16 @@ fun ShareKaroTransferScreen(
                             }
                         }
 
-                        // RECEIVE CARD -> Checks permissions & radios cleanly -> Opens Scanner + Radar
-                        LiquidGlassBox(
+                        // RECEIVE PLATE -> Checks permissions & radios cleanly -> Opens Scanner + Radar
+                        Surface(
+                            onClick = { enterStageWithPermissionGate(HybridShareStage.RECEIVE_LIVE_QR) },
+                            color = plateSurface,
+                            shape = RoundedCornerShape(24.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(248.dp)
-                                .testTag("share_receive_big_btn"),
-                            cornerRadius = 28.dp,
-                            tintColor = secondary,
-                            glassAlpha = 0.22f,
-                            isActive = true,
-                            onClick = {
-                                enterStageWithPermissionGate(HybridShareStage.RECEIVE_LIVE_QR)
-                            }
+                                .height(236.dp)
+                                .border(1.2.dp, secondary.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+                                .testTag("share_receive_big_btn")
                         ) {
                             Column(
                                 modifier = Modifier
@@ -1565,36 +1566,32 @@ fun ShareKaroTransferScreen(
                                 verticalArrangement = Arrangement.SpaceEvenly
                             ) {
                                 Box(
-                                    modifier = Modifier.size(90.dp),
+                                    modifier = Modifier.size(86.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Canvas(modifier = Modifier.fillMaxSize()) {
                                         drawCircle(
-                                            color = secondary.copy(alpha = 0.20f),
+                                            color = secondary.copy(alpha = 0.16f),
                                             radius = (size.minDimension / 2f) * orbPulse
                                         )
                                         drawCircle(
-                                            color = secondary.copy(alpha = 0.50f),
+                                            color = secondary.copy(alpha = 0.45f),
                                             radius = (size.minDimension / 2f) * 0.84f,
-                                            style = Stroke(width = 2.dp.toPx())
+                                            style = Stroke(width = 1.6.dp.toPx())
                                         )
                                     }
                                     Box(
                                         modifier = Modifier
-                                            .size(68.dp)
+                                            .size(64.dp)
                                             .clip(CircleShape)
-                                            .background(
-                                                Brush.linearGradient(
-                                                    listOf(secondary, Color(0xFF00BFA5))
-                                                )
-                                            ),
+                                            .background(secondary),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.ArrowDownward,
                                             contentDescription = "Receive",
                                             tint = contrastContentColor(secondary),
-                                            modifier = Modifier.size(34.dp)
+                                            modifier = Modifier.size(32.dp)
                                         )
                                     }
                                 }
@@ -1621,7 +1618,68 @@ fun ShareKaroTransferScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(24.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Slim Dual-Radio Readiness Plate (Wi-Fi / 5GHz + Bluetooth)
+                    Surface(
+                        onClick = { refreshAllPermissionsAndRadios() },
+                        color = plateSurface,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
+                            .testTag("share_radio_status_plate")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Wifi,
+                                    contentDescription = "Wi-Fi Status",
+                                    tint = if (isWifiRadioOn || isShareHotspotActive || isWifiP2pConnected) accent else Color.White.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = wifiBandBadge,
+                                    color = if (isWifiRadioOn || isShareHotspotActive || isWifiP2pConnected) Color.White else Color.White.copy(alpha = 0.6f),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isBtRadioOn) Icons.Default.BluetoothConnected else Icons.Default.Bluetooth,
+                                    contentDescription = "Bluetooth Status",
+                                    tint = if (isBtRadioOn) bluetoothBlue else Color.White.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (isBtRadioOn) "BT Ready" else if (isHindi) "BT बंद" else "BT Off",
+                                    color = if (isBtRadioOn) bluetoothBlue else Color.White.copy(alpha = 0.55f),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
                 }
             }
 
@@ -1837,122 +1895,176 @@ fun ShareKaroTransferScreen(
                             it.artist.contains(q, ignoreCase = true)
                     }
                 }
+                val pickerSurface = if (isSimpleMode) SimpleModeUiState.surfaceColor() else Color(0xFF0E1726)
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LiquidGlassBox(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                        cornerRadius = 20.dp,
-                        tintColor = accent,
-                        isActive = mediaPickerTab == 0,
-                        onClick = { mediaPickerTab = 0 }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Row 1: Primary Category Plates (Unclipped on narrow screens)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Videocam,
-                                contentDescription = null,
-                                tint = if (mediaPickerTab == 0) accent else Color.White,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "$videosLabel (${videos.size})",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp
-                            )
-                        }
-                    }
-
-                    LiquidGlassBox(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                        cornerRadius = 20.dp,
-                        tintColor = secondary,
-                        isActive = mediaPickerTab == 1,
-                        onClick = { mediaPickerTab = 1 }
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.MusicNote,
-                                contentDescription = null,
-                                tint = if (mediaPickerTab == 1) secondary else Color.White,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "$musicLabel (${audios.size})",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp
-                            )
-                        }
-                    }
-
-                    // + Any File (APK / Docs / Photos) Zero-Permission Picker Chip
-                    Surface(
-                        color = amberGold.copy(alpha = 0.18f),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .border(1.dp, amberGold.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-                            .clickable {
-                                runCatching { anyFilePickerLauncher.launch(arrayOf("*/*")) }
-                            }
-                            .testTag("share_pick_any_file_btn")
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.Center
+                        val isVidSelected = mediaPickerTab == 0
+                        Surface(
+                            onClick = { mediaPickerTab = 0 },
+                            color = if (isVidSelected) accent.copy(alpha = 0.20f) else pickerSurface,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .border(
+                                    1.2.dp,
+                                    if (isVidSelected) accent else Color.White.copy(alpha = 0.14f),
+                                    RoundedCornerShape(16.dp)
+                                )
                         ) {
-                            Text(
-                                text = if (extraPickedMedia.isNotEmpty()) "+${extraPickedMedia.size} File" else (if (isHindi) "+ फ़ाइल" else "+ Files"),
-                                color = amberGold,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 11.sp
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Videocam,
+                                    contentDescription = null,
+                                    tint = if (isVidSelected) accent else Color.White.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "$videosLabel (${videos.size})",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        val isAudioSelected = mediaPickerTab == 1
+                        Surface(
+                            onClick = { mediaPickerTab = 1 },
+                            color = if (isAudioSelected) secondary.copy(alpha = 0.20f) else pickerSurface,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .border(
+                                    1.2.dp,
+                                    if (isAudioSelected) secondary else Color.White.copy(alpha = 0.14f),
+                                    RoundedCornerShape(16.dp)
+                                )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = if (isAudioSelected) secondary else Color.White.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "$musicLabel (${audios.size})",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 
-                    // Select All / Clear All Pill
-                    Surface(
-                        color = Color.White.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable {
-                                val allVisibleSelected = activeList.isNotEmpty() && activeList.all { it.id in selectedIds }
+                    // Row 2: + Any File | Select All / Clear | Selected Count Plate
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = {
+                                runCatching { anyFilePickerLauncher.launch(arrayOf("*/*")) }
+                            },
+                            color = amberGold.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .border(1.dp, amberGold.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                .testTag("share_pick_any_file_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AttachFile,
+                                    contentDescription = null,
+                                    tint = amberGold,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = if (extraPickedMedia.isNotEmpty()) {
+                                        if (isHindi) "+${extraPickedMedia.size} फ़ाइल" else "+${extraPickedMedia.size} Files"
+                                    } else {
+                                        if (isHindi) "अन्य फ़ाइल" else "Any File"
+                                    },
+                                    color = amberGold,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        val allVisibleSelected = activeList.isNotEmpty() && activeList.all { it.id in selectedIds }
+                        Surface(
+                            onClick = {
                                 if (allVisibleSelected) {
                                     activeList.forEach { selectedIds.remove(it.id) }
                                 } else {
                                     activeList.forEach { if (it.id !in selectedIds) selectedIds.add(it.id) }
                                 }
-                            }
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.Center
+                            },
+                            color = pickerSurface,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .border(1.dp, accent.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
                         ) {
-                            Text(
-                                text = if (activeList.isNotEmpty() && activeList.all { it.id in selectedIds }) {
-                                    if (isHindi) "सब हटाएं" else "Clear"
-                                } else {
-                                    if (isHindi) "सब चुनें" else "All"
-                                },
-                                color = accent,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 11.sp
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (allVisibleSelected) {
+                                        if (isHindi) "सब हटाएं" else "Clear All"
+                                    } else {
+                                        if (isHindi) "सब चुनें" else "Select All"
+                                    },
+                                    color = accent,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -1997,67 +2109,138 @@ fun ShareKaroTransferScreen(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 12.dp)
-                ) {
-                    items(activeList, key = { it.id }) { item ->
-                        val isSelected = item.id in selectedIds
-                        LiquidGlassBox(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 16.dp,
-                            tintColor = if (isSelected) accent else Color.White.copy(alpha = 0.2f),
-                            isActive = isSelected,
-                            onClick = {
-                                if (isSelected) selectedIds.remove(item.id)
-                                else selectedIds.add(item.id)
-                            }
+                if (activeList.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            color = pickerSurface,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                GuaranteedAlbumArt(
-                                    mediaPath = item.path,
-                                    title = item.cleanTitle,
-                                    isVideo = item.isVideo,
-                                    modifier = Modifier.size(50.dp),
-                                    cornerRadius = 12.dp,
-                                    accentColor = if (item.isVideo) accent else secondary
+                                Icon(
+                                    imageVector = if (mediaPickerSearch.isNotBlank()) Icons.Default.SearchOff else Icons.Default.FolderOpen,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(36.dp)
                                 )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.cleanTitle,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${item.formattedDuration} • ${item.formattedSize}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.65f)
-                                    )
-                                }
-                                Checkbox(
-                                    checked = isSelected,
-                                    onCheckedChange = { checked ->
-                                        if (checked) {
-                                            if (item.id !in selectedIds) selectedIds.add(item.id)
+                                Text(
+                                    text = if (mediaPickerSearch.isNotBlank()) {
+                                        if (isHindi) "\"$mediaPickerSearch\" के लिए कोई मीडिया नहीं मिला" else "No matches for \"$mediaPickerSearch\""
+                                    } else {
+                                        if (isHindi) "इस टैब में कोई मीडिया नहीं मिला" else "No media files found in this tab"
+                                    },
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        if (mediaPickerSearch.isNotBlank()) {
+                                            mediaPickerSearch = ""
                                         } else {
-                                            selectedIds.remove(item.id)
+                                            runCatching { anyFilePickerLauncher.launch(arrayOf("*/*")) }
                                         }
                                     },
-                                    colors = CheckboxDefaults.colors(
-                                        checkedColor = accent,
-                                        checkmarkColor = contrastContentColor(accent)
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text(
+                                        text = if (mediaPickerSearch.isNotBlank()) {
+                                            if (isHindi) "खोज साफ़ करें" else "Clear Search"
+                                        } else {
+                                            if (isHindi) "फ़ोन से फ़ाइल चुनें" else "Pick Any File"
+                                        },
+                                        color = accent,
+                                        fontWeight = FontWeight.Bold
                                     )
-                                )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 12.dp)
+                    ) {
+                        items(activeList, key = { it.id }) { item ->
+                            val isSelected = item.id in selectedIds
+                            Surface(
+                                onClick = {
+                                    if (isSelected) selectedIds.remove(item.id)
+                                    else selectedIds.add(item.id)
+                                },
+                                color = if (isSelected) accent.copy(alpha = 0.16f) else pickerSurface,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        if (isSelected) accent.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.10f),
+                                        RoundedCornerShape(16.dp)
+                                    )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    GuaranteedAlbumArt(
+                                        mediaPath = item.path,
+                                        title = item.cleanTitle,
+                                        isVideo = item.isVideo,
+                                        modifier = Modifier.size(50.dp),
+                                        cornerRadius = 12.dp,
+                                        accentColor = if (item.isVideo) accent else secondary
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.cleanTitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${item.formattedDuration} • ${item.formattedSize}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.65f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Checkbox(
+                                        checked = isSelected,
+                                        onCheckedChange = { checked ->
+                                            if (checked) {
+                                                if (item.id !in selectedIds) selectedIds.add(item.id)
+                                            } else {
+                                                selectedIds.remove(item.id)
+                                            }
+                                        },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = accent,
+                                            checkmarkColor = contrastContentColor(accent)
+                                        )
+                                    )
+                                }
                             }
                         }
                     }
@@ -2098,11 +2281,42 @@ fun ShareKaroTransferScreen(
             // 3. SENDER SCREEN: STRICTLY 2 THINGS ONLY -> (1) SQUARE LIVE QR CODE + (2) INTERACTIVE SONAR RADAR SYSTEM
             // =====================================================================
             HybridShareStage.SEND_CONNECT_RADAR -> {
+                val sendPlateColor = if (isSimpleMode) SimpleModeUiState.surfaceColor() else Color(0xFF0E1726)
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 18.dp)
                 ) {
+                    if (isConnectingHandshake) {
+                        item(key = "sender_connecting_plate") {
+                            Surface(
+                                color = accent.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = accent,
+                                        strokeWidth = 2.2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (isHindi) "सीधा हाई-स्पीड कनेक्शन जुड़ रहा है..." else "Establishing direct high-speed transfer...",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (connectedPeerObjects.isNotEmpty()) {
                         item(key = "sender_quick_push_connected") {
                             Button(
@@ -2138,14 +2352,14 @@ fun ShareKaroTransferScreen(
                         }
                     }
 
-                    // 1. SINGLE SQUARE LIVE QR CODE CARD
+                    // 1. SINGLE SQUARE LIVE QR CODE PLATE
                     item(key = "sender_single_qr_card") {
-                        LiquidGlassBox(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 24.dp,
-                            tintColor = accent,
-                            glassAlpha = 0.20f,
-                            isActive = true
+                        Surface(
+                            color = sendPlateColor,
+                            shape = RoundedCornerShape(22.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.2.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
                         ) {
                             Column(
                                 modifier = Modifier
@@ -2156,7 +2370,7 @@ fun ShareKaroTransferScreen(
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
@@ -2181,7 +2395,7 @@ fun ShareKaroTransferScreen(
                                             text = senderBandLabel,
                                             color = accent,
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 10.5.sp,
+                                            fontSize = 11.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -2192,10 +2406,12 @@ fun ShareKaroTransferScreen(
                                             shape = RoundedCornerShape(50)
                                         ) {
                                             Text(
-                                                text = if (isHindi) "${selectedIds.size} फ़ाइलें" else "${selectedIds.size} Files",
+                                                text = if (isHindi) "${selectedIds.size} फ़ाइल" else "${selectedIds.size} Files",
                                                 color = accent,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 fontSize = 11.sp,
+                                                maxLines = 1,
+                                                softWrap = false,
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                             )
                                         }
@@ -2208,6 +2424,8 @@ fun ShareKaroTransferScreen(
                                                 color = secondary,
                                                 fontWeight = FontWeight.Black,
                                                 fontSize = 11.sp,
+                                                maxLines = 1,
+                                                softWrap = false,
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                             )
                                         }
@@ -2217,13 +2435,13 @@ fun ShareKaroTransferScreen(
                                 // Single Crisp Square Live QR Code inside high-contrast white frame
                                 Column(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(20.dp))
+                                        .clip(RoundedCornerShape(18.dp))
                                         .background(Color.White)
                                         .padding(12.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     Box(
-                                        modifier = Modifier.size(204.dp),
+                                        modifier = Modifier.size(198.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         LiveQrMatrixCanvas(
@@ -2242,7 +2460,7 @@ fun ShareKaroTransferScreen(
                                     )
                                 }
 
-                                // 1-Tap Local Hotspot + Browser / iPhone / PC Web Share URL Pill
+                                // 1-Tap Local Hotspot + Browser / iPhone / PC Web Share URL Plate Buttons
                                 val webShareUrl = remember(displayQrIp, httpSharePort) {
                                     "http://$displayQrIp:$httpSharePort"
                                 }
@@ -2250,118 +2468,139 @@ fun ShareKaroTransferScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Row(
+                                    Surface(
+                                        onClick = {
+                                            if (isShareHotspotActive) {
+                                                WifiDirectTransferEngine.stopShareLocalHotspot()
+                                            } else {
+                                                WifiDirectTransferEngine.startShareLocalHotspot(context)
+                                            }
+                                        },
+                                        color = if (isShareHotspotActive) secondary.copy(alpha = 0.20f) else accent.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(
-                                                if (isShareHotspotActive) secondary.copy(alpha = 0.22f)
-                                                else accent.copy(alpha = 0.14f)
-                                            )
+                                            .height(48.dp)
                                             .border(
                                                 1.dp,
                                                 if (isShareHotspotActive) secondary else accent.copy(alpha = 0.55f),
                                                 RoundedCornerShape(14.dp)
                                             )
-                                            .clickable {
-                                                if (isShareHotspotActive) {
-                                                    WifiDirectTransferEngine.stopShareLocalHotspot()
-                                                } else {
-                                                    WifiDirectTransferEngine.startShareLocalHotspot(context)
-                                                }
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 9.dp)
-                                            .testTag("share_local_hotspot_btn"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center
+                                            .testTag("share_local_hotspot_btn")
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.WifiTethering,
-                                            contentDescription = "Offline Hotspot",
-                                            tint = if (isShareHotspotActive) secondary else accent,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = if (isShareHotspotActive) {
-                                                if (isHindi) "हॉटस्पॉट चालू ✓" else "Hotspot ON ✓"
-                                            } else {
-                                                if (isHindi) "1-टैप हॉटस्पॉट" else "1-Tap Hotspot"
-                                            },
-                                            color = Color.White,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 11.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(horizontal = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.WifiTethering,
+                                                contentDescription = "Offline Hotspot",
+                                                tint = if (isShareHotspotActive) secondary else accent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (isShareHotspotActive) {
+                                                    if (isHindi) "हॉटस्पॉट चालू ✓" else "Hotspot ON ✓"
+                                                } else {
+                                                    if (isHindi) "1-टैप हॉटस्पॉट" else "1-Tap Hotspot"
+                                                },
+                                                color = Color.White,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
 
-                                    Row(
+                                    Surface(
+                                        onClick = {
+                                            clipboardManager.setText(AnnotatedString(webShareUrl))
+                                            Toast.makeText(
+                                                context,
+                                                if (isHindi) "वेब शेयर लिंक कॉपी हुआ: $webShareUrl" else "Copied Web Share Link: $webShareUrl",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        },
+                                        color = amberGold.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(amberGold.copy(alpha = 0.14f))
+                                            .height(48.dp)
                                             .border(1.dp, amberGold.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                                            .clickable {
-                                                clipboardManager.setText(AnnotatedString(webShareUrl))
-                                                Toast.makeText(
-                                                    context,
-                                                    if (isHindi) "वेब शेयर लिंक कॉपी हुआ: $webShareUrl" else "Copied Web Share Link: $webShareUrl",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 9.dp)
-                                            .testTag("share_copy_web_link_btn"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center
+                                            .testTag("share_copy_web_link_btn")
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Language,
-                                            contentDescription = "Copy Browser Web Share Link",
-                                            tint = amberGold,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = if (isHindi) "iPhone/PC लिंक" else "Web/iPhone Link",
-                                            color = Color.White,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 11.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(horizontal = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Language,
+                                                contentDescription = "Copy Browser Web Share Link",
+                                                tint = amberGold,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (isHindi) "वेब/iPhone लिंक" else "Web/iPhone Link",
+                                                color = Color.White,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
 
                                 if (isShareHotspotActive && shareHotspotSsid.isNotBlank()) {
-                                    Row(
+                                    Surface(
+                                        onClick = {
+                                            clipboardManager.setText(AnnotatedString(shareHotspotPass))
+                                            Toast.makeText(
+                                                context,
+                                                if (isHindi) "पासवर्ड कॉपी हुआ: $shareHotspotPass" else "Password copied: $shareHotspotPass",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        },
+                                        color = secondary.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(secondary.copy(alpha = 0.16f))
+                                            .minimumInteractiveComponentSize()
                                             .border(1.dp, secondary.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = "Wi-Fi: $shareHotspotSsid",
-                                            color = secondary,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "Pass: $shareHotspotPass",
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Black,
-                                            fontSize = 11.sp
-                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Wi-Fi: $shareHotspotSsid",
+                                                color = secondary,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "Pass: $shareHotspotPass",
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Black,
+                                                fontSize = 11.sp
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2404,19 +2643,50 @@ fun ShareKaroTransferScreen(
             // 4. RECEIVER SCREEN: STRICTLY 2 THINGS ONLY -> (1) LIVE CAMERA QR SCANNER + (2) INTERACTIVE SONAR RADAR SYSTEM
             // =====================================================================
             HybridShareStage.RECEIVE_LIVE_QR -> {
+                val recvPlateColor = if (isSimpleMode) SimpleModeUiState.surfaceColor() else Color(0xFF0E1726)
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 18.dp)
                 ) {
-                    // 1. LARGE LIVE CAMERA SQUARE QR SCANNER AT TOP
+                    if (isConnectingHandshake) {
+                        item(key = "recv_connecting_plate") {
+                            Surface(
+                                color = secondary.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, secondary.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = secondary,
+                                        strokeWidth = 2.2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (isHindi) "सेंडर से सुरक्षित हाई-स्पीड लिंक जुड़ रहा है..." else "Joining Sender's Wi-Fi / Hotspot / Bluetooth link...",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 1. LARGE LIVE CAMERA SQUARE QR SCANNER PLATE AT TOP
                     item(key = "recv_live_qr_scanner") {
-                        LiquidGlassBox(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 24.dp,
-                            tintColor = secondary,
-                            glassAlpha = 0.20f,
-                            isActive = true
+                        Surface(
+                            color = recvPlateColor,
+                            shape = RoundedCornerShape(22.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.2.dp, secondary.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
                         ) {
                             Column(
                                 modifier = Modifier
@@ -2445,7 +2715,7 @@ fun ShareKaroTransferScreen(
                                             isWifiP2pConnected -> "Wi-Fi Direct 5G"
                                             band.contains("6 GHz", true) -> "6 GHz + BT Auto"
                                             band.contains("5 GHz", true) -> "5 GHz + BT Auto"
-                                            else -> if (isHindi) "Wi-Fi + Hotspot + BT" else "Wi-Fi + Hotspot + BT"
+                                            else -> "Wi-Fi + BT Auto"
                                         }
                                     }
                                     Surface(
@@ -2610,11 +2880,13 @@ fun ShareKaroTransferScreen(
                     }
                 }
 
-                LiquidGlassBox(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 22.dp,
-                    tintColor = secondary,
-                    isActive = true
+                val connectedPlateColor = if (isSimpleMode) SimpleModeUiState.surfaceColor() else Color(0xFF0E1726)
+                Surface(
+                    color = connectedPlateColor,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.2.dp, secondary.copy(alpha = 0.48f), RoundedCornerShape(20.dp))
                 ) {
                     Column(
                         modifier = Modifier
@@ -2632,7 +2904,7 @@ fun ShareKaroTransferScreen(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = null,
                                     tint = secondary,
-                                    modifier = Modifier.size(26.dp)
+                                    modifier = Modifier.size(24.dp)
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
@@ -2710,19 +2982,22 @@ fun ShareKaroTransferScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 14.dp)
                 ) {
                     items(transferItems, key = { it.id }) { entry ->
-                        LiquidGlassBox(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 18.dp,
-                            tintColor = if (entry.progress >= 1f) secondary else accent,
-                            isActive = entry.progress >= 1f
+                        val itemDone = entry.progress >= 1f
+                        val itemAccent = if (itemDone) secondary else accent
+                        Surface(
+                            color = connectedPlateColor,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, itemAccent.copy(alpha = if (itemDone) 0.50f else 0.25f), RoundedCornerShape(16.dp))
                         ) {
                             Column(
                                 modifier = Modifier
@@ -2755,32 +3030,35 @@ fun ShareKaroTransferScreen(
                                     Text(
                                         text = entry.statusText,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (entry.progress >= 1f) secondary else accent,
-                                        fontWeight = FontWeight.ExtraBold
+                                        color = itemAccent,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))
                                 LinearProgressIndicator(
                                     progress = { entry.progress },
-                                    color = if (entry.progress >= 1f) secondary else accent,
+                                    color = itemAccent,
                                     trackColor = Color.White.copy(alpha = 0.14f),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(7.dp)
+                                        .height(6.dp)
                                         .clip(RoundedCornerShape(4.dp))
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = entry.sizeText,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.6f)
+                                    color = Color.White.copy(alpha = 0.62f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
                 }
 
-                // Direct Audio / Video + Cancel/Disconnect Actions Bar right below Connected Transfer
+                // Direct Audio / Video + Cancel/Disconnect Actions Bar right below Connected Transfer (Unclipped on 360dp!)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2795,18 +3073,20 @@ fun ShareKaroTransferScreen(
                             onClick = { stage = HybridShareStage.SEND_MEDIA_PICKER },
                             colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = contrastContentColor(accent)),
                             shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("share_more_audio_video_btn")
                         ) {
-                            Icon(Icons.Default.LibraryMusic, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.LibraryMusic, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = if (isHindi) "+ ऑडियो / वीडियो" else "+ Audio / Video",
+                                text = if (isHindi) "+ मीडिया" else "+ Media",
                                 fontWeight = FontWeight.Black,
                                 fontSize = 12.sp,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -2816,17 +3096,19 @@ fun ShareKaroTransferScreen(
                                     stage = HybridShareStage.SEND_CONNECT_RADAR
                                 },
                                 shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp),
                                 modifier = Modifier
                                     .height(48.dp)
                                     .testTag("share_add_phone_qr_btn")
                             ) {
-                                Icon(Icons.Default.QrCode2, contentDescription = "Add Phone QR", tint = secondary, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.QrCode2, contentDescription = "Add Phone QR", tint = secondary, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = "QR +",
                                     color = secondary,
                                     fontWeight = FontWeight.Black,
-                                    fontSize = 12.sp
+                                    fontSize = 12.sp,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -2842,18 +3124,20 @@ fun ShareKaroTransferScreen(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = contrastContentColor(secondary)),
                             shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("share_open_player_btn")
                         ) {
-                            Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
-                                text = if (isHindi) "ऑडियो/वीडियो खोलें" else "Open Media",
+                                text = if (isHindi) "मीडिया खोलें" else "Open Media",
                                 fontWeight = FontWeight.Black,
                                 fontSize = 12.sp,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -3409,16 +3693,23 @@ private fun DeviceNameRadarView(
                 discoveredPeers.take(5).forEach { peer ->
                     val isBt = peer.bluetoothDevice != null || peer.discoveryMethod.contains("Bluetooth", true)
                     val peerTint = if (isBt) Color(0xFF448AFF) else accentColor
+                    val transportTag = when {
+                        peer.hotspotSsid.isNotBlank() -> "Hotspot"
+                        peer.discoveryMethod.contains("Direct", true) -> "5GHz P2P"
+                        isBt -> "BT"
+                        else -> "Wi-Fi LAN"
+                    }
                     Surface(
                         onClick = { onPeerTap(peer) },
-                        color = peerTint.copy(alpha = 0.14f),
+                        color = if (isSimpleRadar) SimpleModeUiState.elevatedSurfaceColor() else Color(0xFF132236),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
                             .border(1.dp, peerTint.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -3438,9 +3729,11 @@ private fun DeviceNameRadarView(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${peer.discoveryMethod} • ${if (isHindi) "1-टैप कनेक्ट" else "1-Tap Connect"}",
+                                    text = "$transportTag • ${if (isHindi) "1-टैप कनेक्ट" else "1-Tap Connect"}",
                                     color = peerTint,
-                                    fontSize = 10.5.sp
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Surface(color = accentColor, shape = RoundedCornerShape(50)) {

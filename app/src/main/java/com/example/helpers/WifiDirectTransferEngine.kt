@@ -199,6 +199,10 @@ object WifiDirectTransferEngine {
     @Volatile
     private var boundHotspotSsid: String = ""
     @Volatile
+    private var boundHotspotGatewayIp: String = ""
+
+    fun getBoundHotspotGatewayIp(): String = boundHotspotGatewayIp
+    @Volatile
     private var wifiP2pChannel: WifiP2pManager.Channel? = null
     @Volatile
     private var wifiP2pReceiver: BroadcastReceiver? = null
@@ -285,6 +289,28 @@ object WifiDirectTransferEngine {
                         override fun onAvailable(net: Network) {
                             boundHotspotSsid = ssid
                             runCatching { cm.bindProcessToNetwork(net) }
+                            var gwIp = ""
+                            runCatching {
+                                val lp = cm.getLinkProperties(net)
+                                gwIp = lp?.routes
+                                    ?.mapNotNull { it.gateway as? Inet4Address }
+                                    ?.firstOrNull { !it.isLoopbackAddress && !it.isAnyLocalAddress }
+                                    ?.hostAddress
+                                    .orEmpty()
+                                if (gwIp.isBlank()) {
+                                    val localBoundIp = lp?.linkAddresses
+                                        ?.mapNotNull { it.address as? Inet4Address }
+                                        ?.firstOrNull { !it.isLoopbackAddress && !it.isAnyLocalAddress }
+                                        ?.hostAddress
+                                        .orEmpty()
+                                    if (localBoundIp.count { it == '.' } == 3) {
+                                        gwIp = localBoundIp.substringBeforeLast('.') + ".1"
+                                    }
+                                }
+                            }
+                            if (gwIp.count { it == '.' } == 3 && gwIp != "0.0.0.0") {
+                                boundHotspotGatewayIp = gwIp
+                            }
                             if (cont.isActive) cont.resume(net)
                         }
 
@@ -299,6 +325,7 @@ object WifiDirectTransferEngine {
                         if (boundHotspotNetworkCallback === cb) {
                             boundHotspotNetworkCallback = null
                             boundHotspotSsid = ""
+                            boundHotspotGatewayIp = ""
                         }
                     }
                 } catch (_: Exception) {
@@ -323,6 +350,7 @@ object WifiDirectTransferEngine {
         }
         boundHotspotNetworkCallback = null
         boundHotspotSsid = ""
+        boundHotspotGatewayIp = ""
     }
 
     /**
@@ -941,6 +969,12 @@ object WifiDirectTransferEngine {
         val targets = LinkedHashSet<String>()
         val subnetPrefixes = LinkedHashSet<String>()
 
+        val cachedBoundGw = boundHotspotGatewayIp
+        if (cachedBoundGw.count { it == '.' } == 3 && cachedBoundGw !in allLocalIps) {
+            targets.add(cachedBoundGw)
+            subnetPrefixes.add(cachedBoundGw.substringBeforeLast('.'))
+        }
+
         if (context != null) {
             // 1. Exact DHCP gateway & serverAddress from WifiManager (Hotspot host IP!)
             runCatching {
@@ -1436,11 +1470,15 @@ object WifiDirectTransferEngine {
      * Resolves a user-entered pairing code, QR payload ("HYBRIDSHARE|Name|IP|Port"), HTTP URL, or raw IP
      * into a target (DeviceName, IP, Port).
      */
-    fun parsePairingInput(rawInput: String, localIp: String): DiscoveredPeerDevice? {
+    fun parsePairingInput(
+        rawInput: String,
+        localIp: String,
+        ownNodeId: String = localNodeId
+    ): DiscoveredPeerDevice? {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return null
         val ownIps = getAllOwnIpv4Addresses() + setOf(localIp, "127.0.0.1", "0.0.0.0")
-        if (trimmed.contains("|NID:$localNodeId")) return null
+        if (ownNodeId.isNotBlank() && trimmed.contains("|NID:$ownNodeId")) return null
 
         // 1. Standard HYBRIDSHARE|Name|IP|Port|BlePsm[|HS:ssid|HP:pass|NID:node] payload
         if (trimmed.contains("HYBRIDSHARE|", ignoreCase = true)) {
@@ -1707,6 +1745,7 @@ object WifiDirectTransferEngine {
     private fun probeSinglePeerViaTcp(targetIp: String, port: Int): DiscoveredPeerDevice? {
         return try {
             Socket().use { socket ->
+                socket.tcpNoDelay = true
                 socket.soTimeout = 320
                 socket.connect(InetSocketAddress(targetIp, port), 220)
                 val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
@@ -2259,6 +2298,10 @@ object WifiDirectTransferEngine {
             if (joinedNet != null) {
                 val refreshed = getLocalWifiIpAddress(context)
                 if (refreshed.isNotBlank()) currentLocalIp = refreshed
+                val boundGw = getBoundHotspotGatewayIp()
+                if (boundGw.count { it == '.' } == 3) {
+                    resolvedPeerIp = boundGw
+                }
             }
         } else if (!isExplicitBluetooth && p2pMac.isNotBlank()) {
             val goIp = connectWifiDirectPeer(context, p2pMac)
@@ -2273,6 +2316,10 @@ object WifiDirectTransferEngine {
         if (!isExplicitBluetooth) {
             val allLocalIps = (getAllLocalLanIps(context) + currentLocalIp).toSet()
             val candidateIps = LinkedHashSet<String>()
+            val boundGw = getBoundHotspotGatewayIp()
+            if (boundGw.count { it == '.' } == 3 && boundGw !in allLocalIps) {
+                candidateIps.add(boundGw)
+            }
             if (resolvedPeerIp.count { it == '.' } == 3 &&
                 (resolvedPeerIp !in allLocalIps || senderPeer.hotspotSsid.isNotBlank() || p2pMac.isNotBlank())
             ) {
@@ -2333,8 +2380,15 @@ object WifiDirectTransferEngine {
             if (targetPeer.ipAddress.startsWith("p2p://")) targetPeer.ipAddress.removePrefix("p2p://").trim() else ""
         }
         var targetIp = targetPeer.ipAddress
+        val targetPort = targetPeer.port.takeIf { it > 0 } ?: DEFAULT_PORT
         if (!isExplicitBluetooth && targetPeer.hotspotSsid.isNotBlank()) {
-            connectToHotspotNetwork(context, targetPeer.hotspotSsid, targetPeer.hotspotPass)
+            val net = connectToHotspotNetwork(context, targetPeer.hotspotSsid, targetPeer.hotspotPass)
+            if (net != null) {
+                val gw = getBoundHotspotGatewayIp()
+                if (gw.count { it == '.' } == 3) {
+                    targetIp = gw
+                }
+            }
         } else if (!isExplicitBluetooth && p2pMac.isNotBlank()) {
             val goIp = connectWifiDirectPeer(context, p2pMac)
             if (!goIp.isNullOrBlank()) {
@@ -2343,23 +2397,33 @@ object WifiDirectTransferEngine {
                     goIp
                 } else {
                     getPriorityDiscoveryTargets(context, goIp).firstOrNull { ip ->
-                        ip !in ownIps && probeSinglePeerViaTcp(ip, targetPeer.port) != null
+                        ip !in ownIps && probeSinglePeerViaTcp(ip, targetPort) != null
                     } ?: goIp
                 }
             }
         }
 
-        if (!isExplicitBluetooth && targetIp.count { it == '.' } == 3) {
-            val tcpSent = sendFilesOverTcpSocket(
-                context = context,
-                senderDeviceName = senderDeviceName,
-                targetIp = targetIp,
-                port = targetPeer.port.takeIf { it > 0 } ?: DEFAULT_PORT,
-                items = items,
-                onHandshakeConnected = onHandshakeConnected,
-                onProgress = onProgress
-            )
-            if (tcpSent) return@withContext true
+        if (!isExplicitBluetooth) {
+            val ownIps = getAllOwnIpv4Addresses(context)
+            val candidateIps = LinkedHashSet<String>()
+            val gw = getBoundHotspotGatewayIp()
+            if (gw.count { it == '.' } == 3 && gw !in ownIps) candidateIps.add(gw)
+            if (targetIp.count { it == '.' } == 3 && targetIp !in ownIps) candidateIps.add(targetIp)
+            getPriorityDiscoveryTargets(context, getLocalWifiIpAddress(context)).take(4).forEach { cand ->
+                if (cand !in ownIps) candidateIps.add(cand)
+            }
+            for (candIp in candidateIps) {
+                val tcpSent = sendFilesOverTcpSocket(
+                    context = context,
+                    senderDeviceName = senderDeviceName,
+                    targetIp = candIp,
+                    port = targetPort,
+                    items = items,
+                    onHandshakeConnected = onHandshakeConnected,
+                    onProgress = onProgress
+                )
+                if (tcpSent) return@withContext true
+            }
         }
 
         return@withContext sendFilesOverBluetoothSmart(

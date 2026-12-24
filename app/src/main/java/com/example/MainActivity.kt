@@ -300,18 +300,20 @@ class MainActivity : ComponentActivity() {
                         controller.isAppearanceLightStatusBars = false
                         controller.isAppearanceLightNavigationBars = false
                         if (currentScreen != ActiveScreen.VideoPlayer) {
+                            controller.systemBarsBehavior =
+                                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
                             controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
                             if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
                                 @Suppress("DEPRECATION")
                                 window.decorView.systemUiVisibility = android.view.View.SYSTEM_UI_FLAG_VISIBLE
                             }
+                            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                                @Suppress("DEPRECATION")
+                                window.navigationBarColor = android.graphics.Color.BLACK
+                            }
                         }
                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                             window.isNavigationBarContrastEnforced = false
-                        }
-                        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                            @Suppress("DEPRECATION")
-                            window.navigationBarColor = android.graphics.Color.BLACK
                         }
                     } catch (_: Exception) {
                     }

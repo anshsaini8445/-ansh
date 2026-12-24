@@ -79,8 +79,8 @@ internal fun PrivateFolderSettingsDialog(
     val isSimple = SimpleModeUiState.isEnabled
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
-        shape = RoundedCornerShape(24.dp),
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else VaultPlateSurface,
+        shape = RoundedCornerShape(14.dp),
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -89,8 +89,9 @@ internal fun PrivateFolderSettingsDialog(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .clip(CircleShape)
-                        .background(accentColor.copy(alpha = 0.16f)),
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accentColor.copy(alpha = 0.14f))
+                        .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -131,12 +132,12 @@ internal fun PrivateFolderSettingsDialog(
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) accentColor.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.05f))
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) accentColor.copy(alpha = 0.18f) else VaultPlateSurfaceElevated)
                                 .border(
-                                    1.dp,
-                                    if (selected) accentColor else Color.White.copy(alpha = 0.12f),
-                                    RoundedCornerShape(12.dp)
+                                    if (selected) 1.5.dp else 1.dp,
+                                    if (selected) accentColor else VaultPlateBorder,
+                                    RoundedCornerShape(10.dp)
                                 )
                                 .clickable { onSelectLockType(type) }
                                 .padding(horizontal = 6.dp, vertical = 10.dp)
@@ -230,10 +231,10 @@ internal fun PrivateFolderSettingsDialog(
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) accentColor.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.05f))
+                                .background(if (selected) accentColor.copy(alpha = 0.18f) else VaultPlateSurfaceElevated)
                                 .border(
-                                    1.dp,
-                                    if (selected) accentColor else Color.White.copy(alpha = 0.12f),
+                                    if (selected) 1.5.dp else 1.dp,
+                                    if (selected) accentColor else VaultPlateBorder,
                                     RoundedCornerShape(10.dp)
                                 )
                                 .clickable { onSelectAutoLockTimeout(timeout) }
@@ -345,8 +346,9 @@ private fun VaultSettingsActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.04f))
+            .clip(RoundedCornerShape(10.dp))
+            .background(VaultPlateSurfaceElevated)
+            .border(1.dp, VaultPlateBorder, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp)
             .testTag(testTag),
@@ -381,8 +383,9 @@ private fun VaultSettingsSwitchRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.04f))
+            .clip(RoundedCornerShape(10.dp))
+            .background(VaultPlateSurfaceElevated)
+            .border(1.dp, if (checked) accentColor.copy(alpha = 0.45f) else VaultPlateBorder, RoundedCornerShape(10.dp))
             .clickable(onClick = onToggle)
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .testTag(testTag),
@@ -401,7 +404,7 @@ private fun VaultSettingsSwitchRow(
                 checkedThumbColor = contrastContentColor(accentColor),
                 checkedTrackColor = accentColor,
                 uncheckedThumbColor = HybridTextSecondary,
-                uncheckedTrackColor = Color.White.copy(alpha = 0.12f)
+                uncheckedTrackColor = VaultPlateCanvasBg
             )
         )
     }
@@ -488,8 +491,8 @@ internal fun VaultCustomDecoyPinDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
-        shape = RoundedCornerShape(22.dp),
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else VaultPlateSurface,
+        shape = RoundedCornerShape(14.dp),
         title = {
             Text(
                 text = if (isHindi) "कस्टम डेकॉय पिन सेट करें" else "Custom Decoy Vault PIN",
@@ -596,8 +599,8 @@ internal fun VaultCreateFolderDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
-        shape = RoundedCornerShape(22.dp),
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else VaultPlateSurface,
+        shape = RoundedCornerShape(14.dp),
         title = {
             Text(
                 text = if (isHindi) "नया वॉल्ट फ़ोल्डर बनाएँ" else "Create Vault Folder",
@@ -676,8 +679,8 @@ internal fun VaultFolderPickerDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
-        shape = RoundedCornerShape(22.dp),
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else VaultPlateSurface,
+        shape = RoundedCornerShape(14.dp),
         title = {
             Text(
                 text = if (isHindi) "फ़ोल्डर चुनें" else "Move to Vault Folder",
@@ -696,9 +699,9 @@ internal fun VaultFolderPickerDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.05f))
-                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(VaultPlateSurfaceElevated)
+                            .border(1.dp, VaultPlateBorder, RoundedCornerShape(10.dp))
                             .clickable { onSelectFolder(folder) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -742,8 +745,8 @@ internal fun PrivateFolderChangePinDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
-        shape = RoundedCornerShape(22.dp),
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else VaultPlateSurface,
+        shape = RoundedCornerShape(14.dp),
         title = {
             Text(
                 text = if (isHindi) "प्राइवेसी पिन बदलें" else "Change Privacy PIN",
@@ -866,8 +869,8 @@ internal fun PrivateFolderFileInfoDialog(
     val isEncryptedVault = item.path.startsWith(VaultCryptoStorageEngine.VAULT_URI_PREFIX)
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
-        shape = RoundedCornerShape(22.dp),
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else VaultPlateSurface,
+        shape = RoundedCornerShape(14.dp),
         title = {
             Text(
                 text = if (isHindi) "फ़ाइल जानकारी" else "Properties",
@@ -926,8 +929,8 @@ internal fun PrivateFolderIntruderLogsDialog(
     val isSimple = SimpleModeUiState.isEnabled
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
-        shape = RoundedCornerShape(22.dp),
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else VaultPlateSurface,
+        shape = RoundedCornerShape(14.dp),
         title = {
             Text(
                 text = if (isHindi) "गलत पिन प्रयास (${logs.size})" else "Wrong PIN Alerts (${logs.size})",

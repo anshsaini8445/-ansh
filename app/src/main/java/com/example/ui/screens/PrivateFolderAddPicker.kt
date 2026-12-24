@@ -69,10 +69,10 @@ internal fun PrivateFolderAddPickerScreen(
 
     val isSimple = SimpleModeUiState.isEnabled
     val effectiveAccent = if (isSimple) SimpleModeUiState.accentColor() else accentColor
-    val effectiveBg = if (isSimple) SimpleModeUiState.bgColor() else HybridDarkBg
-    val effectiveSurface = if (isSimple) SimpleModeUiState.surfaceColor() else HybridSurfaceBg
-    val effectiveCardBg = if (isSimple) SimpleModeUiState.surfaceColor() else HybridCardBg
-    val effectiveDivider = if (isSimple) SimpleModeUiState.dividerColor() else HybridCardBorder
+    val effectiveBg = if (isSimple) SimpleModeUiState.bgColor() else VaultPlateCanvasBg
+    val effectiveSurface = if (isSimple) SimpleModeUiState.surfaceColor() else VaultPlateSurface
+    val effectiveCardBg = if (isSimple) SimpleModeUiState.surfaceColor() else VaultPlateSurface
+    val effectiveDivider = if (isSimple) SimpleModeUiState.dividerColor() else VaultPlateBorder
 
     BackHandler {
         when {
@@ -271,9 +271,9 @@ internal fun PrivateFolderAddPickerScreen(
                             enabled = selectedIds.isNotEmpty(),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(50.dp)
+                                .height(48.dp)
                                 .testTag("privacy_picker_confirm_btn"),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = effectiveAccent,
                                 contentColor = contrastContentColor(effectiveAccent),
@@ -326,12 +326,12 @@ internal fun PrivateFolderAddPickerScreen(
                         Box(
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) effectiveAccent.copy(alpha = 0.20f) else effectiveCardBg)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) effectiveAccent.copy(alpha = 0.18f) else effectiveCardBg)
                                 .border(
-                                    1.dp,
+                                    if (selected) 1.5.dp else 1.dp,
                                     if (selected) effectiveAccent else effectiveDivider,
-                                    RoundedCornerShape(12.dp)
+                                    RoundedCornerShape(10.dp)
                                 )
                                 .clickable { onSelectTargetFolder(folder) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -349,9 +349,9 @@ internal fun PrivateFolderAddPickerScreen(
                         Box(
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.06f))
-                                .border(1.dp, effectiveAccent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(effectiveCardBg)
+                                .border(1.dp, effectiveAccent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                                 .clickable { showCreateFolderDialog = true }
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                                 .testTag("privacy_picker_new_folder_btn"),
@@ -371,50 +371,56 @@ internal fun PrivateFolderAddPickerScreen(
                     }
                 }
 
-                // Zero-permission Photo Picker & SAF PDF/Document Importers
+                // Zero-permission Photo Picker & SAF PDF/Document Importer Plates
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    FilledTonalButton(
-                        onClick = onImportPhotosClick,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = (if (isSimple) effectiveAccent else HybridCyan).copy(alpha = 0.16f),
-                            contentColor = if (isSimple) effectiveAccent else HybridCyan
-                        ),
+                    val photoAccent = if (isSimple) effectiveAccent else HybridCyan
+                    val docAccent = if (isSimple) effectiveAccent else HybridGold
+                    Row(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
-                            .testTag("privacy_picker_import_photos")
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(effectiveCardBg)
+                            .border(1.dp, photoAccent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .clickable(onClick = onImportPhotosClick)
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .testTag("privacy_picker_import_photos"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
-                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = photoAccent, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (isHindi) "फ़ोटो जोड़ें" else "Import Photos",
+                            color = photoAccent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1
                         )
                     }
-                    FilledTonalButton(
-                        onClick = onImportDocsClick,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = (if (isSimple) effectiveAccent else HybridGold).copy(alpha = 0.16f),
-                            contentColor = if (isSimple) effectiveAccent else HybridGold
-                        ),
+                    Row(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
-                            .testTag("privacy_picker_import_docs")
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(effectiveCardBg)
+                            .border(1.dp, docAccent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .clickable(onClick = onImportDocsClick)
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .testTag("privacy_picker_import_docs"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
-                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = docAccent, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (isHindi) "PDF / दस्तावेज़" else "Import PDF / Docs",
+                            color = docAccent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1
@@ -470,12 +476,12 @@ internal fun PrivateFolderAddPickerScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 56.dp)
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(effectiveCardBg)
                                     .border(
                                         1.dp,
-                                        if (selectedInFolder > 0) effectiveAccent.copy(alpha = 0.55f) else effectiveDivider,
-                                        RoundedCornerShape(16.dp)
+                                        if (selectedInFolder > 0) effectiveAccent.copy(alpha = 0.65f) else effectiveDivider,
+                                        RoundedCornerShape(12.dp)
                                     )
                                     .clickable { openedFolderName = group.folderName }
                                     .padding(12.dp),
@@ -483,9 +489,10 @@ internal fun PrivateFolderAddPickerScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(effectiveAccent.copy(alpha = 0.14f)),
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(effectiveAccent.copy(alpha = 0.14f))
+                                        .border(1.dp, effectiveAccent.copy(alpha = 0.30f), RoundedCornerShape(10.dp)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
@@ -555,12 +562,12 @@ internal fun PrivateFolderAddPickerScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 56.dp)
-                                    .clip(RoundedCornerShape(15.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(if (isSelected) effectiveAccent.copy(alpha = 0.14f) else effectiveCardBg)
                                     .border(
-                                        1.dp,
+                                        if (isSelected) 1.5.dp else 1.dp,
                                         if (isSelected) effectiveAccent else effectiveDivider,
-                                        RoundedCornerShape(15.dp)
+                                        RoundedCornerShape(12.dp)
                                     )
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -575,14 +582,15 @@ internal fun PrivateFolderAddPickerScreen(
                                             width = if (media.isVideo) 72.dp else 52.dp,
                                             height = 50.dp
                                         )
-                                        .clip(RoundedCornerShape(11.dp))
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(0.8.dp, effectiveDivider, RoundedCornerShape(8.dp))
                                 ) {
                                     GuaranteedAlbumArt(
                                         mediaPath = media.path,
                                         title = media.cleanTitle,
                                         isVideo = media.isVideo,
                                         modifier = Modifier.fillMaxSize(),
-                                        cornerRadius = 11.dp,
+                                        cornerRadius = 8.dp,
                                         accentColor = mediaAccent
                                     )
                                     if (media.isVideo) {
@@ -626,12 +634,12 @@ internal fun PrivateFolderAddPickerScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(24.dp)
-                                        .clip(CircleShape)
+                                        .clip(RoundedCornerShape(6.dp))
                                         .background(if (isSelected) effectiveAccent else Color.Transparent)
                                         .border(
                                             width = 1.5.dp,
-                                            color = if (isSelected) effectiveAccent else Color.White.copy(alpha = 0.35f),
-                                            shape = CircleShape
+                                            color = if (isSelected) effectiveAccent else Color.White.copy(alpha = 0.4f),
+                                            shape = RoundedCornerShape(6.dp)
                                         ),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -674,12 +682,15 @@ private fun PickerTabChip(
     accent: Color,
     onClick: () -> Unit
 ) {
+    val isSimple = SimpleModeUiState.isEnabled
+    val surface = if (isSimple) SimpleModeUiState.surfaceColor() else VaultPlateSurface
+    val border = if (isSimple) SimpleModeUiState.dividerColor() else VaultPlateBorder
     Box(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) accent.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.05f))
-            .border(1.dp, if (selected) accent else Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) accent.copy(alpha = 0.18f) else surface)
+            .border(if (selected) 1.5.dp else 1.dp, if (selected) accent else border, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 6.dp),
         contentAlignment = Alignment.Center

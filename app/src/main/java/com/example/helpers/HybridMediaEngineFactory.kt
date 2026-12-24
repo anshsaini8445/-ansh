@@ -12,6 +12,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.amr.AmrExtractor
 import androidx.media3.extractor.mp3.Mp3Extractor
 import androidx.media3.extractor.ts.AdtsExtractor
 
@@ -34,12 +35,36 @@ object HybridMediaEngineFactory {
         "video/vp8" to listOf("video/x-vnd.on2.vp8"),
         "video/x-vnd.on2.vp8" to listOf("video/vp8"),
         "audio/mp3" to listOf("audio/mpeg"),
-        "audio/mpeg-L2" to listOf("audio/mpeg"),
-        "audio/x-aac" to listOf("audio/mp4a-latm"),
-        "audio/aac" to listOf("audio/mp4a-latm"),
+        "audio/mpeg-l1" to listOf("audio/mpeg"),
+        "audio/mpeg-l2" to listOf("audio/mpeg"),
+        "audio/x-mpeg" to listOf("audio/mpeg"),
+        "audio/mp4" to listOf("audio/mp4a-latm", "audio/aac"),
+        "audio/x-aac" to listOf("audio/mp4a-latm", "audio/aac"),
+        "audio/aac" to listOf("audio/mp4a-latm", "audio/x-aac"),
         "audio/x-flac" to listOf("audio/flac"),
+        "audio/flac" to listOf("audio/x-flac"),
+        "audio/x-alac" to listOf("audio/alac", "audio/flac"),
+        "audio/alac" to listOf("audio/x-alac"),
         "audio/ac-3" to listOf("audio/ac3"),
-        "audio/ec-3" to listOf("audio/eac3")
+        "audio/ec-3" to listOf("audio/eac3"),
+        "audio/eac3-joc" to listOf("audio/eac3", "audio/ec-3"),
+        "audio/amr" to listOf("audio/3gpp", "audio/amr-wb"),
+        "audio/3gpp" to listOf("audio/amr", "audio/amr-wb"),
+        "audio/amr-wb" to listOf("audio/3gpp", "audio/amr"),
+        "audio/x-wav" to listOf("audio/wav", "audio/raw", "audio/l16"),
+        "audio/wav" to listOf("audio/x-wav", "audio/raw", "audio/l16"),
+        "audio/vnd.wave" to listOf("audio/wav", "audio/raw"),
+        "audio/x-aiff" to listOf("audio/aiff", "audio/raw"),
+        "audio/aiff" to listOf("audio/x-aiff", "audio/raw"),
+        "audio/ogg" to listOf("audio/vorbis", "audio/opus", "audio/x-vorbis+ogg"),
+        "audio/vorbis" to listOf("audio/ogg", "audio/x-vorbis+ogg"),
+        "audio/opus" to listOf("audio/ogg"),
+        "audio/x-ms-wma" to listOf("audio/wma"),
+        "audio/wma" to listOf("audio/x-ms-wma"),
+        "audio/vnd.dts.hd" to listOf("audio/vnd.dts"),
+        "audio/midi" to listOf("audio/x-midi"),
+        "audio/x-midi" to listOf("audio/midi"),
+        "audio/l16" to listOf("audio/raw", "audio/wav")
     )
 
     @JvmStatic
@@ -60,7 +85,8 @@ object HybridMediaEngineFactory {
             errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
             errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
             errorCode == PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED ||
-            errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+            errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+            errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
     }
 
     fun isDecoderOrFormatError(error: PlaybackException): Boolean {
@@ -78,6 +104,7 @@ object HybridMediaEngineFactory {
             .setConstantBitrateSeekingAlwaysEnabled(true)
             .setAdtsExtractorFlags(AdtsExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING)
             .setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING)
+            .setAmrExtractorFlags(AmrExtractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING)
     }
 
     fun createHybridMediaCodecSelector(
@@ -155,6 +182,8 @@ object HybridMediaEngineFactory {
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
                 val builder = DefaultAudioSink.Builder(ctx)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                 if (stereoProcessor != null) {
                     builder.setAudioProcessors(arrayOf(stereoProcessor))
                 }

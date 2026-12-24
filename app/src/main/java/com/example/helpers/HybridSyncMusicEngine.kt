@@ -2536,6 +2536,7 @@ object HybridSyncMusicEngine {
         var sock: Socket? = null
         return try {
             sock = Socket()
+            sock.tcpNoDelay = true
             sock.connect(InetSocketAddress(ip, port), 320)
             sock.soTimeout = 450
             val out = sock.getOutputStream()
@@ -2775,21 +2776,27 @@ object HybridSyncMusicEngine {
 
         guestSessionJob = engineScope.launch {
             // STEP 0A: Auto-join Host's Private Local Hotspot via API 29+ WifiNetworkSpecifier if embedded
+            var resolvedDirectIp = parsed.hostIp
             if (parsed.hotspotSsid.isNotBlank() && parsed.hostIp !in WifiDirectTransferEngine.getAllLocalLanIps(context)) {
                 _statusMessage.value = "Joining Host Wi-Fi Hotspot (${parsed.hotspotSsid})..."
-                WifiDirectTransferEngine.connectToHotspotNetwork(
+                val joinedNet = WifiDirectTransferEngine.connectToHotspotNetwork(
                     context = context,
                     ssid = parsed.hotspotSsid,
                     passphrase = parsed.hotspotPass,
                     timeoutMs = 8500L
                 )
+                if (joinedNet != null) {
+                    val boundGw = WifiDirectTransferEngine.getBoundHotspotGatewayIp()
+                    if (boundGw.count { it == '.' } == 3) {
+                        resolvedDirectIp = boundGw
+                    }
+                }
             }
 
             // STEP 0B: Establish 5 GHz Wi-Fi Direct link if selected from Wi-Fi Direct Radar
             val p2pMac = parsed.p2pDeviceAddress.ifBlank {
                 if (parsed.hostIp.startsWith("p2p://")) parsed.hostIp.removePrefix("p2p://").trim() else ""
             }
-            var resolvedDirectIp = parsed.hostIp
             if (p2pMac.isNotBlank()) {
                 _statusMessage.value = "Connecting Wi-Fi Direct 5GHz to ${parsed.hostName}..."
                 val goIp = WifiDirectTransferEngine.connectWifiDirectPeer(context, p2pMac, timeoutMs = 11_000L)
@@ -2802,6 +2809,10 @@ object HybridSyncMusicEngine {
             val myIp = WifiDirectTransferEngine.getLocalWifiIpAddress(context)
             val myIps = WifiDirectTransferEngine.getAllLocalLanIps(context).toSet() + setOf("127.0.0.1", "0.0.0.0")
             val candidateTcpIps = LinkedHashSet<String>()
+            val boundGw = WifiDirectTransferEngine.getBoundHotspotGatewayIp()
+            if (boundGw.count { it == '.' } == 3 && boundGw !in myIps) {
+                candidateTcpIps.add(boundGw)
+            }
             if (resolvedDirectIp.count { it == '.' } == 3 &&
                 (resolvedDirectIp !in myIps || parsed.hotspotSsid.isNotBlank() || p2pMac.isNotBlank())
             ) {
@@ -2882,6 +2893,7 @@ object HybridSyncMusicEngine {
             }
 
             if (!finalTcpReached && _role.value == SyncPartyRole.GUEST) {
+                lastQrJoinAttemptMs = 0L
                 val btHint = if (!WifiDirectTransferEngine.isBluetoothRadioEnabled(context)) {
                     "Turn ON Bluetooth or Hotspot on both phones and tap Rescan."
                 } else {
@@ -2899,6 +2911,7 @@ object HybridSyncMusicEngine {
         var sock: Socket? = null
         return try {
             sock = Socket()
+            sock.tcpNoDelay = true
             sock.connect(InetSocketAddress(ip, port), timeoutMs)
             sock.soTimeout = timeoutMs
             val out = sock.getOutputStream()

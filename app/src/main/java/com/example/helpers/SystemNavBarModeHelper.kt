@@ -41,6 +41,18 @@ object SystemNavBarModeHelper {
         }
     }
 
+    @JvmStatic
+    fun shouldShowSystemBarsInVideoPlayer(
+        navMode: SystemNavMode,
+        controlsVisible: Boolean,
+        isScreenLocked: Boolean,
+        isAnyOverlayDialogOpen: Boolean = false
+    ): Boolean {
+        if (isScreenLocked) return false
+        if (navMode == SystemNavMode.GESTURE) return false
+        return controlsVisible || isAnyOverlayDialogOpen
+    }
+
     fun detectSystemNavMode(context: Context, anchorView: View? = null): SystemNavMode {
         val cr = context.contentResolver
         val secureNavMode = try {

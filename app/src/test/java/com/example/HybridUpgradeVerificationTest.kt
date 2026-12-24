@@ -59,6 +59,36 @@ class HybridUpgradeVerificationTest {
                 hasNavBarBottomInset = false
             )
         )
+
+        // 3-Button nav hides BOTH status + 3 navigation buttons whenever controls are hidden or locked
+        assertFalse(
+            SystemNavBarModeHelper.shouldShowSystemBarsInVideoPlayer(
+                navMode = SystemNavMode.THREE_OR_TWO_BUTTON,
+                controlsVisible = false,
+                isScreenLocked = false
+            )
+        )
+        assertFalse(
+            SystemNavBarModeHelper.shouldShowSystemBarsInVideoPlayer(
+                navMode = SystemNavMode.THREE_OR_TWO_BUTTON,
+                controlsVisible = true,
+                isScreenLocked = true
+            )
+        )
+        assertTrue(
+            SystemNavBarModeHelper.shouldShowSystemBarsInVideoPlayer(
+                navMode = SystemNavMode.THREE_OR_TWO_BUTTON,
+                controlsVisible = true,
+                isScreenLocked = false
+            )
+        )
+        assertFalse(
+            SystemNavBarModeHelper.shouldShowSystemBarsInVideoPlayer(
+                navMode = SystemNavMode.GESTURE,
+                controlsVisible = true,
+                isScreenLocked = false
+            )
+        )
     }
 
     @Test

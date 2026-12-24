@@ -1684,10 +1684,37 @@ class PlayerViewModel(application: Application) :
      * so notification actions (Play/Pause/Next/Prev/Shuffle/Repeat) and notification body taps
      * succeed on the very first tap even after swiping the app from Recent Apps.
      */
+    private fun ensurePoolsHydratedFromInstantSnapshotIfEmpty() {
+        var didHydrate = false
+        if (_rawMusicItems.value.isEmpty()) {
+            val snapMusic = runCatching {
+                DeepMediaScanner.getInstantSnapshot(getApplication(), isVideo = false)
+            }.getOrDefault(emptyList())
+            if (snapMusic.isNotEmpty()) {
+                _rawMusicItems.value = snapMusic
+                didHydrate = true
+            }
+        }
+        if (_rawVideoItems.value.isEmpty()) {
+            val snapVideos = runCatching {
+                DeepMediaScanner.getInstantSnapshot(getApplication(), isVideo = true)
+            }.getOrDefault(emptyList())
+            if (snapVideos.isNotEmpty()) {
+                _rawVideoItems.value = snapVideos
+                didHydrate = true
+            }
+        }
+        if (didHydrate) {
+            _rawAllMediaItems.value = (_rawVideoItems.value + _rawMusicItems.value).distinctBy { it.id }
+            recomputeFilteredMediaLists()
+        }
+    }
+
     fun restoreSnapshotTrackSynchronouslyIfNeeded(
         preferredPath: String? = null,
         preferredIsBgVideo: Boolean? = null
     ): MediaItem? {
+        ensurePoolsHydratedFromInstantSnapshotIfEmpty()
         val current = _nowPlaying.value
         if (current != null && (preferredPath.isNullOrBlank() || current.path == preferredPath)) {
             return current
@@ -1736,9 +1763,7 @@ class PlayerViewModel(application: Application) :
             _playbackSpeed.value = snap.playbackSpeed.coerceIn(0.25f, 4.0f)
             _isShuffleMode.value = snap.isShuffle
             _repeatMode.value = snap.repeatMode.coerceIn(0, 2)
-            if (_rawMusicItems.value.isEmpty() && _rawVideoItems.value.isEmpty()) {
-                loadMedia()
-            }
+            loadMedia()
             return restored
         }
 
@@ -2473,7 +2498,7 @@ class PlayerViewModel(application: Application) :
             )
             return
         }
-        if (failedTrack != null && !activeBgExoTriedLegacyFallback) {
+        if (failedTrack != null && !activeBgExoTriedLegacyFallback && !VaultCryptoStorageEngine.isVaultUri(failedTrack.path)) {
             activeBgExoTriedLegacyFallback = true
             playWithLegacyMediaPlayerFallback(
                 item = failedTrack,
@@ -2549,6 +2574,7 @@ class PlayerViewModel(application: Application) :
     }
 
     private fun getActiveAudioPool(): List<MediaItem> {
+        ensurePoolsHydratedFromInstantSnapshotIfEmpty()
         val current = _nowPlaying.value
         val privIds = _privateVaultIds.value
         if (_isVaultAudioSession.value || isVaultTrackedItem(current)) {
@@ -2652,6 +2678,10 @@ class PlayerViewModel(application: Application) :
                 }
             } catch (_: Exception) {
                 _isPlaying.value = false
+            } finally {
+                if (abandonFocus) {
+                    abandonSystemAudioFocus()
+                }
             }
             return
         }
@@ -2704,7 +2734,12 @@ class PlayerViewModel(application: Application) :
             try {
                 if (
                     currentTrack != null &&
-                    (exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED)
+                    (
+                        exo.playbackState == Player.STATE_IDLE ||
+                            exo.playbackState == Player.STATE_ENDED ||
+                            exo.mediaItemCount == 0 ||
+                            exo.playerError != null
+                        )
                 ) {
                     val resumePos = if (exo.playbackState == Player.STATE_ENDED) 0L else _playbackPosition.value.coerceAtLeast(0L)
                     playMusic(currentTrack, recordHistory = false, initialSeekMs = resumePos)

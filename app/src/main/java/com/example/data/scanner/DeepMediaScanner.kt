@@ -85,8 +85,15 @@ object DeepMediaScanner {
         "hevc", "h265", "av1", "divx", "vob", "ogv", "m2ts", "mts", "rmvb", "mpeg", "mpg"
     )
 
+    val ULTRA_COMPACT_AUDIO_EXTENSIONS = setOf(
+        "amr", "awb", "mid", "midi", "xmf", "mxmf", "rtttl", "opus", "aac", "spx", "3ga"
+    )
+
     val AUDIO_EXTENSIONS = setOf(
-        "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "amr", "alac", "aiff"
+        "mp3", "flac", "wav", "m4a", "m4b", "m4r", "aac", "adts", "ogg", "oga", "opus", "spx",
+        "wma", "amr", "awb", "3gp", "3ga", "mid", "midi", "xmf", "mxmf", "rtttl",
+        "alac", "aiff", "aif", "ac3", "eac3", "dts", "dsf", "dff", "wv", "ape",
+        "mp2", "mpa", "mka", "caf", "ra", "rm", "au", "pcm"
     )
 
     @Volatile
@@ -1547,8 +1554,16 @@ object DeepMediaScanner {
                                 }
                         }
 
-                        // Skip tiny audio sound effects (< 5 seconds or < 24KB)
-                        if (!isVideo && ((duration in 1..4999L) || size < 24_000L)) continue
+                        val lowAudioExt = displayName.ifBlank { rawDataPath }
+                            .substringAfterLast('.', "")
+                            .lowercase(Locale.US)
+                        val isCompactAudioFmt = lowAudioExt in ULTRA_COMPACT_AUDIO_EXTENSIONS
+                        // Skip tiny audio sound effects (< 5s or tiny non-compact files) while preserving low-bitrate AMR/MIDI/Opus
+                        if (!isVideo) {
+                            if (duration in 1L..4999L && !isCompactAudioFmt) continue
+                            val minAudioBytes = if (isCompactAudioFmt || duration >= 5_000L) 512L else 8_000L
+                            if (size < minAudioBytes) continue
+                        }
 
                         val width = if (widthCol >= 0) c.getInt(widthCol) else 0
                         val height = if (heightCol >= 0) c.getInt(heightCol) else 0
@@ -1898,8 +1913,14 @@ object DeepMediaScanner {
                         out = out
                     )
                 }
-            } else if (file.isFile && file.length() >= if (isVideo) 512L else 24_000L) {
+            } else if (file.isFile) {
                 val ext = file.extension.lowercase(Locale.US)
+                val minBytes = when {
+                    isVideo -> 512L
+                    ext in ULTRA_COMPACT_AUDIO_EXTENSIONS -> 512L
+                    else -> 8_000L
+                }
+                if (file.length() < minBytes) continue
                 val isPartial = isVideo && isFileNamePartialDownload(file.name, file)
                 if (ext in validExtensions || isPartial) {
                     val canonicalPath = try {

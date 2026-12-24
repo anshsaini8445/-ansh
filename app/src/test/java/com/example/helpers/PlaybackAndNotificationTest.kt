@@ -118,4 +118,20 @@ class PlaybackAndNotificationTest {
         assertEquals(MediaNotificationHelper.ACTION_MEDIA_FAVORITE, fav.actionId)
         assertTrue(fav.isActiveHighlight)
     }
+
+    @Test
+    fun universalAudioFormatsCoverUltraCompactAndHiRes() {
+        val compactFormats = listOf("amr", "awb", "3ga", "mid", "midi", "xmf", "mxmf", "rtttl", "opus", "aac", "spx")
+        for (ext in compactFormats) {
+            assertTrue("Expected compact format .$ext in ULTRA_COMPACT_AUDIO_EXTENSIONS", ext in com.example.data.scanner.DeepMediaScanner.ULTRA_COMPACT_AUDIO_EXTENSIONS)
+            assertTrue("Expected compact format .$ext in AUDIO_EXTENSIONS", ext in com.example.data.scanner.DeepMediaScanner.AUDIO_EXTENSIONS)
+        }
+
+        val hiResFormats = listOf("flac", "alac", "wav", "aiff", "aif", "ac3", "eac3", "dts", "dsf", "dff", "wv", "ape", "pcm")
+        for (ext in hiResFormats) {
+            assertTrue("Expected Hi-Res format .$ext in AUDIO_EXTENSIONS", ext in com.example.data.scanner.DeepMediaScanner.AUDIO_EXTENSIONS)
+        }
+
+        assertNotNull(HybridMediaEngineFactory.createUniversalExtractorsFactory())
+    }
 }

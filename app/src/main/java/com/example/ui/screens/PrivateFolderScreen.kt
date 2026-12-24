@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,6 +39,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,6 +71,11 @@ private enum class VaultSortOrder {
 private fun isVaultPhotoItem(item: MediaItem): Boolean = item.albumName == "vault:photo"
 private fun isVaultDocItem(item: MediaItem): Boolean = item.albumName == "vault:doc"
 private fun isVaultAudioItem(item: MediaItem): Boolean = !item.isVideo && !isVaultPhotoItem(item) && !isVaultDocItem(item)
+
+internal val VaultPlateCanvasBg = Color(0xFF0A0F18)
+internal val VaultPlateSurface = Color(0xFF121A26)
+internal val VaultPlateSurfaceElevated = Color(0xFF172130)
+internal val VaultPlateBorder = Color(0xFF263449)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -519,10 +526,10 @@ fun PrivateFolderScreen(
 
     val isSimpleMode = SimpleModeUiState.isEnabled
     val effectiveAccent = if (isSimpleMode) SimpleModeUiState.accentColor() else accentColor
-    val effectiveBg = if (isSimpleMode) SimpleModeUiState.bgColor() else HybridDarkBg
-    val effectiveSurface = if (isSimpleMode) SimpleModeUiState.surfaceColor() else HybridSurfaceBg
-    val effectiveCardBg = if (isSimpleMode) SimpleModeUiState.surfaceColor() else HybridCardBg
-    val effectiveDivider = if (isSimpleMode) SimpleModeUiState.dividerColor() else HybridCardBorder
+    val effectiveBg = if (isSimpleMode) SimpleModeUiState.bgColor() else VaultPlateCanvasBg
+    val effectiveSurface = if (isSimpleMode) SimpleModeUiState.surfaceColor() else VaultPlateSurface
+    val effectiveCardBg = if (isSimpleMode) SimpleModeUiState.surfaceColor() else VaultPlateSurface
+    val effectiveDivider = if (isSimpleMode) SimpleModeUiState.dividerColor() else VaultPlateBorder
 
     Scaffold(
         containerColor = effectiveBg,
@@ -753,7 +760,7 @@ fun PrivateFolderScreen(
                     onClick = { showAddPicker = true },
                     containerColor = effectiveAccent,
                     contentColor = contrastContentColor(effectiveAccent),
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .navigationBarsPadding()
                         .testTag("privacy_add_files_fab"),
@@ -1105,24 +1112,93 @@ fun PrivateFolderScreen(
                 }
             } else {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Gentle one-time security question prompt if not yet configured
+                    // Architectural Matte Telemetry Plate
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(effectiveSurface)
+                            .border(1.dp, effectiveDivider, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(effectiveAccent.copy(alpha = 0.14f))
+                                .border(1.dp, effectiveAccent.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isDecoyVault) Icons.Default.TheaterComedy else Icons.Default.Shield,
+                                contentDescription = null,
+                                tint = effectiveAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isDecoyVault) {
+                                    if (isHindi) "सुरक्षित डेकॉय स्पेस" else "DECOY VAULT ACTIVE"
+                                } else {
+                                    if (isHindi) "AES-256-CTR एन्क्रिप्टेड प्लेट" else "AES-256-CTR SANDBOX"
+                                },
+                                color = effectiveAccent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.8.sp
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (isHindi) {
+                                    "${allVaultItems.size} फ़ाइलें • ${formatPickerBytes(totalVaultBytes)} • ${availableFolders.size} फ़ोल्डर"
+                                } else {
+                                    "${allVaultItems.size} files • ${formatPickerBytes(totalVaultBytes)} • ${availableFolders.size} folders"
+                                },
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Surface(
+                            color = effectiveBg,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, effectiveDivider)
+                        ) {
+                            Text(
+                                text = if (isDecoyVault) "SAFE" else "LOCKED",
+                                color = if (isDecoyVault) HybridGold else effectiveAccent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    // Gentle one-time security question notice plate if not yet configured
                     if (!isDecoyVault && recoveryQuestion.isBlank() && !dismissedRecoveryBanner) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(effectiveAccent.copy(alpha = 0.12f))
-                                .border(1.dp, effectiveAccent.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(effectiveSurface)
+                                .border(1.dp, effectiveAccent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                                 .clickable { showRecoverySetupDialog = true }
-                                .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                                .padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Default.VerifiedUser,
                                 contentDescription = null,
                                 tint = effectiveAccent,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
@@ -1145,10 +1221,10 @@ fun PrivateFolderScreen(
                         }
                     }
 
-                    // Category Filter Row: All | Videos | Music | Photos | Docs
+                    // Category Plate Strip: All | Videos | Music | Photos | Docs
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         item {
@@ -1198,89 +1274,94 @@ fun PrivateFolderScreen(
                         }
                     }
 
-                    // Vault Folder Chips + New Folder button
+                    // Vault Folder Plates + New Folder plate
                     if (!isDecoyVault) {
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             item {
-                                FilterChip(
-                                    selected = selectedFolderFilter == null,
-                                    onClick = { selectedFolderFilter = null },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                    label = {
-                                        Text(
-                                            text = if (isHindi) "सभी फ़ोल्डर" else "All Folders",
-                                            fontSize = 12.sp
+                                val selected = selectedFolderFilter == null
+                                Box(
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) effectiveAccent.copy(alpha = 0.16f) else effectiveSurface)
+                                        .border(
+                                            1.dp,
+                                            if (selected) effectiveAccent else effectiveDivider,
+                                            RoundedCornerShape(10.dp)
                                         )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = effectiveAccent.copy(alpha = 0.22f),
-                                        selectedLabelColor = effectiveAccent,
-                                        containerColor = Color.White.copy(alpha = 0.05f),
-                                        labelColor = if (isSimpleMode) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = selectedFolderFilter == null,
-                                        borderColor = Color.White.copy(alpha = 0.12f),
-                                        selectedBorderColor = effectiveAccent.copy(alpha = 0.6f)
+                                        .clickable { selectedFolderFilter = null }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (isHindi) "सभी फ़ोल्डर" else "All Folders",
+                                        color = if (selected) effectiveAccent else Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
                                     )
-                                )
+                                }
                             }
                             items(availableFolders, key = { it }) { folder ->
                                 val isSelected = selectedFolderFilter == folder
-                                FilterChip(
-                                    selected = isSelected,
-                                    onClick = { selectedFolderFilter = if (isSelected) null else folder },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                    label = { Text(folder, fontSize = 12.sp, maxLines = 1) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Default.Folder,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = effectiveAccent.copy(alpha = 0.22f),
-                                        selectedLabelColor = effectiveAccent,
-                                        selectedLeadingIconColor = effectiveAccent,
-                                        containerColor = Color.White.copy(alpha = 0.05f),
-                                        labelColor = if (isSimpleMode) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary,
-                                        iconColor = if (isSimpleMode) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = isSelected,
-                                        borderColor = Color.White.copy(alpha = 0.12f),
-                                        selectedBorderColor = effectiveAccent.copy(alpha = 0.6f)
-                                    )
-                                )
-                            }
-                            item {
-                                AssistChip(
-                                    onClick = { showCreateFolderDialog = true },
+                                Row(
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isSelected) effectiveAccent.copy(alpha = 0.16f) else effectiveSurface)
+                                        .border(
+                                            1.dp,
+                                            if (isSelected) effectiveAccent else effectiveDivider,
+                                            RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable { selectedFolderFilter = if (isSelected) null else folder }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Folder,
+                                        contentDescription = null,
+                                        tint = if (isSelected) effectiveAccent else HybridTextSecondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = folder,
+                                        color = if (isSelected) effectiveAccent else Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(effectiveSurface)
+                                        .border(1.dp, effectiveAccent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                        .clickable { showCreateFolderDialog = true }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
                                         .testTag("vault_new_folder_chip"),
-                                    label = {
-                                        Text(
-                                            text = if (isHindi) "+ नया फ़ोल्डर" else "+ Folder",
-                                            fontSize = 12.sp,
-                                            color = effectiveAccent
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Default.CreateNewFolder,
-                                            contentDescription = "New Folder",
-                                            tint = effectiveAccent,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                )
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CreateNewFolder,
+                                        contentDescription = "New Folder",
+                                        tint = effectiveAccent,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = if (isHindi) "+ नया फ़ोल्डर" else "+ Folder",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = effectiveAccent
+                                    )
+                                }
                             }
                         }
                         Spacer(modifier = Modifier.height(6.dp))
@@ -1702,22 +1783,22 @@ private fun VaultGridMediaCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(if (simpleMode) 12.dp else 16.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(
                 when {
                     isSelected -> cardAccent.copy(alpha = 0.16f)
                     simpleMode -> SimpleModeUiState.surfaceColor()
-                    else -> HybridCardBg
+                    else -> VaultPlateSurface
                 }
             )
             .border(
-                width = if (isSelected) 1.5.dp else if (simpleMode) 0.8.dp else 1.dp,
+                width = if (isSelected) 1.5.dp else 1.dp,
                 color = when {
                     isSelected -> cardAccent
                     simpleMode -> SimpleModeUiState.dividerColor()
-                    else -> HybridCardBorder
+                    else -> VaultPlateBorder
                 },
-                shape = RoundedCornerShape(if (simpleMode) 12.dp else 16.dp)
+                shape = RoundedCornerShape(12.dp)
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
@@ -1725,13 +1806,13 @@ private fun VaultGridMediaCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 10f)
-                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
         ) {
             if (isDoc) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(itemAccent.copy(alpha = 0.14f)),
+                        .background(itemAccent.copy(alpha = 0.12f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -1766,8 +1847,9 @@ private fun VaultGridMediaCard(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(7.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.65f))
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(VaultPlateCanvasBg.copy(alpha = 0.85f))
+                    .border(0.8.dp, itemAccent.copy(alpha = 0.45f), RoundedCornerShape(5.dp))
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 Text(
@@ -1788,9 +1870,9 @@ private fun VaultGridMediaCard(
                         .align(Alignment.TopEnd)
                         .padding(7.dp)
                         .size(24.dp)
-                        .clip(CircleShape)
-                        .background(if (isSelected) cardAccent else Color.Black.copy(alpha = 0.55f))
-                        .border(1.5.dp, if (isSelected) cardAccent else Color.White, CircleShape),
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (isSelected) cardAccent else VaultPlateCanvasBg.copy(alpha = 0.75f))
+                        .border(1.5.dp, if (isSelected) cardAccent else Color.White.copy(alpha = 0.7f), RoundedCornerShape(6.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     if (isSelected) {
@@ -1808,8 +1890,9 @@ private fun VaultGridMediaCard(
                         .align(Alignment.TopEnd)
                         .padding(7.dp)
                         .size(22.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.55f)),
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(VaultPlateCanvasBg.copy(alpha = 0.82f))
+                        .border(0.8.dp, VaultPlateBorder, RoundedCornerShape(6.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -1965,22 +2048,22 @@ private fun VaultListMediaCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(if (simpleMode) 12.dp else 16.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(
                 when {
                     isSelected -> cardAccent.copy(alpha = 0.16f)
                     simpleMode -> SimpleModeUiState.surfaceColor()
-                    else -> HybridCardBg
+                    else -> VaultPlateSurface
                 }
             )
             .border(
-                width = if (isSelected) 1.5.dp else if (simpleMode) 0.8.dp else 1.dp,
+                width = if (isSelected) 1.5.dp else 1.dp,
                 color = when {
                     isSelected -> cardAccent
                     simpleMode -> SimpleModeUiState.dividerColor()
-                    else -> HybridCardBorder
+                    else -> VaultPlateBorder
                 },
-                shape = RoundedCornerShape(if (simpleMode) 12.dp else 16.dp)
+                shape = RoundedCornerShape(12.dp)
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(10.dp),
@@ -1989,7 +2072,8 @@ private fun VaultListMediaCard(
         Box(
             modifier = Modifier
                 .size(width = if (item.isVideo) 88.dp else 58.dp, height = 56.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(8.dp))
+                .border(0.8.dp, VaultPlateBorder, RoundedCornerShape(8.dp))
         ) {
             if (isDoc) {
                 Box(
@@ -2011,7 +2095,7 @@ private fun VaultListMediaCard(
                     title = item.cleanTitle,
                     isVideo = item.isVideo,
                     modifier = Modifier.fillMaxSize(),
-                    cornerRadius = 12.dp,
+                    cornerRadius = 8.dp,
                     accentColor = itemAccent
                 )
             }
@@ -2021,7 +2105,7 @@ private fun VaultListMediaCard(
                         .align(Alignment.BottomEnd)
                         .padding(3.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(Color.Black.copy(alpha = 0.74f))
+                        .background(Color.Black.copy(alpha = 0.78f))
                         .padding(horizontal = 4.dp, vertical = 1.dp)
                 ) {
                     Text(
@@ -2060,9 +2144,9 @@ private fun VaultListMediaCard(
                 modifier = Modifier
                     .padding(horizontal = 6.dp)
                     .size(24.dp)
-                    .clip(CircleShape)
+                    .clip(RoundedCornerShape(6.dp))
                     .background(if (isSelected) cardAccent else Color.Transparent)
-                    .border(1.5.dp, if (isSelected) cardAccent else Color.White.copy(alpha = 0.4f), CircleShape),
+                    .border(1.5.dp, if (isSelected) cardAccent else Color.White.copy(alpha = 0.45f), RoundedCornerShape(6.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 if (isSelected) {
@@ -2242,12 +2326,15 @@ private fun VaultCategoryChip(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val isSimple = SimpleModeUiState.isEnabled
+    val surfaceColor = if (isSimple) SimpleModeUiState.surfaceColor() else VaultPlateSurface
+    val borderColor = if (isSimple) SimpleModeUiState.dividerColor() else VaultPlateBorder
     Box(
         modifier = Modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.05f))
-            .border(1.dp, if (selected) accent else Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) accent.copy(alpha = 0.18f) else surfaceColor)
+            .border(if (selected) 1.5.dp else 1.dp, if (selected) accent else borderColor, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag(testTag),
@@ -2272,29 +2359,39 @@ private fun VaultEmptyState(
     isHindi: Boolean,
     onAddClick: () -> Unit
 ) {
+    val isSimple = SimpleModeUiState.isEnabled
+    val plateSurface = if (isSimple) SimpleModeUiState.surfaceColor() else VaultPlateSurface
+    val plateBorder = if (isSimple) SimpleModeUiState.dividerColor() else VaultPlateBorder
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(32.dp),
+            .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 360.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(plateSurface)
+                .border(1.dp, plateBorder, RoundedCornerShape(14.dp))
+                .padding(horizontal = 24.dp, vertical = 28.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(84.dp)
-                    .clip(CircleShape)
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .background(accentColor.copy(alpha = 0.12f))
-                    .border(1.dp, accentColor.copy(alpha = 0.30f), CircleShape),
+                    .border(1.dp, accentColor.copy(alpha = 0.40f), RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (hasSearchQuery) Icons.Default.SearchOff else Icons.Default.FolderSpecial,
+                    imageVector = if (hasSearchQuery) Icons.Default.SearchOff else Icons.Default.Shield,
                     contentDescription = null,
                     tint = accentColor,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(34.dp)
                 )
             }
             Spacer(modifier = Modifier.height(16.dp))
@@ -2328,12 +2425,13 @@ private fun VaultEmptyState(
                 Spacer(modifier = Modifier.height(22.dp))
                 Button(
                     onClick = onAddClick,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = accentColor,
                         contentColor = contrastContentColor(accentColor)
                     ),
                     modifier = Modifier
+                        .fillMaxWidth()
                         .height(48.dp)
                         .testTag("privacy_empty_add_btn")
                 ) {

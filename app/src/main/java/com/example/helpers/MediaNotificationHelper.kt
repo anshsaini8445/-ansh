@@ -110,6 +110,32 @@ object MediaNotificationHelper {
     internal var isSessionStoppedByUser: Boolean = false
     @Volatile
     private var lastShownKey: String = ""
+    @Volatile
+    private var lastPostedSignature: String = ""
+    @Volatile
+    private var lastPostedPositionMs: Long = -1L
+    @Volatile
+    private var lastPostedElapsedMs: Long = 0L
+
+    private data class NotificationRenderParams(
+        val title: String,
+        val subtitle: String,
+        val mediaPath: String,
+        val isVideo: Boolean,
+        val isPlaying: Boolean,
+        val positionMs: Long,
+        val durationMs: Long,
+        val playbackSpeed: Float,
+        val isShuffle: Boolean,
+        val repeatMode: Int,
+        val isFavorite: Boolean,
+        val contentIntentActivity: Class<*>?,
+        val mediaId: String,
+        val privateMask: Boolean
+    )
+
+    @Volatile
+    private var latestRenderParams: NotificationRenderParams? = null
 
     private const val SNAPSHOT_PREFS = "hybrid_media_notif_snapshot_v1"
 
@@ -302,7 +328,12 @@ object MediaNotificationHelper {
                     AudioService.startServiceSafely(appCtx)
                 }
                 ACTION_MEDIA_PAUSE -> delegate.onNotificationPause()
-                ACTION_MEDIA_PLAY_PAUSE -> delegate.onNotificationPlayPause()
+                ACTION_MEDIA_PLAY_PAUSE -> {
+                    delegate.onNotificationPlayPause()
+                    if (lastIsPlaying) {
+                        AudioService.startServiceSafely(appCtx)
+                    }
+                }
                 ACTION_MEDIA_REWIND_10S -> delegate.onNotificationRewind10s()
                 ACTION_MEDIA_FFWD_10S -> delegate.onNotificationFastForward10s()
                 ACTION_MEDIA_NEXT -> {
@@ -451,16 +482,7 @@ object MediaNotificationHelper {
         context: Context,
         path: String,
         title: String,
-        subtitle: String,
-        isVideo: Boolean,
-        isPlaying: Boolean,
-        positionMs: Long,
-        durationMs: Long,
-        playbackSpeed: Float,
-        isShuffle: Boolean,
-        repeatMode: Int,
-        isFavorite: Boolean,
-        contentIntentActivity: Class<*>?
+        isVideo: Boolean
     ): Bitmap {
         val cacheKey = "$path|$title|$isVideo"
         val cached = artworkCache.get(cacheKey)
@@ -534,22 +556,34 @@ object MediaNotificationHelper {
                     }
                     if (scaled != null) {
                         artworkCache.put(cacheKey, scaled)
-                        if (lastShownKey == cacheKey) {
-                            showOrUpdateNotification(
-                                context = appCtx,
-                                title = title,
-                                subtitle = subtitle,
-                                mediaPath = path,
-                                isVideo = isVideo,
-                                isPlaying = isPlaying,
-                                positionMs = positionMs,
-                                durationMs = durationMs,
-                                playbackSpeed = playbackSpeed,
-                                isShuffle = isShuffle,
-                                repeatMode = repeatMode,
-                                isFavorite = isFavorite,
-                                contentIntentActivity = contentIntentActivity
-                            )
+                        runOnMainThread {
+                            val live = latestRenderParams
+                            if (
+                                live != null &&
+                                !live.privateMask &&
+                                !isSessionStoppedByUser &&
+                                "${live.mediaPath}|${live.title}|${live.isVideo}" == cacheKey &&
+                                lastShownKey == cacheKey
+                            ) {
+                                lastPostedSignature = ""
+                                showOrUpdateNotification(
+                                    context = appCtx,
+                                    title = live.title,
+                                    subtitle = live.subtitle,
+                                    mediaPath = live.mediaPath,
+                                    isVideo = live.isVideo,
+                                    isPlaying = live.isPlaying,
+                                    positionMs = live.positionMs,
+                                    durationMs = live.durationMs,
+                                    playbackSpeed = live.playbackSpeed,
+                                    isShuffle = live.isShuffle,
+                                    repeatMode = live.repeatMode,
+                                    isFavorite = live.isFavorite,
+                                    contentIntentActivity = live.contentIntentActivity,
+                                    mediaId = live.mediaId,
+                                    privateMask = false
+                                )
+                            }
                         }
                     }
                 }
@@ -694,16 +728,7 @@ object MediaNotificationHelper {
             context = context,
             path = effectiveMediaPath,
             title = effectiveTitle,
-            subtitle = effectiveSubtitle,
-            isVideo = isVideo,
-            isPlaying = isPlaying,
-            positionMs = positionMs,
-            durationMs = durationMs,
-            playbackSpeed = playbackSpeed,
-            isShuffle = isShuffle,
-            repeatMode = repeatMode,
-            isFavorite = isFavorite,
-            contentIntentActivity = contentIntentActivity
+            isVideo = isVideo
         )
 
         val safeDuration = if (durationMs > 0L) durationMs else 180_000L
@@ -959,6 +984,23 @@ object MediaNotificationHelper {
         mediaId: String = "",
         privateMask: Boolean = false
     ) {
+        val resolvedActivity = contentIntentActivity ?: resolveMainActivityClass()
+        latestRenderParams = NotificationRenderParams(
+            title = title,
+            subtitle = subtitle,
+            mediaPath = mediaPath,
+            isVideo = isVideo,
+            isPlaying = isPlaying,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            playbackSpeed = playbackSpeed,
+            isShuffle = isShuffle,
+            repeatMode = repeatMode,
+            isFavorite = isFavorite,
+            contentIntentActivity = resolvedActivity,
+            mediaId = mediaId,
+            privateMask = privateMask
+        )
         if (privateMask) {
             markSnapshotInactive(context)
         } else {
@@ -979,7 +1021,27 @@ object MediaNotificationHelper {
                 activeSession = true
             )
         }
-        val resolvedActivity = contentIntentActivity ?: resolveMainActivityClass()
+        val activeStyleId = NotificationStyleStudio.getSavedStyle(context).id
+        val leftSlotId = NotificationStyleStudio.getSavedLeftSlot(context).id
+        val rightSlotId = NotificationStyleStudio.getSavedRightSlot(context).id
+        val compact10s = NotificationStyleStudio.isCompact10sSeekEnabled(context)
+        val effTitle = if (privateMask) "Private Media" else title
+        val effSub = if (privateMask) "Protected Vault Session" else subtitle
+        val effPath = if (privateMask) "" else mediaPath
+        val cacheKey = "$effPath|$effTitle|$isVideo"
+        val hasArt = artworkCache.get(cacheKey)?.let { !it.isRecycled } == true
+        val durBucket = durationMs / 1000L
+        val signature = "$mediaId|$effPath|$effTitle|$effSub|$isVideo|$isPlaying|$isShuffle|$repeatMode|$isFavorite|$playbackSpeed|$privateMask|$durBucket|$hasArt|$activeStyleId|$leftSlotId|$rightSlotId|$compact10s"
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (
+            signature == lastPostedSignature &&
+            lastNotification != null &&
+            kotlin.math.abs(positionMs - lastPostedPositionMs) < 2_500L &&
+            (nowElapsed - lastPostedElapsedMs) < 2_000L
+        ) {
+            return
+        }
+
         val notification = buildMediaNotification(
             context = context,
             title = title,
@@ -996,6 +1058,9 @@ object MediaNotificationHelper {
             contentIntentActivity = resolvedActivity,
             privateMask = privateMask
         )
+        lastPostedSignature = signature
+        lastPostedPositionMs = positionMs
+        lastPostedElapsedMs = nowElapsed
         lastNotification = notification
         lastIsPlaying = isPlaying
         if (isPlaying) {
@@ -1003,9 +1068,6 @@ object MediaNotificationHelper {
         }
         try {
             if (!AudioService.syncForegroundWithNotification(notification, isPlaying)) {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                nm?.notify(NOTIFICATION_ID, notification)
-            } else if (isPlaying) {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 nm?.notify(NOTIFICATION_ID, notification)
             }
@@ -1054,6 +1116,9 @@ object MediaNotificationHelper {
 
     fun cancelNotification(context: Context) {
         lastShownKey = ""
+        lastPostedSignature = ""
+        lastPostedPositionMs = -1L
+        latestRenderParams = null
         lastNotification = null
         lastIsPlaying = false
         isSessionStoppedByUser = true
