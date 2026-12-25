@@ -623,7 +623,7 @@ internal fun PrivateFolderAddPickerScreen(
                                     )
                                     Spacer(modifier = Modifier.height(3.dp))
                                     Text(
-                                        text = "${media.folderName} • ${media.formattedSize} • ${media.format.uppercase()}",
+                                        text = "${media.folderName} • ${media.formattedSize} • ${media.format.uppercase(Locale.US)}",
                                         color = HybridTextSecondary,
                                         fontSize = 11.sp,
                                         maxLines = 1,
@@ -726,9 +726,6 @@ private fun PickerEmptyState(isHindi: Boolean, text: String) {
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium
             )
-            if (isHindi) {
-                Spacer(modifier = Modifier.height(4.dp))
-            }
         }
     }
 }

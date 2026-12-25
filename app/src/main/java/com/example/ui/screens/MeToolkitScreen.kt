@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -166,6 +167,8 @@ fun MeToolkitScreen(
     onOpenStatusSaver: () -> Unit = {},
     onOpenCleanerHub: () -> Unit = {},
     onOpenPdfReader: () -> Unit = {},
+    onOpenPlaylists: () -> Unit = {},
+    onOpenHistory: () -> Unit = {},
     onPlayStreamVideo: (MediaItem) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -680,6 +683,26 @@ fun MeToolkitScreen(
                                 onClick = { subScreen = MeSubScreen.RECYCLE_BIN }
                             )
                         }
+                        item(key = "simple_playlists") {
+                            SimpleMeListRow(
+                                icon = Icons.AutoMirrored.Filled.QueueMusic,
+                                title = if (isHindi) "प्लेलिस्ट" else "Playlists",
+                                subtitle = if (isHindi) "पसंदीदा और कस्टम प्लेलिस्ट" else "Manage music playlists",
+                                iconTint = simpleAccent,
+                                testTag = "me_box_playlists",
+                                onClick = onOpenPlaylists
+                            )
+                        }
+                        item(key = "simple_history") {
+                            SimpleMeListRow(
+                                icon = Icons.Default.History,
+                                title = if (isHindi) "चलाने का इतिहास" else "Playback History",
+                                subtitle = if (isHindi) "हाल ही में देखे और सुने गए" else "Recently played media",
+                                iconTint = simpleAccent,
+                                testTag = "me_box_history",
+                                onClick = onOpenHistory
+                            )
+                        }
 
                         // SECTION 2: PLAYBACK & EXTRA FEATURES
                         item(key = "simple_sec_playback") {
@@ -740,7 +763,7 @@ fun MeToolkitScreen(
                         item(key = "simple_folder_settings") {
                             SimpleMeListRow(
                                 icon = Icons.Default.FolderSpecial,
-                                title = if (isHindi) "सरल मोड सेटिंग्स" else "Simple Mode Settings",
+                                title = if (isHindi) "सरल मोड दिखावट" else "Simple Mode Appearance",
                                 subtitle = simpleModeStyle,
                                 iconTint = simpleMuted,
                                 testTag = "me_simple_mode_folder_card",
@@ -1397,6 +1420,33 @@ fun MeToolkitScreen(
                                 accentColor = Color(0xFF69F0AE),
                                 testTag = "me_box_status_saver",
                                 onClick = onOpenStatusSaver
+                            )
+                        }
+                    }
+
+                    // ROW 8: Playlists | Playback History
+                    item(key = "me_row_playlists_and_history") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CompactGridBoxItem(
+                                modifier = Modifier.weight(1f),
+                                icon = Icons.Default.PlaylistPlay,
+                                title = if (isHindi) "प्लेलिस्ट" else "Playlists",
+                                subtitle = if (isHindi) "ऑडियो प्लेलिस्ट प्रबंधित करें" else "Manage Audio Playlists",
+                                accentColor = Color(0xFFBA68C8),
+                                testTag = "me_box_playlists",
+                                onClick = onOpenPlaylists
+                            )
+                            CompactGridBoxItem(
+                                modifier = Modifier.weight(1f),
+                                icon = Icons.Default.History,
+                                title = if (isHindi) "चलाने का इतिहास" else "Playback History",
+                                subtitle = if (isHindi) "हालिया गाने और वीडियो" else "Recent Songs & Videos",
+                                accentColor = Color(0xFF4DD0E1),
+                                testTag = "me_box_history",
+                                onClick = onOpenHistory
                             )
                         }
                     }

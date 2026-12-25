@@ -237,7 +237,7 @@ object MediaNotificationHelper {
                 durationMs = sp.getLong("duration_ms", 0L).coerceAtLeast(0L),
                 playbackSpeed = sp.getFloat("playback_speed", 1.0f).coerceIn(0.25f, 4.0f),
                 isShuffle = sp.getBoolean("is_shuffle", false),
-                repeatMode = sp.getInt("repeat_mode", 0).coerceIn(0, 2),
+                repeatMode = sp.getInt("repeat_mode", 1).coerceIn(0, 2),
                 isFavorite = sp.getBoolean("is_favorite", false),
                 activeSession = sp.getBoolean("active_session", false)
             )
@@ -329,8 +329,9 @@ object MediaNotificationHelper {
                 }
                 ACTION_MEDIA_PAUSE -> delegate.onNotificationPause()
                 ACTION_MEDIA_PLAY_PAUSE -> {
+                    val wasPaused = !lastIsPlaying
                     delegate.onNotificationPlayPause()
-                    if (lastIsPlaying) {
+                    if (lastIsPlaying || wasPaused) {
                         AudioService.startServiceSafely(appCtx)
                     }
                 }
@@ -710,7 +711,7 @@ object MediaNotificationHelper {
         durationMs: Long = 0L,
         playbackSpeed: Float = 1.0f,
         isShuffle: Boolean = false,
-        repeatMode: Int = 0, // 0 = Order List, 1 = Repeat All, 2 = Repeat One
+        repeatMode: Int = 1, // 0 = Order List, 1 = Repeat All, 2 = Repeat One
         isFavorite: Boolean = false,
         contentIntentActivity: Class<*>? = null,
         privateMask: Boolean = false
@@ -731,8 +732,8 @@ object MediaNotificationHelper {
             isVideo = isVideo
         )
 
-        val safeDuration = if (durationMs > 0L) durationMs else 180_000L
-        val safePosition = positionMs.coerceIn(0L, safeDuration)
+        val safeDuration = durationMs.coerceAtLeast(0L)
+        val safePosition = if (safeDuration > 0L) positionMs.coerceIn(0L, safeDuration) else positionMs.coerceAtLeast(0L)
 
         val activeStyle = NotificationStyleStudio.getSavedStyle(context)
         val leftSlot = NotificationStyleStudio.getSavedLeftSlot(context)
@@ -875,7 +876,11 @@ object MediaNotificationHelper {
                 }
             )
             .setColor(activeStyle.primaryColorHex.toInt())
-            .setColorized(true)
+            .apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    setColorized(true)
+                }
+            }
             .setOngoing(isPlaying)
             .setAutoCancel(false)
             .setOnlyAlertOnce(true)
@@ -978,7 +983,7 @@ object MediaNotificationHelper {
         durationMs: Long = 0L,
         playbackSpeed: Float = 1.0f,
         isShuffle: Boolean = false,
-        repeatMode: Int = 0,
+        repeatMode: Int = 1,
         isFavorite: Boolean = false,
         contentIntentActivity: Class<*>? = null,
         mediaId: String = "",
@@ -1112,6 +1117,31 @@ object MediaNotificationHelper {
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .build()
+    }
+
+    fun getLiveNotificationOrBootstrap(context: Context): Notification {
+        lastNotification?.let { return it }
+        latestRenderParams?.let { p ->
+            val built = buildMediaNotification(
+                context = context,
+                title = p.title,
+                subtitle = p.subtitle,
+                mediaPath = p.mediaPath,
+                isVideo = p.isVideo,
+                isPlaying = p.isPlaying,
+                positionMs = p.positionMs,
+                durationMs = p.durationMs,
+                playbackSpeed = p.playbackSpeed,
+                isShuffle = p.isShuffle,
+                repeatMode = p.repeatMode,
+                isFavorite = p.isFavorite,
+                contentIntentActivity = p.contentIntentActivity,
+                privateMask = p.privateMask
+            )
+            lastNotification = built
+            return built
+        }
+        return buildBootstrapNotification(context)
     }
 
     fun cancelNotification(context: Context) {
@@ -1295,6 +1325,9 @@ class AudioService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         activeInstance = this
         val action = intent?.action
+        // Immediately satisfy Android 8+/14+ startForegroundService() contract BEFORE any stop/early-return
+        val bootNotification = MediaNotificationHelper.getLiveNotificationOrBootstrap(this)
+        promoteNotificationToForeground(bootNotification)
         if (action == MediaNotificationHelper.ACTION_MEDIA_STOP) {
             MediaNotificationHelper.isSessionStoppedByUser = true
             MediaNotificationHelper.lastIsPlaying = false
@@ -1303,9 +1336,6 @@ class AudioService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        // Immediately satisfy Android 8+/14+ startForegroundService() contract with real track notification
-        val bootNotification = MediaNotificationHelper.buildBootstrapNotification(this)
-        promoteNotificationToForeground(bootNotification)
         val hasPersistedSession = MediaNotificationHelper.hasActiveSessionSnapshot(this)
         if (MediaNotificationHelper.isSessionStoppedByUser && action == null && !hasPersistedSession) {
             stopForegroundCompletely()
@@ -1386,12 +1416,12 @@ class AudioService : Service() {
         if (MediaNotificationHelper.lastIsPlaying) {
             // Keep background song / video-audio playing seamlessly when Hybrid Player is swiped from Recent Apps
             acquireWakeLockIfNeeded()
-            promoteNotificationToForeground(MediaNotificationHelper.buildBootstrapNotification(this))
+            promoteNotificationToForeground(MediaNotificationHelper.getLiveNotificationOrBootstrap(this))
         } else if (!MediaNotificationHelper.isSessionStoppedByUser && hasActiveSession) {
             // Playback is currently paused with an active notification: keep the paused notification ready
             // so tapping Play from notification works on the very first click even after Recents swipe.
             releaseWakeLockIfHeld()
-            demoteFromForegroundKeepNotification(MediaNotificationHelper.buildBootstrapNotification(this))
+            demoteFromForegroundKeepNotification(MediaNotificationHelper.getLiveNotificationOrBootstrap(this))
         } else {
             // Playback was stopped/idle: clean up service and notification so nothing lingers in background
             MediaNotificationHelper.getControlDelegate()?.onNotificationStop()

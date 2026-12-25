@@ -77,11 +77,11 @@ internal object AlbumArtBitmapCache {
 
     fun trimMemory(level: Int) {
         try {
-            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND || level >= 10) {
+            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
                 cache.evictAll()
                 noArtPaths.clear()
-            } else {
-                val target = (cache.maxSize() / 3).coerceAtLeast(16)
+            } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                val target = (cache.maxSize() / 2).coerceAtLeast(16)
                 cache.trimToSize(target)
             }
         } catch (_: Exception) {
@@ -583,13 +583,17 @@ fun LiquidGlassEqualizerWidget(
         )
     }
 
+    Box(
+        modifier = modifier.minimumInteractiveComponentSize().clip(CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
     LiquidGlassBox(
-        modifier = modifier.size(width = size * 1.25f, height = size),
+        modifier = Modifier.size(width = size * 1.25f, height = size),
         cornerRadius = size / 2,
         primaryTint = Color(0xFF00E5FF),
         secondaryTint = Color(0xFFFF2A85),
         isActive = isActive,
-        onClick = onClick
+        onClick = null
     ) {
         Canvas(
             modifier = Modifier
@@ -632,6 +636,7 @@ fun LiquidGlassEqualizerWidget(
                 )
             }
         }
+    }
     }
 }
 
@@ -710,13 +715,17 @@ fun LiquidGlassVolumeBoosterWidget(
     val activeGlow = if (isBoostActive || volumePercent > 100) Color(0xFFFFD700) else Color(0xFF00E5FF)
     val secondaryGlow = if (isBoostActive || volumePercent > 100) Color(0xFFFF2A85) else Color(0xFF00E676)
 
+    Box(
+        modifier = modifier.minimumInteractiveComponentSize().clip(CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
     LiquidGlassBox(
-        modifier = modifier.size(size),
+        modifier = Modifier.size(size),
         cornerRadius = size / 2,
         primaryTint = activeGlow,
         secondaryTint = secondaryGlow,
         isActive = isBoostActive || volumePercent > 100,
-        onClick = onClick
+        onClick = null
     ) {
         Canvas(
             modifier = Modifier
@@ -771,6 +780,7 @@ fun LiquidGlassVolumeBoosterWidget(
             )
         }
     }
+    }
 }
 
 /**
@@ -801,13 +811,17 @@ fun LiquidGlassShakeOrbWidget(
     val glow = if (enabled) Color(0xFF00E5FF) else Color(0xFF64748B)
     val secondary = if (enabled) Color(0xFF00E676) else Color(0xFF475569)
 
+    Box(
+        modifier = modifier.minimumInteractiveComponentSize().clip(CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
     LiquidGlassBox(
-        modifier = modifier.size(size),
+        modifier = Modifier.size(size),
         cornerRadius = size / 2,
         primaryTint = glow,
         secondaryTint = secondary,
         isActive = enabled,
-        onClick = onClick
+        onClick = null
     ) {
         Canvas(
             modifier = Modifier
@@ -848,6 +862,7 @@ fun LiquidGlassShakeOrbWidget(
             )
         }
     }
+    }
 }
 
 /**
@@ -877,13 +892,17 @@ fun LiquidGlassSpeedDialOrb(
     val isModified = speed != 1.0f
     val glow = if (isModified) Color(0xFF00E5FF) else Color(0xFFB388FF)
 
+    Box(
+        modifier = modifier.minimumInteractiveComponentSize().clip(CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
     LiquidGlassBox(
-        modifier = modifier.size(size),
+        modifier = Modifier.size(size),
         cornerRadius = size / 2,
         primaryTint = glow,
         secondaryTint = Color(0xFF00E676),
         isActive = isModified,
-        onClick = onClick
+        onClick = null
     ) {
         Canvas(
             modifier = Modifier
@@ -925,5 +944,6 @@ fun LiquidGlassSpeedDialOrb(
                 center = Offset(cx, cy)
             )
         }
+    }
     }
 }

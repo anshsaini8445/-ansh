@@ -1075,8 +1075,12 @@ object SecurityDefenseEngine {
     private const val KEY_FAILED_COUNT = "failed_pin_attempts_count"
     private const val KEY_LOCKOUT_UNTIL_MS = "lockout_until_epoch_ms"
 
+    private val pbkdf2Random = java.security.SecureRandom()
+    private const val PBKDF2_ITERATIONS = 6000
+    private const val PBKDF2_KEY_BITS = 256
+
     /**
-     * Real SHA-256 cryptographic salted hash for Privacy Vault PIN protection.
+     * Legacy deterministic salted SHA-256 hash retained only for backwards verification of older vaults.
      */
     fun hashPinSha256(pin: String): String {
         return try {
@@ -1086,6 +1090,92 @@ object SecurityDefenseEngine {
             bytes.joinToString("") { "%02x".format(it) }
         } catch (_: Exception) {
             pin.hashCode().toString()
+        }
+    }
+
+    /**
+     * Cryptographic per-credential salted PBKDF2WithHmacSHA256 hash (constant-time verified).
+     */
+    fun hashCredentialPbkdf2(raw: String): String {
+        val salt = ByteArray(16).also { pbkdf2Random.nextBytes(it) }
+        val saltHex = salt.joinToString("") { "%02x".format(it) }
+        val derived = derivePbkdf2Hex(raw, salt, PBKDF2_ITERATIONS)
+        return if (derived != null) {
+            "pbkdf2_sha256$$PBKDF2_ITERATIONS$$saltHex$$derived"
+        } else {
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update(salt)
+            val bytes = digest.digest(raw.toByteArray(Charsets.UTF_8))
+            "sha256_s$$saltHex$${bytes.joinToString("") { "%02x".format(it) }}"
+        }
+    }
+
+    fun isModernCredentialHash(storedHash: String?): Boolean {
+        return storedHash?.startsWith("pbkdf2_sha256$") == true
+    }
+
+    fun verifyCredential(
+        raw: String,
+        storedHash: String?,
+        legacySaltedSha256Input: String? = raw,
+        legacyPlainHashInput: String? = raw
+    ): Boolean {
+        if (storedHash.isNullOrBlank()) return false
+        if (storedHash.startsWith("pbkdf2_sha256$")) {
+            val parts = storedHash.split('$')
+            if (parts.size != 4) return false
+            val iters = parts[1].toIntOrNull()?.coerceIn(1000, 100_000) ?: return false
+            val salt = hexToBytesSafe(parts[2]) ?: return false
+            val derived = derivePbkdf2Hex(raw, salt, iters) ?: return false
+            return MessageDigest.isEqual(
+                derived.toByteArray(Charsets.UTF_8),
+                parts[3].toByteArray(Charsets.UTF_8)
+            )
+        }
+        if (storedHash.startsWith("sha256_s$")) {
+            val parts = storedHash.split('$')
+            if (parts.size != 3) return false
+            val salt = hexToBytesSafe(parts[1]) ?: return false
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update(salt)
+            val candidateHex = digest.digest(raw.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            return MessageDigest.isEqual(
+                candidateHex.toByteArray(Charsets.UTF_8),
+                parts[2].toByteArray(Charsets.UTF_8)
+            )
+        }
+        val legacyShaInput = legacySaltedSha256Input ?: raw
+        if (MessageDigest.isEqual(
+                hashPinSha256(legacyShaInput).toByteArray(Charsets.UTF_8),
+                storedHash.toByteArray(Charsets.UTF_8)
+            )
+        ) {
+            return true
+        }
+        return legacyPlainHashInput != null && legacyPlainHashInput.hashCode().toString() == storedHash
+    }
+
+    private fun derivePbkdf2Hex(raw: String, salt: ByteArray, iterations: Int): String? {
+        return try {
+            val spec = javax.crypto.spec.PBEKeySpec(raw.toCharArray(), salt, iterations, PBKDF2_KEY_BITS)
+            val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            val encoded = factory.generateSecret(spec).encoded
+            spec.clearPassword()
+            encoded.joinToString("") { "%02x".format(it) }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun hexToBytesSafe(hex: String): ByteArray? {
+        if (hex.length % 2 != 0) return null
+        return try {
+            ByteArray(hex.length / 2) { i ->
+                hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+        } catch (_: Throwable) {
+            null
         }
     }
 

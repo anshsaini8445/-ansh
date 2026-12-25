@@ -33,8 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.MediaItem
 import java.util.Locale
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 @Composable
 fun SoundWaveVisualizer(
@@ -43,17 +41,22 @@ fun SoundWaveVisualizer(
     modifier: Modifier = Modifier,
     isPlaying: Boolean = true
 ) {
-    // Generate slight idle fluctuation if playing
-    val infiniteTransition = rememberInfiniteTransition(label = "visualizer")
-    val idleFluctuation by infiniteTransition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 1.1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(400, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "idle_wave"
-    )
+    // Generate slight idle fluctuation ONLY while playing (0 CPU when paused)
+    val idleFluctuation = if (isPlaying) {
+        val infiniteTransition = rememberInfiniteTransition(label = "visualizer")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0.9f,
+            targetValue = 1.1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(400, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "idle_wave"
+        )
+        animated
+    } else {
+        1.0f
+    }
 
     Canvas(
         modifier = modifier
@@ -62,9 +65,10 @@ fun SoundWaveVisualizer(
             .padding(vertical = 8.dp)
     ) {
         val barCount = frequencies.size
+        if (barCount <= 0) return@Canvas
         val padding = 8.dp.toPx()
         val totalPadding = padding * (barCount - 1)
-        val barWidth = (size.width - totalPadding) / barCount
+        val barWidth = ((size.width - totalPadding) / barCount).coerceAtLeast(1f)
         val maxBarHeight = size.height
 
         for (i in 0 until barCount) {
@@ -138,19 +142,16 @@ fun InteractiveLyricsView(
     }
 
     val listState = rememberLazyListState()
-    val coroutineScope = rememberCoroutineScope()
 
     val currentLineIndex = remember(lyrics, playbackPositionMs) {
         val index = lyrics.indexOfLast { it.timestampMs <= playbackPositionMs }
         if (index == -1) 0 else index
     }
 
-    LaunchedEffect(currentLineIndex) {
+    LaunchedEffect(currentLineIndex, lyrics.size) {
         if (lyrics.isNotEmpty()) {
-            coroutineScope.launch {
-                val scrollTarget = (currentLineIndex - 2).coerceAtLeast(0)
-                listState.animateScrollToItem(scrollTarget)
-            }
+            val scrollTarget = (currentLineIndex - 2).coerceAtLeast(0)
+            listState.animateScrollToItem(scrollTarget)
         }
     }
 

@@ -110,6 +110,7 @@ fun PrivateFolderScreen(
     val vaultFlipToLockEnabled by viewModel.vaultFlipToLockEnabled.collectAsState()
     val vaultIntruderSelfieEnabled by viewModel.vaultIntruderSelfieEnabled.collectAsState()
     val vaultCustomFolders by viewModel.vaultCustomFolders.collectAsState()
+    val vaultTrashItems by viewModel.vaultTrashItems.collectAsState()
     val vaultPendingDeleteIntent by viewModel.vaultPendingDeleteIntent.collectAsState()
     val vaultIntruderCaptureNonce by viewModel.vaultIntruderCaptureNonce.collectAsState()
 
@@ -152,6 +153,7 @@ fun PrivateFolderScreen(
     var showRecoverySetupDialog by remember { mutableStateOf(false) }
     var showForgotPinDialog by remember { mutableStateOf(false) }
     var showIntruderDialog by remember { mutableStateOf(false) }
+    var showVaultTrashDialog by remember { mutableStateOf(false) }
     var infoDialogItem by remember { mutableStateOf<MediaItem?>(null) }
     var dismissedRecoveryBanner by remember { mutableStateOf(false) }
 
@@ -165,7 +167,15 @@ fun PrivateFolderScreen(
     // Platform MediaStore consent launcher (Android 11+ original copy deletion confirmation)
     val deleteSenderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) {
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) {
+            Toast.makeText(
+                context,
+                if (isHindi) "वॉल्ट में एन्क्रिप्ट हो गया — पर सार्वजनिक कॉपी गैलरी में अभी मौजूद है"
+                else "Encrypted in Vault — original public copy remains in Gallery",
+                Toast.LENGTH_LONG
+            ).show()
+        }
         viewModel.consumeVaultPendingDeleteIntent()
     }
     LaunchedEffect(vaultPendingDeleteIntent) {
@@ -316,13 +326,13 @@ fun PrivateFolderScreen(
                 }
             },
             onBackgroundAudioPlay = {
-                viewModel.playVideoInBackground(currentVideo, 0L)
+                viewModel.playVideoInBackground(currentVideo, 0L, isVaultPrivate = true)
                 activeVaultVideo = null
                 showVaultFullAudioPlayer = true
             },
             onBackgroundAudioPlayWithPosition = { currentPosMs, currentSpeed ->
                 viewModel.saveVideoProgress(currentVideo.id, currentPosMs)
-                viewModel.playVideoInBackground(currentVideo, currentPosMs, currentSpeed)
+                viewModel.playVideoInBackground(currentVideo, currentPosMs, currentSpeed, isVaultPrivate = true)
                 activeVaultVideo = null
                 showVaultFullAudioPlayer = true
             }
@@ -720,6 +730,24 @@ fun PrivateFolderScreen(
                                             sortOrder = VaultSortOrder.LONGEST
                                             showSortMenu = false
                                         }
+                                    }
+                                }
+                                Box {
+                                    IconButton(
+                                        onClick = { showVaultTrashDialog = true },
+                                        modifier = Modifier.testTag("privacy_trash_button")
+                                    ) {
+                                        Icon(Icons.Default.DeleteSweep, contentDescription = "Vault Recycle Bin", tint = Color.White)
+                                    }
+                                    if (vaultTrashItems.isNotEmpty()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(top = 10.dp, end = 10.dp)
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(HybridGold)
+                                        )
                                     }
                                 }
                                 Box {
@@ -1133,7 +1161,7 @@ fun PrivateFolderScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (isDecoyVault) Icons.Default.TheaterComedy else Icons.Default.Shield,
+                                imageVector = Icons.Default.Shield,
                                 contentDescription = null,
                                 tint = effectiveAccent,
                                 modifier = Modifier.size(20.dp)
@@ -1141,11 +1169,7 @@ fun PrivateFolderScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (isDecoyVault) {
-                                    if (isHindi) "सुरक्षित डेकॉय स्पेस" else "DECOY VAULT ACTIVE"
-                                } else {
-                                    if (isHindi) "AES-256-CTR एन्क्रिप्टेड प्लेट" else "AES-256-CTR SANDBOX"
-                                },
+                                text = if (isHindi) "AES-256-CTR एन्क्रिप्टेड प्लेट" else "AES-256-CTR SANDBOX",
                                 color = effectiveAccent,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -1172,8 +1196,8 @@ fun PrivateFolderScreen(
                             border = BorderStroke(1.dp, effectiveDivider)
                         ) {
                             Text(
-                                text = if (isDecoyVault) "SAFE" else "LOCKED",
-                                color = if (isDecoyVault) HybridGold else effectiveAccent,
+                                text = "LOCKED",
+                                color = effectiveAccent,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1708,6 +1732,7 @@ fun PrivateFolderScreen(
         PrivateFolderForgotPinDialog(
             hasRecoveryQuestion = viewModel.hasVaultRecoveryQuestion(),
             recoveryQuestion = recoveryQuestion,
+            vaultLockType = vaultLockType,
             accentColor = effectiveAccent,
             isHindi = isHindi,
             onVerifyAnswer = { ans -> viewModel.verifyVaultRecoveryAnswer(ans) },
@@ -1721,6 +1746,12 @@ fun PrivateFolderScreen(
                     if (isHindi) "नया पिन सेट हो गया!" else "New PIN set & Privacy Vault unlocked!",
                     Toast.LENGTH_SHORT
                 ).show()
+            },
+            onSwitchToPatternSetup = {
+                showForgotPinDialog = false
+                pinDigits = ""
+                keypadErrorMessage = null
+                showPatternSetupDialog = true
             },
             onDismiss = { showForgotPinDialog = false }
         )
@@ -1736,6 +1767,53 @@ fun PrivateFolderScreen(
                 showIntruderDialog = false
             },
             onDismiss = { showIntruderDialog = false }
+        )
+    }
+
+    if (showVaultTrashDialog && isUnlocked && !isDecoyVault) {
+        PrivateFolderVaultTrashDialog(
+            trashItems = vaultTrashItems,
+            accentColor = effectiveAccent,
+            isHindi = isHindi,
+            onRestoreAll = {
+                val all = vaultTrashItems.map { it.mediaItem }
+                viewModel.restoreVaultTrashItems(all) { count ->
+                    Toast.makeText(
+                        context,
+                        if (isHindi) "$count फ़ाइलें वॉल्ट में वापस आ गईं" else "Restored $count item(s) to Vault",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onRestoreItem = { item ->
+                viewModel.restoreVaultTrashItems(listOf(item)) {
+                    Toast.makeText(
+                        context,
+                        if (isHindi) "वॉल्ट में वापस लाया गया" else "Restored ${item.cleanTitle} to Vault",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onDeletePermanently = { item ->
+                viewModel.deleteVaultTrashItemsPermanently(listOf(item)) {
+                    Toast.makeText(
+                        context,
+                        if (isHindi) "हमेशा के लिए हटाया गया" else "Deleted permanently",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onEmptyAll = {
+                val all = vaultTrashItems.map { it.mediaItem }
+                viewModel.deleteVaultTrashItemsPermanently(all) { count ->
+                    Toast.makeText(
+                        context,
+                        if (isHindi) "$count फ़ाइलें हमेशा के लिए हटाई गईं" else "Permanently shredded $count item(s)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onDismiss = { showVaultTrashDialog = false }
         )
     }
 

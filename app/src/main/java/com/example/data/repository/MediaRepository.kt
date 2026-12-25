@@ -25,89 +25,6 @@ class MediaRepository(
     val userMediaDao: UserMediaDao = AppDatabase.getDatabase(context).userMediaDao(),
     val mediaFileDao: MediaFileDao = AppDatabase.getDatabase(context).mediaFileDao()
 ) {
-    // --- Query Local Storage Media Files (100% Real Device Storage, Zero Dummy Data) ---
-    suspend fun getLocalMedia(isVideo: Boolean): List<MediaItem> = withContext(Dispatchers.IO) {
-        val list = mutableListOf<MediaItem>()
-        val resolver: ContentResolver = context.contentResolver
-        val uri = if (isVideo) {
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        } else {
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        }
-
-        val projection = if (isVideo) {
-            arrayOf(
-                MediaStore.Video.Media._ID,
-                MediaStore.Video.Media.TITLE,
-                MediaStore.Video.Media.ARTIST,
-                MediaStore.Video.Media.DURATION,
-                MediaStore.Video.Media.SIZE,
-                MediaStore.Video.Media.DATA
-            )
-        } else {
-            arrayOf(
-                MediaStore.Audio.Media._ID,
-                MediaStore.Audio.Media.TITLE,
-                MediaStore.Audio.Media.ARTIST,
-                MediaStore.Audio.Media.DURATION,
-                MediaStore.Audio.Media.SIZE,
-                MediaStore.Audio.Media.DATA
-            )
-        }
-
-        try {
-            val cursor: Cursor? = resolver.query(
-                uri,
-                projection,
-                null,
-                null,
-                "${MediaStore.MediaColumns.DATE_ADDED} DESC"
-            )
-
-            cursor?.use { c ->
-                val idCol = c.getColumnIndex(if (isVideo) MediaStore.Video.Media._ID else MediaStore.Audio.Media._ID)
-                val titleCol = c.getColumnIndex(if (isVideo) MediaStore.Video.Media.TITLE else MediaStore.Audio.Media.TITLE)
-                val artistCol = c.getColumnIndex(if (isVideo) MediaStore.Video.Media.ARTIST else MediaStore.Audio.Media.ARTIST)
-                val durationCol = c.getColumnIndex(if (isVideo) MediaStore.Video.Media.DURATION else MediaStore.Audio.Media.DURATION)
-                val sizeCol = c.getColumnIndex(if (isVideo) MediaStore.Video.Media.SIZE else MediaStore.Audio.Media.SIZE)
-                val dataCol = c.getColumnIndex(if (isVideo) MediaStore.Video.Media.DATA else MediaStore.Audio.Media.DATA)
-
-                while (c.moveToNext()) {
-                    if (idCol < 0) continue
-                    val numericId = c.getLong(idCol)
-                    val id = numericId.toString()
-                    val title = (if (titleCol >= 0) c.getString(titleCol) else null) ?: "Local Media"
-                    val artist = (if (artistCol >= 0) c.getString(artistCol) else null) ?: "Local Media"
-                    val duration = if (durationCol >= 0) c.getLong(durationCol).coerceAtLeast(0L) else 0L
-                    val size = if (sizeCol >= 0) c.getLong(sizeCol).coerceAtLeast(0L) else 0L
-                    val rawPath = (if (dataCol >= 0) c.getString(dataCol) else null) ?: ""
-                    val file = if (rawPath.isNotBlank()) File(rawPath) else null
-                    val playablePath = if (file != null && file.exists() && file.canRead()) {
-                        file.absolutePath
-                    } else {
-                        ContentUris.withAppendedId(uri, numericId).toString()
-                    }
-                    val parentFolder = file?.parentFile?.name ?: "Local Storage"
-
-                    list.add(
-                        MediaItem(
-                            id = id,
-                            title = title,
-                            artist = artist,
-                            duration = duration,
-                            size = size,
-                            path = playablePath,
-                            isVideo = isVideo,
-                            folderName = parentFolder
-                        )
-                    )
-                }
-            }
-        } catch (_: Throwable) {
-        }
-        return@withContext list
-    }
-
     // Instant (<1ms) cold-start snapshot from DeepMediaScanner (100% real device files only)
     fun getInstantMedia(isVideo: Boolean): List<MediaItem> {
         return DeepMediaScanner.getInstantSnapshot(context, isVideo)
@@ -190,14 +107,14 @@ class MediaRepository(
                 .filter { it.id.isNotBlank() && it.path.isNotBlank() }
                 .distinctBy { it.path }
                 .distinctBy { it.id }
-            val entities = mutableListOf<UserMediaEntity>()
-            val mediaFiles = mutableListOf<MediaFile>()
+            val privateIds = buildSet {
+                runCatching { userMediaDao.getPrivateMediaList().forEach { add(it.id) } }
+                runCatching { mediaDao.getPrivateItemIdsList().forEach { add(it) } }
+            }
+            val entities = ArrayList<UserMediaEntity>(uniqueItems.size)
+            val mediaFiles = ArrayList<MediaFile>(uniqueItems.size)
             for (item in uniqueItems) {
-                val isPriv = try {
-                    userMediaDao.isItemInPrivateVault(item.id) || mediaDao.isPrivateItem(item.id) || item.isPrivate
-                } catch (_: Throwable) {
-                    item.isPrivate
-                }
+                val isPriv = item.isPrivate || item.id in privateIds
                 entities.add(UserMediaEntity.fromMediaItem(item, isPrivate = isPriv))
                 mediaFiles.add(MediaFile.fromMediaItem(item, isPrivate = isPriv))
             }

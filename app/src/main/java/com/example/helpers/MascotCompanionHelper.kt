@@ -3092,7 +3092,7 @@ object MascotSongDropTargetRegistry {
     private var playSongHandler: ((MediaItem) -> Unit)? = null
 
     @Volatile
-    private var attachedRecyclerView: RecyclerView? = null
+    private var attachedRecyclerView: java.lang.ref.WeakReference<RecyclerView>? = null
 
     @Volatile
     private var recyclerItemResolver: ((Int) -> MediaItem?)? = null
@@ -3161,7 +3161,7 @@ object MascotSongDropTargetRegistry {
         itemAtPosition: ((Int) -> MediaItem?)? = null,
         onPlayTrack: ((MediaItem) -> Unit)? = null
     ) {
-        attachedRecyclerView = recyclerView
+        attachedRecyclerView = recyclerView?.let { java.lang.ref.WeakReference(it) }
         recyclerItemResolver = itemAtPosition
         if (recyclerView != null) {
             try {
@@ -3191,7 +3191,7 @@ object MascotSongDropTargetRegistry {
                 return item
             }
         }
-        val rv = attachedRecyclerView
+        val rv = attachedRecyclerView?.get()
         val resolver = recyclerItemResolver
         if (rv != null && resolver != null && rv.isAttachedToWindow) {
             try {
@@ -3232,7 +3232,7 @@ object MascotSongDropTargetRegistry {
             handler(deltaY)
             return
         }
-        val rv = attachedRecyclerView
+        val rv = attachedRecyclerView?.get()
         if (rv != null && rv.isAttachedToWindow) {
             try {
                 rv.scrollBy(0, deltaY.roundToInt())

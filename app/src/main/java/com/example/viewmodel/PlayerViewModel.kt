@@ -58,6 +58,7 @@ import java.nio.ByteBuffer
 import com.example.data.database.AppDatabase
 import com.example.data.model.MediaItem
 import com.example.data.model.PlaylistEntity
+import com.example.data.model.RecycledMediaItem
 import com.example.data.repository.MediaRepository
 import com.example.data.scanner.DeepMediaScanner
 import com.example.helpers.AudioService
@@ -214,6 +215,10 @@ class PlayerViewModel(application: Application) :
         _musicItems.value = filteredMusic
         _whatsAppStatusVideos.value = filteredStatuses
         _allMediaItems.value = (filteredVideos + filteredMusic).distinctBy { it.id }
+        val activeQ = _activeAudioQueue.value
+        if (activeQ.isNotEmpty()) {
+            _activeAudioQueue.value = activeQ.filter(::isVisiblePublic)
+        }
     }
 
     private val _hasWaSafAccess = MutableStateFlow(false)
@@ -299,6 +304,11 @@ class PlayerViewModel(application: Application) :
         runCatching { VaultCryptoStorageEngine.getVaultMediaItems(application) }.getOrDefault(emptyList())
     )
 
+    private val _vaultTrashItems = MutableStateFlow<List<RecycledMediaItem>>(
+        runCatching { VaultCryptoStorageEngine.getVaultTrashItems(application) }.getOrDefault(emptyList())
+    )
+    val vaultTrashItems: StateFlow<List<RecycledMediaItem>> = _vaultTrashItems.asStateFlow()
+
     // --- Private Vault Items (AES-256 Encrypted Sandbox + Legacy DB fallback) ---
     val privateItems: StateFlow<List<MediaItem>> = combine(
         _vaultManifestItems,
@@ -338,6 +348,7 @@ class PlayerViewModel(application: Application) :
     private var lastSavedVideoProgressId: String = ""
     private var lastSavedVideoProgressWallMs: Long = 0L
 
+    @OptIn(UnstableApi::class)
     private fun activeAudioSessionId(): Int? {
         val exoSession = bgExoPlayer?.audioSessionId
         if (exoSession != null && exoSession != C.AUDIO_SESSION_ID_UNSET && exoSession != 0) {
@@ -526,6 +537,7 @@ class PlayerViewModel(application: Application) :
         if (!next) {
             _isDjCrossfadingNow.value = false
             applyChannelVolumeMultiplier(1.0f)
+            applySpeedAndPitch(tempSpeedMultiplier = 1.0f, forceApply = true)
         }
     }
 
@@ -563,6 +575,23 @@ class PlayerViewModel(application: Application) :
     private val unplayedShuffleIds = mutableListOf<String>()
     private val playedHistoryIds = ArrayDeque<String>()
 
+    private val _activeAudioQueue = MutableStateFlow<List<MediaItem>>(emptyList())
+    val activeAudioQueue: StateFlow<List<MediaItem>> = _activeAudioQueue.asStateFlow()
+
+    fun setActiveAudioQueue(items: List<MediaItem>) {
+        val ctx = getApplication<Application>()
+        val privIds = _privateVaultIds.value
+        val delIds = synchronized(optimisticDeletedIds) { optimisticDeletedIds.toSet() }
+        val delPaths = synchronized(optimisticDeletedPaths) { optimisticDeletedPaths.toSet() }
+        _activeAudioQueue.value = items.filter { item ->
+            item.id !in privIds &&
+                !isVaultTrackedItem(item) &&
+                item.id !in delIds &&
+                (item.path.isBlank() || item.path !in delPaths) &&
+                !PermanentDeleteHelper.isHiddenByTrash(ctx, item.id, item.path)
+        }.distinctBy { it.id }
+    }
+
     // --- Permanent 3D Visualizer ON/OFF Switch ---
     private val _visualizer3DEnabled = MutableStateFlow(
         prefs.getBoolean("music_3d_visualizer_enabled", false)
@@ -591,7 +620,7 @@ class PlayerViewModel(application: Application) :
     // --- Simple Mode (Clean, Flat, Ultra-Fast Classic UI Mode) ---
     private fun normalizeSimplePreset(raw: String?): String = when (raw) {
         "AMOLED Pure Black", "AMOLED Pitch Black" -> "AMOLED Pitch Black"
-        "MX Slate Blue", "Soft Slate" -> "Soft Slate"
+        "Soft Slate", "Hybrid Slate Blue", "MX Slate Blue" -> "Soft Slate"
         else -> "Classic Dark"
     }
 
@@ -852,6 +881,7 @@ class PlayerViewModel(application: Application) :
     private fun refreshVaultManifestSnapshot() {
         val ctx = getApplication<Application>()
         _vaultManifestItems.value = VaultCryptoStorageEngine.getVaultMediaItems(ctx)
+        _vaultTrashItems.value = VaultCryptoStorageEngine.getVaultTrashItems(ctx)
         _vaultCustomFolders.value = VaultCryptoStorageEngine.getCustomVaultFolders(ctx)
     }
 
@@ -1901,16 +1931,39 @@ class PlayerViewModel(application: Application) :
      * Continues playing the video's audio track in the foreground AudioService from the exact
      * millisecond `startPositionMs` and `speed` without restarting from 00:00.
      */
-    fun playVideoInBackground(video: MediaItem, startPositionMs: Long, speed: Float = 1.0f) {
+    fun playVideoInBackground(
+        video: MediaItem,
+        startPositionMs: Long,
+        speed: Float = 1.0f,
+        isVaultPrivate: Boolean = isVaultTrackedItem(video)
+    ) {
         val safePos = startPositionMs.coerceAtLeast(0L)
-        saveVideoProgress(video.id, safePos)
+        if (!isVaultPrivate) {
+            saveVideoProgress(video.id, safePos)
+        }
         _playbackSpeed.value = speed.coerceIn(0.25f, 4.0f)
         playMusic(
             item = video,
-            recordHistory = !isVaultTrackedItem(video),
+            recordHistory = !isVaultPrivate && !isVaultTrackedItem(video),
             initialSeekMs = safePos,
             initialSpeed = speed.coerceIn(0.25f, 4.0f),
-            isVaultPrivate = isVaultTrackedItem(video)
+            isVaultPrivate = isVaultPrivate || isVaultTrackedItem(video),
+            queueItems = emptyList()
+        )
+    }
+
+    private fun publishHostSyncIfAllowed(
+        track: MediaItem?,
+        isPlaying: Boolean,
+        positionMs: Long,
+        speed: Float
+    ) {
+        if (_isVaultAudioSession.value || isVaultTrackedItem(track)) return
+        HybridSyncMusicEngine.publishHostPlaybackState(
+            track = track,
+            isPlaying = isPlaying,
+            positionMs = positionMs,
+            speed = speed
         )
     }
 
@@ -1921,10 +1974,18 @@ class PlayerViewModel(application: Application) :
         initialSeekMs: Long = -1L,
         initialSpeed: Float? = null,
         emitMascotPlayEvent: Boolean = true,
-        isVaultPrivate: Boolean = false
+        isVaultPrivate: Boolean = false,
+        queueItems: List<MediaItem>? = null
     ) {
         val effectivePrivate = isVaultPrivate || isVaultTrackedItem(item)
         _isVaultAudioSession.value = effectivePrivate
+        if (queueItems != null) {
+            if (effectivePrivate) {
+                _activeAudioQueue.value = emptyList()
+            } else {
+                setActiveAudioQueue(queueItems)
+            }
+        }
         if (emitMascotPlayEvent) {
             mascotStateMachine.dispatch(MascotPlaybackEvent.PlayStarted(if (effectivePrivate) "Private Track" else item.cleanTitle))
         }
@@ -2064,6 +2125,12 @@ class PlayerViewModel(application: Application) :
                             _playbackPosition.value = initialSeekMs
                         } catch (_: Exception) {
                         }
+                    } else if (initialSeekMs == 0L) {
+                        try {
+                            mp.seekTo(0)
+                            _playbackPosition.value = 0L
+                        } catch (_: Exception) {
+                        }
                     }
                     mp.start()
                     _nowPlaying.value = item
@@ -2083,7 +2150,7 @@ class PlayerViewModel(application: Application) :
                     if (item.id.startsWith("sync_") && HybridSyncMusicEngine.role.value == SyncPartyRole.GUEST) {
                         HybridSyncMusicEngine.requestInstantResync()
                     }
-                    HybridSyncMusicEngine.publishHostPlaybackState(
+                    publishHostSyncIfAllowed(
                         track = item,
                         isPlaying = true,
                         positionMs = _playbackPosition.value,
@@ -2113,7 +2180,7 @@ class PlayerViewModel(application: Application) :
                 }
                 prepareAsync()
             } catch (e: Exception) {
-                e.printStackTrace()
+                android.util.Log.e("PlayerViewModel", "Playback prepare failed", e)
                 isMediaPlayerPrepared = false
                 _isPlaying.value = false
                 _nowPlaying.value = item
@@ -2125,7 +2192,16 @@ class PlayerViewModel(application: Application) :
     }
 
     private fun shouldUseMedia3BackgroundEngine(item: MediaItem): Boolean {
-        return item.path.isNotBlank()
+        val path = item.path
+        if (path.isBlank()) return false
+        val lowerPath = path.substringBefore('?').lowercase(java.util.Locale.ROOT)
+        val lowerFmt = item.format.lowercase(java.util.Locale.ROOT)
+        // ExoPlayer does not ship a native MIDI extractor; hand MIDI/ringtone sequences to Android MediaPlayer
+        val isMidiLike = lowerPath.endsWith(".mid") || lowerPath.endsWith(".midi") ||
+            lowerPath.endsWith(".xmf") || lowerPath.endsWith(".mxmf") ||
+            lowerPath.endsWith(".rtx") || lowerPath.endsWith(".ota") || lowerPath.endsWith(".imy") ||
+            lowerFmt == "mid" || lowerFmt == "midi" || lowerFmt == "xmf" || lowerFmt == "mxmf"
+        return !isMidiLike
     }
 
     private val playbackSessionGeneration = java.util.concurrent.atomic.AtomicInteger(0)
@@ -2174,10 +2250,57 @@ class PlayerViewModel(application: Application) :
         @Volatile var rightGain: Float = 1.0f
 
         override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-            if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT && inputAudioFormat.channelCount == 2) {
+            val ch = inputAudioFormat.channelCount
+            val enc = inputAudioFormat.encoding
+            val supportedEncoding = enc == C.ENCODING_PCM_16BIT ||
+                enc == C.ENCODING_PCM_24BIT ||
+                enc == C.ENCODING_PCM_32BIT ||
+                enc == C.ENCODING_PCM_FLOAT
+            if ((ch == 1 || ch == 2) && supportedEncoding) {
                 return inputAudioFormat
             }
             return AudioProcessor.AudioFormat.NOT_SET
+        }
+
+        private fun readSample24Le(buf: ByteBuffer): Int {
+            val b0 = buf.get().toInt() and 0xFF
+            val b1 = buf.get().toInt() and 0xFF
+            val b2 = buf.get().toInt() // keep sign in upper byte
+            return (b2 shl 16) or (b1 shl 8) or b0
+        }
+
+        private fun writeSample24Le(buf: ByteBuffer, value: Int) {
+            val clamped = value.coerceIn(-8_388_608, 8_388_607)
+            buf.put((clamped and 0xFF).toByte())
+            buf.put(((clamped ushr 8) and 0xFF).toByte())
+            buf.put(((clamped ushr 16) and 0xFF).toByte())
+        }
+
+        private fun readInt32Le(buf: ByteBuffer): Int {
+            val b0 = buf.get().toInt() and 0xFF
+            val b1 = buf.get().toInt() and 0xFF
+            val b2 = buf.get().toInt() and 0xFF
+            val b3 = buf.get().toInt()
+            return (b3 shl 24) or (b2 shl 16) or (b1 shl 8) or b0
+        }
+
+        private fun writeInt32Le(buf: ByteBuffer, value: Int) {
+            buf.put((value and 0xFF).toByte())
+            buf.put(((value ushr 8) and 0xFF).toByte())
+            buf.put(((value ushr 16) and 0xFF).toByte())
+            buf.put(((value ushr 24) and 0xFF).toByte())
+        }
+
+        private fun readInt16Le(buf: ByteBuffer): Int {
+            val b0 = buf.get().toInt() and 0xFF
+            val b1 = buf.get().toInt()
+            return (b1 shl 8) or b0
+        }
+
+        private fun writeInt16Le(buf: ByteBuffer, value: Int) {
+            val clamped = value.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            buf.put((clamped and 0xFF).toByte())
+            buf.put(((clamped ushr 8) and 0xFF).toByte())
         }
 
         override fun queueInput(inputBuffer: ByteBuffer) {
@@ -2191,17 +2314,74 @@ class PlayerViewModel(application: Application) :
                 outBuffer.flip()
                 return
             }
-            while (inputBuffer.remaining() >= 4) {
-                val leftSample = (inputBuffer.short.toFloat() * lGain)
-                    .toInt()
-                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                    .toShort()
-                val rightSample = (inputBuffer.short.toFloat() * rGain)
-                    .toInt()
-                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                    .toShort()
-                outBuffer.putShort(leftSample)
-                outBuffer.putShort(rightSample)
+
+            val ch = inputAudioFormat.channelCount
+            val enc = inputAudioFormat.encoding
+            val monoGain = ((lGain + rGain) * 0.5f).coerceIn(0f, 1.5f)
+
+            when {
+                ch == 2 && enc == C.ENCODING_PCM_16BIT -> {
+                    while (inputBuffer.remaining() >= 4) {
+                        val l = (readInt16Le(inputBuffer).toFloat() * lGain).toInt()
+                        val r = (readInt16Le(inputBuffer).toFloat() * rGain).toInt()
+                        writeInt16Le(outBuffer, l)
+                        writeInt16Le(outBuffer, r)
+                    }
+                }
+                ch == 1 && enc == C.ENCODING_PCM_16BIT -> {
+                    while (inputBuffer.remaining() >= 2) {
+                        val s = (readInt16Le(inputBuffer).toFloat() * monoGain).toInt()
+                        writeInt16Le(outBuffer, s)
+                    }
+                }
+                ch == 2 && enc == C.ENCODING_PCM_24BIT -> {
+                    while (inputBuffer.remaining() >= 6) {
+                        val l = (readSample24Le(inputBuffer).toDouble() * lGain).toLong()
+                            .coerceIn(-8_388_608L, 8_388_607L).toInt()
+                        val r = (readSample24Le(inputBuffer).toDouble() * rGain).toLong()
+                            .coerceIn(-8_388_608L, 8_388_607L).toInt()
+                        writeSample24Le(outBuffer, l)
+                        writeSample24Le(outBuffer, r)
+                    }
+                }
+                ch == 1 && enc == C.ENCODING_PCM_24BIT -> {
+                    while (inputBuffer.remaining() >= 3) {
+                        val s = (readSample24Le(inputBuffer).toDouble() * monoGain).toLong()
+                            .coerceIn(-8_388_608L, 8_388_607L).toInt()
+                        writeSample24Le(outBuffer, s)
+                    }
+                }
+                ch == 2 && enc == C.ENCODING_PCM_32BIT -> {
+                    while (inputBuffer.remaining() >= 8) {
+                        val l = (readInt32Le(inputBuffer).toDouble() * lGain).toLong()
+                            .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+                        val r = (readInt32Le(inputBuffer).toDouble() * rGain).toLong()
+                            .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+                        writeInt32Le(outBuffer, l)
+                        writeInt32Le(outBuffer, r)
+                    }
+                }
+                ch == 1 && enc == C.ENCODING_PCM_32BIT -> {
+                    while (inputBuffer.remaining() >= 4) {
+                        val s = (readInt32Le(inputBuffer).toDouble() * monoGain).toLong()
+                            .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+                        writeInt32Le(outBuffer, s)
+                    }
+                }
+                ch == 2 && enc == C.ENCODING_PCM_FLOAT -> {
+                    while (inputBuffer.remaining() >= 8) {
+                        val lf = Float.fromBits(readInt32Le(inputBuffer)) * lGain
+                        val rf = Float.fromBits(readInt32Le(inputBuffer)) * rGain
+                        writeInt32Le(outBuffer, lf.toBits())
+                        writeInt32Le(outBuffer, rf.toBits())
+                    }
+                }
+                ch == 1 && enc == C.ENCODING_PCM_FLOAT -> {
+                    while (inputBuffer.remaining() >= 4) {
+                        val sf = Float.fromBits(readInt32Le(inputBuffer)) * monoGain
+                        writeInt32Le(outBuffer, sf.toBits())
+                    }
+                }
             }
             if (inputBuffer.hasRemaining()) {
                 outBuffer.put(inputBuffer)
@@ -2245,17 +2425,17 @@ class PlayerViewModel(application: Application) :
                 existingExo.stop()
                 existingExo.clearMediaItems()
                 existingExo.setMediaItem(Media3MediaItem.fromUri(sourceUri))
-                existingExo.playbackParameters = PlaybackParameters(
-                    _playbackSpeed.value.coerceIn(0.25f, 4.0f),
-                    _playbackPitch.value.coerceIn(0.5f, 2.0f)
-                )
                 existingExo.prepare()
                 existingExo.playWhenReady = true
                 _nowPlaying.value = item
                 _isPlaying.value = true
                 _isDjCrossfadingNow.value = false
                 applyChannelVolumeMultiplier(1.0f)
+                applySpeedAndPitch(forceApply = true)
+                applyLoudnessBoost()
+                applyHardwareEqualizerAndBass()
                 syncMediaNotification()
+                startProgressTracker()
                 return
             }
 
@@ -2356,6 +2536,9 @@ class PlayerViewModel(application: Application) :
                                 if (reqSeek > 0L) {
                                     exo.seekTo(reqSeek)
                                     _playbackPosition.value = reqSeek
+                                } else if (reqSeek == 0L) {
+                                    exo.seekTo(0L)
+                                    _playbackPosition.value = 0L
                                 } else if (reqSeek < 0L && currentTrack.duration > 15_000L) {
                                     val genAtReady = activeBgExoSessionGen
                                     viewModelScope.launch {
@@ -2414,7 +2597,7 @@ class PlayerViewModel(application: Application) :
                         startProgressTracker()
                     }
                     syncMediaNotification()
-                    HybridSyncMusicEngine.publishHostPlaybackState(
+                    publishHostSyncIfAllowed(
                         track = currentTrack,
                         isPlaying = isPlayingNow,
                         positionMs = exo.currentPosition.coerceAtLeast(0L),
@@ -2554,6 +2737,17 @@ class PlayerViewModel(application: Application) :
     }
 
     fun moveTrackInMusicQueue(fromIndex: Int, toIndex: Int) {
+        val customActive = _activeAudioQueue.value
+        val currentNow = _nowPlaying.value
+        if (customActive.isNotEmpty() && (currentNow == null || customActive.any { it.id == currentNow.id })) {
+            val mutableCustom = customActive.toMutableList()
+            if (fromIndex in mutableCustom.indices && toIndex in mutableCustom.indices && fromIndex != toIndex) {
+                val moved = mutableCustom.removeAt(fromIndex)
+                mutableCustom.add(toIndex, moved)
+                _activeAudioQueue.value = mutableCustom
+            }
+            return
+        }
         val currentList = _musicItems.value.toMutableList()
         if (fromIndex in currentList.indices && toIndex in currentList.indices && fromIndex != toIndex) {
             val moved = currentList.removeAt(fromIndex)
@@ -2591,8 +2785,21 @@ class PlayerViewModel(application: Application) :
             if (playableVault.isNotEmpty()) return playableVault
             return listOfNotNull(current)
         }
+        val ctx = getApplication<Application>()
+        val delIds = synchronized(optimisticDeletedIds) { optimisticDeletedIds.toSet() }
+        val delPaths = synchronized(optimisticDeletedPaths) { optimisticDeletedPaths.toSet() }
+        val customQueue = _activeAudioQueue.value.filter { item ->
+            item.id !in privIds &&
+                !isVaultTrackedItem(item) &&
+                item.id !in delIds &&
+                (item.path.isBlank() || item.path !in delPaths) &&
+                !PermanentDeleteHelper.isHiddenByTrash(ctx, item.id, item.path)
+        }
+        if (customQueue.isNotEmpty() && (current == null || customQueue.any { it.id == current.id })) {
+            return customQueue
+        }
         val base = if (current?.isVideo == true) {
-            (_videoItems.value + _musicItems.value).distinctBy { it.id }
+            _videoItems.value.ifEmpty { _musicItems.value }
         } else {
             _musicItems.value.ifEmpty { _videoItems.value }
         }
@@ -2621,7 +2828,7 @@ class PlayerViewModel(application: Application) :
         }
     }
 
-    fun toggleShuffleMode() {
+    fun toggleShuffleMode(): Boolean {
         restoreSnapshotTrackSynchronouslyIfNeeded()
         val next = !_isShuffleMode.value
         _isShuffleMode.value = next
@@ -2633,15 +2840,17 @@ class PlayerViewModel(application: Application) :
         }
         mascotStateMachine.dispatch(MascotPlaybackEvent.ShuffleToggled(next))
         syncMediaNotification()
+        return next
     }
 
-    fun cycleRepeatMode() {
+    fun cycleRepeatMode(): Int {
         restoreSnapshotTrackSynchronouslyIfNeeded()
         val next = (_repeatMode.value + 1) % 3
         _repeatMode.value = next
         prefs.edit().putInt("music_repeat_mode", next).apply()
         mascotStateMachine.dispatch(MascotPlaybackEvent.RepeatCycled(next))
         syncMediaNotification()
+        return next
     }
 
     private fun pauseMusicInternal(abandonFocus: Boolean = true) {
@@ -2669,7 +2878,7 @@ class PlayerViewModel(application: Application) :
                         }
                     }
                     syncMediaNotification()
-                    HybridSyncMusicEngine.publishHostPlaybackState(
+                    publishHostSyncIfAllowed(
                         track = _nowPlaying.value,
                         isPlaying = false,
                         positionMs = pausedPos,
@@ -2712,7 +2921,7 @@ class PlayerViewModel(application: Application) :
                     }
                 }
                 syncMediaNotification()
-                HybridSyncMusicEngine.publishHostPlaybackState(
+                publishHostSyncIfAllowed(
                     track = _nowPlaying.value,
                     isPlaying = false,
                     positionMs = pausedPos,
@@ -2756,7 +2965,7 @@ class PlayerViewModel(application: Application) :
                 applySpeedAndPitch(forceApply = true)
                 startProgressTracker()
                 syncMediaNotification()
-                HybridSyncMusicEngine.publishHostPlaybackState(
+                publishHostSyncIfAllowed(
                     track = _nowPlaying.value,
                     isPlaying = true,
                     positionMs = exo.currentPosition.coerceAtLeast(0L),
@@ -2791,7 +3000,7 @@ class PlayerViewModel(application: Application) :
                 applySpeedAndPitch(forceApply = true)
                 startProgressTracker()
                 syncMediaNotification()
-                HybridSyncMusicEngine.publishHostPlaybackState(
+                publishHostSyncIfAllowed(
                     track = _nowPlaying.value,
                     isPlaying = true,
                     positionMs = _playbackPosition.value,
@@ -2845,7 +3054,7 @@ class PlayerViewModel(application: Application) :
             }
         }
         syncMediaNotification()
-        HybridSyncMusicEngine.publishHostPlaybackState(
+        publishHostSyncIfAllowed(
             track = _nowPlaying.value,
             isPlaying = _isPlaying.value,
             positionMs = clamped,
@@ -2870,7 +3079,7 @@ class PlayerViewModel(application: Application) :
         if (_nowPlaying.value != null) {
             syncMediaNotification()
         }
-        HybridSyncMusicEngine.publishHostPlaybackState(
+        publishHostSyncIfAllowed(
             track = _nowPlaying.value,
             isPlaying = _isPlaying.value,
             positionMs = _playbackPosition.value,
@@ -2997,6 +3206,39 @@ class PlayerViewModel(application: Application) :
         }
     }
 
+    private fun stopPlaybackAtQueueEnd() {
+        progressJob?.cancel()
+        _isPlaying.value = false
+        _isDjCrossfadingNow.value = false
+        _playbackPosition.value = 0L
+        try {
+            bgExoPlayer?.let { exo ->
+                exo.playWhenReady = false
+                exo.pause()
+                exo.seekTo(0L)
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            mediaPlayer?.let { mp ->
+                if (mp.isPlaying) mp.pause()
+                if (isMediaPlayerPrepared) mp.seekTo(0)
+            }
+        } catch (_: Exception) {
+        }
+        applyChannelVolumeMultiplier(1.0f)
+        applySpeedAndPitch(tempSpeedMultiplier = 1.0f, forceApply = true)
+        abandonSystemAudioFocus()
+        mascotStateMachine.dispatch(MascotPlaybackEvent.Stopped)
+        syncMediaNotification()
+        publishHostSyncIfAllowed(
+            track = _nowPlaying.value,
+            isPlaying = false,
+            positionMs = 0L,
+            speed = _playbackSpeed.value
+        )
+    }
+
     fun playNext(fromAutoCompletion: Boolean = false) {
         MediaNotificationHelper.isSessionStoppedByUser = false
         val restoredFallback = if (_nowPlaying.value == null) restoreSnapshotTrackSynchronouslyIfNeeded() else null
@@ -3010,10 +3252,10 @@ class PlayerViewModel(application: Application) :
         }
         val current = _nowPlaying.value ?: restoredFallback
 
-        // Repeat One mode: replay current song when track finishes naturally
+        // Repeat One mode: replay current song cleanly from 00:00 when track finishes naturally
         if (fromAutoCompletion && _repeatMode.value == 2 && current != null) {
             mascotStateMachine.dispatch(MascotPlaybackEvent.RepeatCycled(2))
-            playMusic(current, recordHistory = false, emitMascotPlayEvent = false)
+            playMusic(current, recordHistory = false, initialSeekMs = 0L, emitMascotPlayEvent = false)
             return
         }
 
@@ -3025,9 +3267,8 @@ class PlayerViewModel(application: Application) :
 
             if (unplayedShuffleIds.isEmpty()) {
                 if (fromAutoCompletion && _repeatMode.value == 0) {
-                    // Order mode finished all tracks in deck
-                    mascotStateMachine.dispatch(MascotPlaybackEvent.Stopped)
-                    syncMediaNotification()
+                    // Order mode finished all tracks in shuffle deck
+                    stopPlaybackAtQueueEnd()
                     return
                 }
                 refillShuffleDeck(currentList, current?.id)
@@ -3049,8 +3290,7 @@ class PlayerViewModel(application: Application) :
         } else {
             if (fromAutoCompletion && _repeatMode.value == 0) {
                 // Stop at end of list when Repeat is Off (Order Mode)
-                mascotStateMachine.dispatch(MascotPlaybackEvent.Stopped)
-                syncMediaNotification()
+                stopPlaybackAtQueueEnd()
             } else {
                 mascotStateMachine.dispatch(MascotPlaybackEvent.SkipNext)
                 playMusic(currentList.first(), recordHistory = true, emitMascotPlayEvent = false)
@@ -3062,10 +3302,33 @@ class PlayerViewModel(application: Application) :
         MediaNotificationHelper.isSessionStoppedByUser = false
         val restoredFallback = if (_nowPlaying.value == null) restoreSnapshotTrackSynchronouslyIfNeeded() else null
         val currentList = getActiveAudioPool()
+        val current = _nowPlaying.value ?: restoredFallback
+
+        // Standard audio player rule: if played past 3.5 seconds, Previous restarts current track from 00:00
+        val currentPosMs = try {
+            bgExoPlayer?.currentPosition
+                ?: mediaPlayer?.takeIf { isMediaPlayerPrepared }?.currentPosition?.toLong()
+                ?: _playbackPosition.value
+        } catch (_: Exception) {
+            _playbackPosition.value
+        }.coerceAtLeast(0L)
+        if (current != null && currentPosMs > 3_500L) {
+            mascotStateMachine.dispatch(MascotPlaybackEvent.SkipPrevious)
+            if (bgExoPlayer == null && mediaPlayer == null) {
+                playMusic(current, recordHistory = false, initialSeekMs = 0L, emitMascotPlayEvent = false)
+            } else {
+                seekTo(0L)
+                if (!_isPlaying.value) {
+                    resumeMusicInternal()
+                }
+            }
+            return
+        }
+
         if (currentList.isEmpty()) {
             if (restoredFallback != null && restoredFallback.path.isNotBlank()) {
                 mascotStateMachine.dispatch(MascotPlaybackEvent.SkipPrevious)
-                playMusic(restoredFallback, recordHistory = false, emitMascotPlayEvent = false)
+                playMusic(restoredFallback, recordHistory = false, initialSeekMs = 0L, emitMascotPlayEvent = false)
             }
             return
         }
@@ -3073,19 +3336,22 @@ class PlayerViewModel(application: Application) :
         while (playedHistoryIds.isNotEmpty()) {
             val prevId = playedHistoryIds.removeLast()
             val prevItem = currentList.firstOrNull { it.id == prevId }
-            if (prevItem != null && prevItem.id != _nowPlaying.value?.id) {
+            if (prevItem != null && prevItem.id != current?.id) {
                 mascotStateMachine.dispatch(MascotPlaybackEvent.SkipPrevious)
-                playMusic(prevItem, recordHistory = false, emitMascotPlayEvent = false)
+                playMusic(prevItem, recordHistory = false, initialSeekMs = 0L, emitMascotPlayEvent = false)
                 return
             }
         }
 
-        val currentIndex = currentList.indexOfFirst { it.id == _nowPlaying.value?.id }
+        val currentIndex = currentList.indexOfFirst { it.id == current?.id }
         mascotStateMachine.dispatch(MascotPlaybackEvent.SkipPrevious)
         if (currentIndex > 0) {
-            playMusic(currentList[currentIndex - 1], recordHistory = false, emitMascotPlayEvent = false)
+            playMusic(currentList[currentIndex - 1], recordHistory = false, initialSeekMs = 0L, emitMascotPlayEvent = false)
+        } else if (_repeatMode.value == 0) {
+            // In Repeat OFF / Order mode, Track #1 stays on Track #1 and restarts cleanly from 00:00
+            playMusic(currentList.first(), recordHistory = false, initialSeekMs = 0L, emitMascotPlayEvent = false)
         } else {
-            playMusic(currentList.last(), recordHistory = false, emitMascotPlayEvent = false)
+            playMusic(currentList.last(), recordHistory = false, initialSeekMs = 0L, emitMascotPlayEvent = false)
         }
     }
 
@@ -3134,6 +3400,7 @@ class PlayerViewModel(application: Application) :
                 } else if (_isDjCrossfadingNow.value) {
                     _isDjCrossfadingNow.value = false
                     applyChannelVolumeMultiplier(1.0f)
+                    applySpeedAndPitch(tempSpeedMultiplier = 1.0f, forceApply = true)
                 }
 
                 // Check A-B Repeat loop
@@ -3484,7 +3751,7 @@ class PlayerViewModel(application: Application) :
     fun setupVaultPin(pin: String) {
         viewModelScope.launch {
             val ctx = getApplication<Application>()
-            val pinHash = SecurityDefenseEngine.hashPinSha256(pin)
+            val pinHash = SecurityDefenseEngine.hashCredentialPbkdf2(pin)
             repository.setVaultPin(pinHash)
             val resolvedType = if (pin.length == 6) VaultLockType.PIN_6 else VaultLockType.PIN_4
             VaultSecurityPrefs.setLockType(ctx, resolvedType)
@@ -3557,11 +3824,18 @@ class PlayerViewModel(application: Application) :
             onResult(true)
             return
         }
-        val sha256Hash = SecurityDefenseEngine.hashPinSha256(pin)
-        val legacyHash = pin.hashCode().toString()
         viewModelScope.launch {
             val storedHash = repository.getVaultPinHash()
-            if (storedHash != null && (storedHash == sha256Hash || storedHash == legacyHash)) {
+            val matched = SecurityDefenseEngine.verifyCredential(
+                raw = pin,
+                storedHash = storedHash,
+                legacySaltedSha256Input = pin,
+                legacyPlainHashInput = pin
+            )
+            if (matched) {
+                if (!SecurityDefenseEngine.isModernCredentialHash(storedHash)) {
+                    runCatching { repository.setVaultPin(SecurityDefenseEngine.hashCredentialPbkdf2(pin)) }
+                }
                 SecurityDefenseEngine.resetFailedPinAttempts(ctx)
                 _vaultLockoutSeconds.value = 0
                 _isDecoyVault.value = false
@@ -3859,11 +4133,17 @@ class PlayerViewModel(application: Application) :
         }
 
         viewModelScope.launch(Dispatchers.IO) {
-            val unlockedFromManifest = runCatching {
-                VaultCryptoStorageEngine.unlockEntriesFromVault(app, idsToUnlock)
-            }.getOrDefault(0)
             runCatching {
-                repository.decryptBatchFromVault(idsToUnlock)
+                VaultCryptoStorageEngine.unlockEntriesFromVault(app, idsToUnlock)
+            }
+            val stillInManifestIds = runCatching {
+                VaultCryptoStorageEngine.getManifestEntries(app).map { it.id }.toSet()
+            }.getOrDefault(emptySet())
+            val actuallyUnlockedIds = idsToUnlock.filterNot { it in stillInManifestIds }
+            runCatching {
+                if (actuallyUnlockedIds.isNotEmpty()) {
+                    repository.decryptBatchFromVault(actuallyUnlockedIds)
+                }
                 idsToUnlock.forEach { pendingVaultLocks.remove(it) }
                 refreshVaultManifestSnapshot()
                 val synced = repository.getPrivateIdsSnapshot().toMutableSet()
@@ -3876,7 +4156,7 @@ class PlayerViewModel(application: Application) :
             withContext(Dispatchers.Main) {
                 recomputeFilteredMediaLists()
                 loadMedia(forceRefresh = true)
-                onDone(maxOf(unlockedFromManifest, idsToUnlock.size))
+                onDone(actuallyUnlockedIds.size)
             }
         }
     }
@@ -3902,7 +4182,7 @@ class PlayerViewModel(application: Application) :
             }
             if (legacyTargets.isNotEmpty()) {
                 runCatching { repository.decryptBatchFromVault(legacyTargets.map { it.id }) }
-                PermanentDeleteHelper.moveBatchToRecycleBin(app, legacyTargets)
+                PermanentDeleteHelper.moveBatchToRecycleBin(app, legacyTargets.map { it.copy(isPrivate = true) })
                 movedCount += legacyTargets.size
             }
             refreshVaultManifestSnapshot()
@@ -3912,6 +4192,42 @@ class PlayerViewModel(application: Application) :
             withContext(Dispatchers.Main) {
                 recomputeFilteredMediaLists()
                 onDone(movedCount)
+            }
+        }
+    }
+
+    fun restoreVaultTrashItems(items: List<MediaItem>, onDone: (Int) -> Unit = {}) {
+        if (items.isEmpty()) {
+            onDone(0)
+            return
+        }
+        val app = getApplication<Application>()
+        val ids = items.map { it.id }.distinct()
+        viewModelScope.launch(Dispatchers.IO) {
+            val restored = VaultCryptoStorageEngine.restoreVaultTrashEntries(app, ids)
+            refreshVaultManifestSnapshot()
+            val synced = repository.getPrivateIdsSnapshot().toMutableSet()
+            VaultCryptoStorageEngine.getManifestEntries(app).forEach { synced.add(it.id) }
+            _privateVaultIds.value = synced
+            withContext(Dispatchers.Main) {
+                recomputeFilteredMediaLists()
+                onDone(restored)
+            }
+        }
+    }
+
+    fun deleteVaultTrashItemsPermanently(items: List<MediaItem>, onDone: (Int) -> Unit = {}) {
+        if (items.isEmpty()) {
+            onDone(0)
+            return
+        }
+        val app = getApplication<Application>()
+        val ids = items.map { it.id }.distinct()
+        viewModelScope.launch(Dispatchers.IO) {
+            val deleted = VaultCryptoStorageEngine.deleteVaultTrashEntriesPermanently(app, ids)
+            refreshVaultManifestSnapshot()
+            withContext(Dispatchers.Main) {
+                onDone(deleted)
             }
         }
     }
@@ -3993,7 +4309,7 @@ class PlayerViewModel(application: Application) :
         val cleanQ = question.trim()
         val cleanA = answer.trim().lowercase()
         if (cleanQ.isBlank() || cleanA.isBlank()) return
-        val hashedAnswer = SecurityDefenseEngine.hashPinSha256("vault_qa_$cleanA")
+        val hashedAnswer = SecurityDefenseEngine.hashCredentialPbkdf2("vault_qa_$cleanA")
         prefs.edit()
             .putString("vault_recovery_question_v1", cleanQ)
             .putString("vault_recovery_answer_hash_v1", hashedAnswer)
@@ -4011,8 +4327,19 @@ class PlayerViewModel(application: Application) :
         val storedHash = prefs.getString("vault_recovery_answer_hash_v1", "") ?: ""
         if (storedHash.isBlank()) return false
         val cleanA = answer.trim().lowercase()
-        val candidate = SecurityDefenseEngine.hashPinSha256("vault_qa_$cleanA")
-        return candidate == storedHash
+        val payload = "vault_qa_$cleanA"
+        val matched = SecurityDefenseEngine.verifyCredential(
+            raw = payload,
+            storedHash = storedHash,
+            legacySaltedSha256Input = payload,
+            legacyPlainHashInput = null
+        )
+        if (matched && !SecurityDefenseEngine.isModernCredentialHash(storedHash)) {
+            prefs.edit()
+                .putString("vault_recovery_answer_hash_v1", SecurityDefenseEngine.hashCredentialPbkdf2(payload))
+                .apply()
+        }
+        return matched
     }
 
     fun changeVaultPin(currentPin: String, newPin: String, onResult: (Boolean) -> Unit) {
@@ -4021,12 +4348,16 @@ class PlayerViewModel(application: Application) :
             onResult(false)
             return
         }
-        val sha256Hash = SecurityDefenseEngine.hashPinSha256(currentPin)
-        val legacyHash = currentPin.hashCode().toString()
         viewModelScope.launch {
             val storedHash = repository.getVaultPinHash()
-            if (storedHash == sha256Hash || storedHash == legacyHash) {
-                val nextHash = SecurityDefenseEngine.hashPinSha256(newPin)
+            val matched = SecurityDefenseEngine.verifyCredential(
+                raw = currentPin,
+                storedHash = storedHash,
+                legacySaltedSha256Input = currentPin,
+                legacyPlainHashInput = currentPin
+            )
+            if (matched) {
+                val nextHash = SecurityDefenseEngine.hashCredentialPbkdf2(newPin)
                 repository.setVaultPin(nextHash)
                 val resolvedType = if (newPin.length == 6) VaultLockType.PIN_6 else VaultLockType.PIN_4
                 VaultSecurityPrefs.setLockType(ctx, resolvedType)
@@ -4044,7 +4375,7 @@ class PlayerViewModel(application: Application) :
         val ctx = getApplication<Application>()
         if (newPin.length !in listOf(4, 6) || !newPin.all { it.isDigit() } || VaultSecurityPrefs.isCustomOrDefaultDecoyPin(ctx, newPin)) return
         viewModelScope.launch {
-            val pinHash = SecurityDefenseEngine.hashPinSha256(newPin)
+            val pinHash = SecurityDefenseEngine.hashCredentialPbkdf2(newPin)
             repository.setVaultPin(pinHash)
             val resolvedType = if (newPin.length == 6) VaultLockType.PIN_6 else VaultLockType.PIN_4
             VaultSecurityPrefs.setLockType(ctx, resolvedType)

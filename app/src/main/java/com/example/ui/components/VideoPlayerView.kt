@@ -406,6 +406,7 @@ fun VideoPlayerView(
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val prefs = remember { context.getSharedPreferences("HYBRID_PLAYER_PREFS", Context.MODE_PRIVATE) }
+    val isSimpleMode = SimpleModeUiState.isEnabled
 
     var exoPlayerRef by remember { mutableStateOf<ExoPlayer?>(null) }
     var videoViewRef by remember { mutableStateOf<FullScreenStudioVideoView?>(null) }
@@ -1239,9 +1240,34 @@ fun VideoPlayerView(
         }
     }
 
+    // Re-enforce hidden system bars if OS/OEM temporarily re-surfaces the 3-button nav bar while HUD is hidden
+    DisposableEffect(hostView) {
+        var lastRehideMs = 0L
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(hostView) { v, insets ->
+            val navVisible = insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
+            if (navVisible && (!latestShowControls || latestIsScreenLocked) && !latestAnyOverlayDialogOpen) {
+                val now = System.currentTimeMillis()
+                if (now - lastRehideMs > 180L) {
+                    lastRehideMs = now
+                    v.post {
+                        if (!latestShowControls || latestIsScreenLocked) {
+                            applyNavAndStatusBarPolicy()
+                        }
+                    }
+                }
+            }
+            androidx.core.view.ViewCompat.onApplyWindowInsets(v, insets)
+        }
+        onDispose {
+            runCatching {
+                androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(hostView, null)
+            }
+        }
+    }
+
     // Auto-Hide Controls Timer: 2.2s minimal hide when screen locked, 10s when unlocked (pauses while tool dialogs are open)
     LaunchedEffect(showControls, lastInteractionTime, isPlaying, isScreenLocked, isAnyOverlayDialogOpen) {
-        if (showControls && (isPlaying || isScreenLocked) && !isAnyOverlayDialogOpen) {
+        if (showControls && !isAnyOverlayDialogOpen) {
             val hideTimeoutMs = if (isScreenLocked) 2_200L else CONTROLS_AUTO_HIDE_DELAY_MS
             delay(hideTimeoutMs)
             if (System.currentTimeMillis() - lastInteractionTime >= hideTimeoutMs && !isAnyOverlayDialogOpen) {
@@ -1258,7 +1284,15 @@ fun VideoPlayerView(
             overlayOpen = isAnyOverlayDialogOpen
         )
         if (!showControls || isScreenLocked || isGestureNavMode) {
+            delay(60L)
+            if (!latestShowControls || latestIsScreenLocked || isGestureNavMode) {
+                applyNavAndStatusBarPolicy()
+            }
             delay(180L)
+            if (!latestShowControls || latestIsScreenLocked || isGestureNavMode) {
+                applyNavAndStatusBarPolicy()
+            }
+            delay(320L)
             if (!latestShowControls || latestIsScreenLocked || isGestureNavMode) {
                 applyNavAndStatusBarPolicy()
             }
@@ -3211,7 +3245,7 @@ fun VideoPlayerView(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .clickable {
                                     val next = ((Math.round((playbackSpeed - 0.25f) * 4f) / 4f)).coerceIn(0.25f, 8.0f)
@@ -3260,7 +3294,7 @@ fun VideoPlayerView(
 
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .clickable {
                                     val next = ((Math.round((playbackSpeed + 0.25f) * 4f) / 4f)).coerceIn(0.25f, 8.0f)
@@ -4098,7 +4132,7 @@ fun VideoPlayerView(
                         onOpenQueueSheet = { showQueueDialog = true },
                         onOpenProControlSheet = { showThreeDotSheet = true },
                         isProToolsOpen = showThreeDotSheet,
-                        accentColor = Color.White
+                        accentColor = if (isSimpleMode) SimpleModeUiState.accentColor() else Color.White
                     )
 
                     Spacer(modifier = Modifier.height(5.dp))
@@ -4258,12 +4292,12 @@ fun VideoPlayerView(
                     )
             ) {
                 val isCompactSheetHeight = maxHeight < 520.dp
-                val portraitTopPad = if (isCompactSheetHeight) 10.dp else 44.dp
-                val portraitBottomPad = if (isCompactSheetHeight) 28.dp else 84.dp
-                val portraitMaxScrollHeight = (maxHeight - if (isCompactSheetHeight) 104.dp else 224.dp)
-                    .coerceIn(180.dp, 420.dp)
-                val landscapeTopPad = if (maxHeight < 420.dp) 6.dp else 10.dp
-                val landscapeBottomPad = if (maxHeight < 420.dp) 22.dp else 30.dp
+                val portraitTopPad = if (isCompactSheetHeight) 6.dp else 12.dp
+                val portraitBottomPad = if (isCompactSheetHeight) 10.dp else 18.dp
+                val portraitMaxScrollHeight = (maxHeight - if (isCompactSheetHeight) 74.dp else 118.dp)
+                    .coerceIn(220.dp, 540.dp)
+                val landscapeTopPad = if (maxHeight < 420.dp) 4.dp else 8.dp
+                val landscapeBottomPad = if (maxHeight < 420.dp) 12.dp else 18.dp
 
                 val panelShape = if (isCurrentlyLandscape) {
                     RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 0.dp, bottomEnd = 0.dp)
@@ -4325,8 +4359,11 @@ fun VideoPlayerView(
                                 onClick = {}
                             ),
                         shape = panelShape,
-                        color = Color(0x52060A12),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.52f)),
+                        color = if (isSimpleMode) SimpleModeUiState.surfaceColor().copy(alpha = 0.96f) else Color(0x52060A12),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSimpleMode) SimpleModeUiState.dividerColor() else Color.White.copy(alpha = 0.52f)
+                        ),
                         shadowElevation = 0.dp
                     ) {
                         Column(
@@ -4412,8 +4449,12 @@ fun VideoPlayerView(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(Color(0x3405080F))
-                                        .border(0.9.dp, Color.White.copy(alpha = 0.34f), RoundedCornerShape(12.dp))
+                                        .background(if (isSimpleMode) SimpleModeUiState.elevatedSurfaceColor() else Color(0x3405080F))
+                                        .border(
+                                            0.9.dp,
+                                            if (isSimpleMode) SimpleModeUiState.dividerColor() else Color.White.copy(alpha = 0.34f),
+                                            RoundedCornerShape(12.dp)
+                                        )
                                         .padding(horizontal = 8.dp, vertical = 6.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
@@ -6220,8 +6261,11 @@ private fun PlayerInlineGlassOverlay(
                         onClick = {}
                     ),
                     shape = panelShape,
-                    color = Color(0x52060A12),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.52f)),
+                    color = if (SimpleModeUiState.isEnabled) SimpleModeUiState.surfaceColor().copy(alpha = 0.96f) else Color(0x52060A12),
+                    border = BorderStroke(
+                        1.dp,
+                        if (SimpleModeUiState.isEnabled) SimpleModeUiState.dividerColor() else Color.White.copy(alpha = 0.52f)
+                    ),
                     shadowElevation = 0.dp
                 ) {
                     Column(
@@ -6290,13 +6334,16 @@ private fun CinemaHudCircleButton(
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
+        val isSimpleHud = SimpleModeUiState.isEnabled
+        val resolvedActiveAccent = if (isSimpleHud) SimpleModeUiState.accentColor() else accentColor
         Box(
             modifier = Modifier
                 .size(visualSize)
                 .clip(CircleShape)
                 .background(
                     when {
-                        active -> accentColor.copy(alpha = 0.34f)
+                        active -> resolvedActiveAccent.copy(alpha = if (isSimpleHud) 0.24f else 0.34f)
+                        isSimpleHud -> SimpleModeUiState.surfaceColor().copy(alpha = 0.92f)
                         emphasized -> Color(0x46060A12)
                         else -> Color(0x38060A12)
                     }
@@ -6304,7 +6351,8 @@ private fun CinemaHudCircleButton(
                 .border(
                     borderWidth,
                     when {
-                        active -> Color.White
+                        active -> if (isSimpleHud) resolvedActiveAccent else Color.White
+                        isSimpleHud -> SimpleModeUiState.dividerColor()
                         emphasized -> Color.White.copy(alpha = 0.62f)
                         else -> Color.White.copy(alpha = 0.38f)
                     },
@@ -6383,13 +6431,16 @@ private fun CinemaSeekBar(
             )
         }
 
-        // Active crisp white progress line
+        val isSimpleSeek = SimpleModeUiState.isEnabled
+        val seekAccent = if (isSimpleSeek) SimpleModeUiState.accentColor() else Color.White
+
+        // Active crisp progress line
         Box(
             modifier = Modifier
                 .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
                 .height(barHeight)
                 .clip(RoundedCornerShape(50))
-                .background(Color.White)
+                .background(seekAccent)
         )
 
         // Glowing circular thumb
@@ -6398,7 +6449,7 @@ private fun CinemaSeekBar(
                 .offset(x = (trackWidth * progressFraction.coerceIn(0f, 1f)).coerceAtLeast(0.dp))
                 .size(thumbSize)
                 .clip(CircleShape)
-                .background(Color.White)
+                .background(seekAccent)
                 .border(1.5.dp, Color(0x66000000), CircleShape)
         )
     }
@@ -6414,14 +6465,33 @@ private fun ProToolButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isSimpleTool = SimpleModeUiState.isEnabled
+    val resolvedAccent = if (isSimpleTool) SimpleModeUiState.accentColor() else accentColor
+    val cardBg = when {
+        isActive && isSimpleTool -> resolvedAccent.copy(alpha = 0.16f)
+        isActive -> accentColor.copy(alpha = 0.24f)
+        isSimpleTool -> SimpleModeUiState.elevatedSurfaceColor()
+        else -> Color(0x2A060A12)
+    }
+    val cardBorder = when {
+        isActive && isSimpleTool -> resolvedAccent.copy(alpha = 0.72f)
+        isActive -> accentColor.copy(alpha = 0.92f)
+        isSimpleTool -> SimpleModeUiState.dividerColor()
+        else -> accentColor.copy(alpha = 0.34f)
+    }
+    val iconTint = if (isSimpleTool) {
+        if (isActive) resolvedAccent else SimpleModeUiState.secondaryTextColor()
+    } else {
+        accentColor
+    }
     Row(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(if (isActive) accentColor.copy(alpha = 0.24f) else Color(0x2A060A12))
+            .background(cardBg)
             .border(
                 if (isActive) 1.2.dp else 0.9.dp,
-                if (isActive) accentColor.copy(alpha = 0.92f) else accentColor.copy(alpha = 0.34f),
+                cardBorder,
                 RoundedCornerShape(10.dp)
             )
             .clickable(onClick = onClick)
@@ -6432,14 +6502,14 @@ private fun ProToolButton(
             modifier = Modifier
                 .size(23.dp)
                 .clip(CircleShape)
-                .background(if (isActive) accentColor.copy(alpha = 0.34f) else accentColor.copy(alpha = 0.18f))
-                .border(0.9.dp, if (isActive) accentColor else accentColor.copy(alpha = 0.65f), CircleShape),
+                .background(if (isActive) iconTint.copy(alpha = 0.28f) else iconTint.copy(alpha = 0.14f))
+                .border(0.9.dp, if (isActive) iconTint else iconTint.copy(alpha = 0.55f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = title,
-                tint = accentColor,
+                tint = iconTint,
                 modifier = Modifier.size(13.dp)
             )
         }
@@ -6455,7 +6525,7 @@ private fun ProToolButton(
             )
             Text(
                 text = subtitle,
-                color = if (isActive) Color.White else Color.White.copy(alpha = 0.78f),
+                color = if (isActive) Color.White else if (isSimpleTool) SimpleModeUiState.secondaryTextColor() else Color.White.copy(alpha = 0.78f),
                 fontSize = 9.sp,
                 fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,

@@ -23,8 +23,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.LiquidGlassBox
 import com.example.ui.components.LiquidGlassIconOrb
+import com.example.ui.components.SimpleModeUiState
 import com.example.ui.theme.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -101,6 +103,9 @@ fun PdfReaderScreen(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val isSimpleMode = SimpleModeUiState.isEnabled
+    val pdfAccent = if (isSimpleMode) SimpleModeUiState.accentColor() else HybridCyan
+    val pdfMuted = if (isSimpleMode) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
 
     var pdfFiles by remember { mutableStateOf<List<DevicePdfItem>>(emptyList()) }
     var isScanning by remember { mutableStateOf(true) }
@@ -193,7 +198,7 @@ fun PdfReaderScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF060A12))
+            .background(if (isSimpleMode) SimpleModeUiState.bgColor() else Color(0xFF060A12))
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -230,7 +235,7 @@ fun PdfReaderScreen(
                             )
                             Text(
                                 text = "${pdfFiles.size} Real PDFs • 100% Full-Screen Engine",
-                                color = HybridCyan,
+                                color = pdfAccent,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -241,7 +246,7 @@ fun PdfReaderScreen(
                         LiquidGlassIconOrb(
                             icon = Icons.Default.Refresh,
                             contentDescription = "Rescan Device PDFs",
-                            tintColor = HybridEmerald,
+                            tintColor = if (isSimpleMode) SimpleModeUiState.accentColor() else HybridEmerald,
                             size = 38.dp,
                             iconSize = 19.dp,
                             onClick = {
@@ -256,7 +261,7 @@ fun PdfReaderScreen(
                         LiquidGlassIconOrb(
                             icon = Icons.Default.FolderOpen,
                             contentDescription = "Open Any PDF File",
-                            tintColor = HybridGold,
+                            tintColor = if (isSimpleMode) SimpleModeUiState.accentColor() else HybridGold,
                             size = 38.dp,
                             iconSize = 19.dp,
                             isActive = true,
@@ -270,8 +275,8 @@ fun PdfReaderScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Type or speak to search PDFs...", color = HybridTextSecondary, fontSize = 12.5.sp) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = HybridCyan) },
+                    placeholder = { Text("Type or speak to search PDFs...", color = pdfMuted, fontSize = 12.5.sp) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = pdfAccent) },
                     trailingIcon = {
                         com.example.helpers.VoiceAndTtsSearchBarActions(
                             currentQuery = searchQuery,
@@ -279,10 +284,18 @@ fun PdfReaderScreen(
                             matchingCount = filteredPdfs.size,
                             topMatchTitle = filteredPdfs.firstOrNull()?.title,
                             suggestedVoiceTerms = pdfFiles.take(6).map { it.title.substringBeforeLast('.') },
-                            accentColor = HybridCyan
+                            accentColor = pdfAccent
                         )
                     },
                     singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = pdfAccent,
+                        unfocusedBorderColor = if (isSimpleMode) SimpleModeUiState.dividerColor() else Color.White.copy(alpha = 0.24f),
+                        focusedContainerColor = if (isSimpleMode) SimpleModeUiState.surfaceColor() else Color.Transparent,
+                        unfocusedContainerColor = if (isSimpleMode) SimpleModeUiState.surfaceColor() else Color.Transparent
+                    ),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -290,7 +303,33 @@ fun PdfReaderScreen(
                 )
 
                 // Full-Screen LazyColumn of PDF Documents (weight(1f) guarantees 100% vertical fill!)
-                LazyColumn(
+                if (isScanning && pdfFiles.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = pdfAccent)
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text("Scanning PDFs...", color = pdfMuted, fontSize = 13.sp)
+                        }
+                    }
+                } else if (filteredPdfs.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (searchQuery.isNotBlank()) "No PDFs match \"$searchQuery\"" else "No PDFs found yet",
+                            color = pdfMuted,
+                            fontSize = 13.sp
+                        )
+                    }
+                } else LazyColumn(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -324,14 +363,18 @@ fun PdfReaderScreen(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(Color(0x33FF5252))
-                                        .border(1.dp, Color(0xFFFF5252), RoundedCornerShape(12.dp)),
+                                        .background(if (isSimpleMode) SimpleModeUiState.elevatedSurfaceColor() else Color(0x33FF5252))
+                                        .border(
+                                            1.dp,
+                                            if (isSimpleMode) SimpleModeUiState.dividerColor() else Color(0xFFFF5252),
+                                            RoundedCornerShape(12.dp)
+                                        ),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.PictureAsPdf,
                                         contentDescription = "PDF",
-                                        tint = Color(0xFFFF5252),
+                                        tint = if (isSimpleMode) Color(0xFFE57373) else Color(0xFFFF5252),
                                         modifier = Modifier.size(26.dp)
                                     )
                                 }
@@ -350,25 +393,30 @@ fun PdfReaderScreen(
                                     Spacer(modifier = Modifier.height(3.dp))
                                     Text(
                                         text = "${pdf.formattedSize} • ${pdf.formattedDate} • Full-Screen Ready",
-                                        color = HybridTextSecondary,
+                                        color = pdfMuted,
                                         fontSize = 12.sp
                                     )
                                 }
 
-                                LiquidGlassIconOrb(
-                                    icon = Icons.Default.OpenInFull,
-                                    contentDescription = "Read Full Screen",
-                                    tintColor = HybridEmerald,
-                                    size = 40.dp,
-                                    iconSize = 20.dp,
-                                    isActive = true,
-                                    onClick = {
-                                        zoomScale = 1f
-                                        panOffset = Offset.Zero
-                                        isFullScreenImmersed = false
-                                        activePdf = pdf
-                                    }
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background((if (isSimpleMode) SimpleModeUiState.accentColor() else HybridEmerald).copy(alpha = 0.16f))
+                                        .border(
+                                            1.dp,
+                                            (if (isSimpleMode) SimpleModeUiState.accentColor() else HybridEmerald).copy(alpha = 0.65f),
+                                            CircleShape
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.OpenInFull,
+                                        contentDescription = "Read Full Screen",
+                                        tint = if (isSimpleMode) SimpleModeUiState.accentColor() else HybridEmerald,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -486,8 +534,11 @@ private fun FullScreenPdfRendererView(
         modifier = Modifier
             .fillMaxSize()
             .background(
-                if (eyeCareMode == PdfEyeCareMode.NIGHT_DARK) Color(0xFF05070B)
-                else Color(0xFF101622)
+                when {
+                    eyeCareMode == PdfEyeCareMode.NIGHT_DARK -> Color(0xFF05070B)
+                    SimpleModeUiState.isEnabled -> SimpleModeUiState.bgColor()
+                    else -> Color(0xFF101622)
+                }
             )
             .pointerInput(Unit) {
                 detectTapGestures(
@@ -504,24 +555,53 @@ private fun FullScreenPdfRendererView(
                 )
             }
             .pointerInput(Unit) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val newScale = (latestZoomScale * zoom).coerceIn(1f, 4f)
-                    val newPan = if (newScale > 1.02f) {
-                        Offset(
-                            x = (latestPanOffset.x + pan.x).coerceIn(-900f, 900f),
-                            y = (latestPanOffset.y + pan.y).coerceIn(-1400f, 1400f)
-                        )
-                    } else {
-                        Offset.Zero
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.size >= 2) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val newScale = (latestZoomScale * zoomChange).coerceIn(1f, 4f)
+                            val maxPanX = (size.width * (newScale - 1f)) / 2f
+                            val maxPanY = (size.height * (newScale - 1f)) / 2f
+                            val newPan = if (newScale > 1.02f) {
+                                Offset(
+                                    x = (latestPanOffset.x + panChange.x).coerceIn(-maxPanX, maxPanX),
+                                    y = (latestPanOffset.y + panChange.y).coerceIn(-maxPanY, maxPanY)
+                                )
+                            } else {
+                                Offset.Zero
+                            }
+                            onUpdateZoomPan(newScale, newPan)
+                            pressed.forEach { it.consume() }
+                        } else if (pressed.size == 1 && latestZoomScale > 1.02f) {
+                            val change = pressed.first()
+                            val dx = change.position.x - change.previousPosition.x
+                            val dy = change.position.y - change.previousPosition.y
+                            if (kotlin.math.abs(dx) > 0.5f || kotlin.math.abs(dy) > 0.5f) {
+                                val maxPanX = (size.width * (latestZoomScale - 1f)) / 2f
+                                val maxPanY = (size.height * (latestZoomScale - 1f)) / 2f
+                                onUpdateZoomPan(
+                                    latestZoomScale,
+                                    Offset(
+                                        x = (latestPanOffset.x + dx).coerceIn(-maxPanX, maxPanX),
+                                        y = (latestPanOffset.y + dy).coerceIn(-maxPanY, maxPanY)
+                                    )
+                                )
+                                change.consume()
+                            }
+                        }
                     }
-                    onUpdateZoomPan(newScale, newPan)
                 }
             }
     ) {
+        val viewerAccent = if (SimpleModeUiState.isEnabled) SimpleModeUiState.accentColor() else HybridCyan
+        val viewerBarAccent = if (SimpleModeUiState.isEnabled) SimpleModeUiState.accentColor() else HybridEmerald
         if (isOpeningDoc) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = HybridCyan)
+                    CircularProgressIndicator(color = viewerAccent)
                     Spacer(modifier = Modifier.height(12.dp))
                     Text("Opening Full-Screen HD PDF Engine...", color = Color.White, fontWeight = FontWeight.Bold)
                 }
@@ -575,7 +655,7 @@ private fun FullScreenPdfRendererView(
                             )
                         } else {
                             CircularProgressIndicator(
-                                color = HybridCyan,
+                                color = viewerAccent,
                                 modifier = Modifier
                                     .padding(vertical = 120.dp)
                                     .size(28.dp)
@@ -612,7 +692,7 @@ private fun FullScreenPdfRendererView(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 cornerRadius = 20.dp,
-                tintColor = HybridCyan,
+                tintColor = viewerAccent,
                 glassAlpha = 0.30f
             ) {
                 Row(
@@ -646,7 +726,7 @@ private fun FullScreenPdfRendererView(
                             )
                             Text(
                                 text = "${eyeCareMode.label} • ${(zoomScale * 100).toInt()}% Zoom • Tap page for 100% Full Screen",
-                                color = HybridCyan,
+                                color = viewerAccent,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -658,7 +738,7 @@ private fun FullScreenPdfRendererView(
                         LiquidGlassIconOrb(
                             icon = Icons.Default.Brightness6,
                             contentDescription = "Eye Care Mode",
-                            tintColor = HybridGold,
+                            tintColor = if (SimpleModeUiState.isEnabled) SimpleModeUiState.accentColor() else HybridGold,
                             size = 36.dp,
                             iconSize = 18.dp,
                             isActive = eyeCareMode != PdfEyeCareMode.DAY_PAPER,
@@ -668,7 +748,7 @@ private fun FullScreenPdfRendererView(
                         LiquidGlassIconOrb(
                             icon = if (zoomScale > 1.1f) Icons.Default.ZoomOutMap else Icons.Default.ZoomIn,
                             contentDescription = "Zoom Toggle",
-                            tintColor = HybridEmerald,
+                            tintColor = viewerBarAccent,
                             size = 36.dp,
                             iconSize = 18.dp,
                             onClick = {
@@ -683,7 +763,7 @@ private fun FullScreenPdfRendererView(
                         LiquidGlassIconOrb(
                             icon = Icons.Default.Fullscreen,
                             contentDescription = "100% Full Screen",
-                            tintColor = HybridCyan,
+                            tintColor = viewerAccent,
                             size = 36.dp,
                             iconSize = 19.dp,
                             isActive = true,
@@ -705,7 +785,7 @@ private fun FullScreenPdfRendererView(
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 cornerRadius = 22.dp,
-                tintColor = HybridEmerald,
+                tintColor = viewerBarAccent,
                 glassAlpha = 0.28f
             ) {
                 Row(
@@ -732,8 +812,8 @@ private fun FullScreenPdfRendererView(
                         valueRange = 1f..pageCount.coerceAtLeast(1).toFloat(),
                         modifier = Modifier.weight(1f),
                         colors = SliderDefaults.colors(
-                            thumbColor = HybridEmerald,
-                            activeTrackColor = HybridEmerald
+                            thumbColor = viewerBarAccent,
+                            activeTrackColor = viewerBarAccent
                         )
                     )
                 }
@@ -805,9 +885,12 @@ private fun scanDevicePdfFiles(context: Context): List<DevicePdfItem> {
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
         )
-        roots.forEach { dir ->
+        fun scanDir(dir: File, depth: Int) {
+            if (depth > 3) return
             dir.listFiles()?.forEach { file ->
-                if (file.isFile && file.name.endsWith(".pdf", ignoreCase = true) && seenPaths.add(file.absolutePath)) {
+                if (file.isDirectory && !file.name.startsWith(".")) {
+                    scanDir(file, depth + 1)
+                } else if (file.isFile && file.name.endsWith(".pdf", ignoreCase = true) && seenPaths.add(file.absolutePath)) {
                     results.add(
                         DevicePdfItem(
                             id = file.absolutePath,
@@ -821,6 +904,7 @@ private fun scanDevicePdfFiles(context: Context): List<DevicePdfItem> {
                 }
             }
         }
+        roots.forEach { dir -> scanDir(dir, 0) }
     } catch (_: Exception) {
     }
 
@@ -940,7 +1024,14 @@ private class PdfPageSession private constructor(
 ) {
     val pageCount: Int = renderer.pageCount
     private val mutex = Mutex()
-    private val cache = LruCache<Int, Bitmap>(8)
+    private val cacheKbCap = when {
+        com.example.helpers.HybridPerformanceGuard.isUltraLowRamDevice() -> 16 * 1024
+        com.example.helpers.HybridPerformanceGuard.isLowRamDevice() -> 28 * 1024
+        else -> 48 * 1024
+    }
+    private val cache = object : LruCache<Int, Bitmap>(cacheKbCap) {
+        override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
     @Volatile
     private var isClosed: Boolean = false
 

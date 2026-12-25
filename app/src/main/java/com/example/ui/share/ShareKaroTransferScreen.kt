@@ -124,7 +124,7 @@ private data class TransferQueueEntry(
 )
 
 @Composable
-fun ShareKaroTransferScreen(
+fun HybridShareTransferScreen(
     allMedia: List<MediaItem>,
     initialPreselectedItem: MediaItem? = null,
     selectedLanguage: String = "System",
@@ -376,6 +376,7 @@ fun ShareKaroTransferScreen(
 
     var hasWifiPerm by remember { mutableStateOf(WifiDirectTransferEngine.hasWifiPermissions(context)) }
     var isWifiRadioOn by remember { mutableStateOf(false) }
+    var wifiBandInfo by remember { mutableStateOf("") }
 
     var hasLocationPerm by remember { mutableStateOf(WifiDirectTransferEngine.hasLocationPermissions(context)) }
     var isLocationServiceOn by remember { mutableStateOf(WifiDirectTransferEngine.isLocationServiceEnabled(context)) }
@@ -385,6 +386,12 @@ fun ShareKaroTransferScreen(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                 PackageManager.PERMISSION_GRANTED
         )
+    }
+
+    LaunchedEffect(localIpAddress, isShareHotspotActive, isWifiP2pConnected, isWifiRadioOn) {
+        wifiBandInfo = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            WifiDirectTransferEngine.getWifiBandInfoLabel(context)
+        }
     }
 
     fun refreshAllPermissionsAndRadios() {
@@ -398,12 +405,14 @@ fun ShareKaroTransferScreen(
             Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
         scope.launch {
-            val (wifiOn, latestIp) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val (wifiOn, latestIp, band) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 val wOn = WifiDirectTransferEngine.isWifiOrHotspotEnabled(context)
                 val ip = WifiDirectTransferEngine.getLocalWifiIpAddress(context)
-                wOn to ip
+                val bandInfo = WifiDirectTransferEngine.getWifiBandInfoLabel(context)
+                Triple(wOn, ip, bandInfo)
             }
             isWifiRadioOn = wifiOn
+            wifiBandInfo = band
             if (latestIp.isNotBlank()) {
                 localIpAddress = latestIp
             }
@@ -1438,8 +1447,8 @@ fun ShareKaroTransferScreen(
                     ),
                     label = "orb_pulse"
                 )
-                val wifiBandBadge = remember(localIpAddress, isShareHotspotActive, isWifiP2pConnected, isWifiRadioOn) {
-                    val band = WifiDirectTransferEngine.getWifiBandInfoLabel(context)
+                val wifiBandBadge = remember(wifiBandInfo, isShareHotspotActive, isWifiP2pConnected, isWifiRadioOn, isHindi) {
+                    val band = wifiBandInfo
                     when {
                         isWifiP2pConnected -> "Wi-Fi Direct 5G"
                         isShareHotspotActive -> if (isHindi) "हॉटस्पॉट चालू" else "Hotspot ON"
@@ -2382,8 +2391,8 @@ fun ShareKaroTransferScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        val senderBandLabel = remember(localIpAddress, isShareHotspotActive, isWifiP2pConnected, isWifiRadioOn) {
-                                            val band = WifiDirectTransferEngine.getWifiBandInfoLabel(context)
+                                        val senderBandLabel = remember(wifiBandInfo, isShareHotspotActive, isWifiP2pConnected, isHindi) {
+                                            val band = wifiBandInfo
                                             when {
                                                 isWifiP2pConnected -> band.ifBlank { "Wi-Fi Direct 5G" }
                                                 isShareHotspotActive -> band.ifBlank { "Hotspot Direct" }
@@ -2709,8 +2718,8 @@ fun ShareKaroTransferScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    val wifiBandText = remember(localIpAddress, isShareHotspotActive, isWifiP2pConnected, isWifiRadioOn) {
-                                        val band = WifiDirectTransferEngine.getWifiBandInfoLabel(context)
+                                    val wifiBandText = remember(wifiBandInfo, isWifiP2pConnected) {
+                                        val band = wifiBandInfo
                                         when {
                                             isWifiP2pConnected -> "Wi-Fi Direct 5G"
                                             band.contains("6 GHz", true) -> "6 GHz + BT Auto"
@@ -3597,6 +3606,7 @@ private fun DeviceNameRadarView(
                     Box(
                         modifier = Modifier
                             .offset(x = offsetX, y = offsetY)
+                            .minimumInteractiveComponentSize()
                             .size(30.dp)
                             .clip(CircleShape)
                             .clickable { onPeerTap(peer) },

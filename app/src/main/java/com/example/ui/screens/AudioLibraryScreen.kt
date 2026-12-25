@@ -108,25 +108,9 @@ fun AudioLibraryScreen(
     val syncPartyGuests by com.example.helpers.HybridSyncMusicEngine.connectedGuests.collectAsState()
     val audioSortOrder by viewModel.audioSortOrder.collectAsState()
     val selectedLanguage by viewModel.selectedLanguage.collectAsState()
-    val activeTheme by viewModel.activeTheme.collectAsState()
-    val scenicBackdropPreset by viewModel.scenicBackdropPreset.collectAsState()
-    val customWallpaperUri by viewModel.customWallpaperUri.collectAsState()
 
     val isHindi = remember(selectedLanguage) {
         com.example.ui.i18n.WorldLanguageEngine.isHindiActive(selectedLanguage)
-    }
-
-    val galleryWallpaperLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            viewModel.saveCustomGalleryWallpaperFromUri(uri)
-            Toast.makeText(
-                context,
-                if (isHindi) "✨ आपकी फोटो हर स्क्रीन पर स्थायी रूप से सेट हो गई!" else "✨ Your Gallery Photo is set permanently across all screens!",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
     }
 
     val configuration = LocalConfiguration.current
@@ -140,7 +124,6 @@ fun AudioLibraryScreen(
     var viewingFavoritesPlaylist by remember { mutableStateOf(false) }
 
     var showSortDialog by remember { mutableStateOf(false) }
-    var showThemeStudioDialog by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var sevenMenuTargetItem by remember { mutableStateOf<MediaItem?>(null) }
@@ -311,7 +294,7 @@ fun AudioLibraryScreen(
             }
         }
         MascotSongDropTargetRegistry.registerPlaySongHandler { hoveredTrack ->
-            viewModel.playMusic(hoveredTrack)
+            viewModel.playMusic(hoveredTrack, queueItems = currentDisplayedTracks)
         }
         onDispose {
             MascotSongDropTargetRegistry.registerAutoScrollHandler(null)
@@ -891,7 +874,7 @@ fun AudioLibraryScreen(
                                             else selectedTrackIds.add(track.id)
                                         } else {
                                             val alreadyCurrent = nowPlaying?.id == track.id
-                                            viewModel.playMusic(track)
+                                            viewModel.playMusic(track, queueItems = playlistTracks)
                                             if (alreadyCurrent) {
                                                 onOpenFullMusicPlayer()
                                             }
@@ -954,7 +937,7 @@ fun AudioLibraryScreen(
                                             else selectedTrackIds.add(track.id)
                                         } else {
                                             val alreadyCurrent = nowPlaying?.id == track.id
-                                            viewModel.playMusic(track)
+                                            viewModel.playMusic(track, queueItems = currentDisplayedTracks)
                                             if (alreadyCurrent) {
                                                 onOpenFullMusicPlayer()
                                             }
@@ -1086,7 +1069,7 @@ fun AudioLibraryScreen(
                 }
             }
         } else {
-            val activeTrack = nowPlaying?.takeIf { !it.isVideo }
+            val activeTrack = nowPlaying
             if (activeTrack != null) {
                 if (isSimpleMode) {
                     // Clean Full-Width Docked Mini-Player Bar
@@ -1358,7 +1341,7 @@ fun AudioLibraryScreen(
                         glassAlpha = 0.22f,
                         onClick = {
                             selectedBatchItems.firstOrNull()?.let { first ->
-                                viewModel.playMusic(first)
+                                viewModel.playMusic(first, queueItems = selectedBatchItems)
                                 showBatchMoreDialog = false
                                 multiSelectMode = false
                                 selectedTrackIds.clear()
@@ -1563,149 +1546,6 @@ fun AudioLibraryScreen(
             confirmButton = {
                 TextButton(onClick = { showBatchPlaylistPickerDialog = false }) {
                     Text(if (isHindi) "बंद करें" else "Close", color = dlgAccent)
-                }
-            }
-        )
-    }
-
-    if (showThemeStudioDialog) {
-        val colorThemes = listOf(
-            "Hybrid Emerald" to HybridEmerald,
-            "Cyberpunk Neon" to Color(0xFFFF2A85),
-            "Gold Studio" to HybridGold,
-            "Ocean Blue" to HybridCyan,
-            "Royal Purple" to HybridPurple,
-            "Crimson Red" to HybridCoralRed
-        )
-        AlertDialog(
-            onDismissRequest = { showThemeStudioDialog = false },
-            containerColor = dlgSurface,
-            title = {
-                Text(
-                    text = if (isHindi) "🎨 गैलरी फोटो और सीनिक थीम स्टूडियो" else "🎨 Gallery Wallpaper & Scenic Theme Studio",
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 16.sp
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    // 1. Custom Gallery Photo Picker Button
-                    Button(
-                        onClick = {
-                            showThemeStudioDialog = false
-                            galleryWallpaperLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = HybridEmerald),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Wallpaper, contentDescription = null, tint = Color.Black)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            if (isHindi) "गैलरी से अपनी फोटो लगाएं (हर जगह)" else "Pick Photo from Gallery (All Screens)",
-                            color = Color.Black,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.sp
-                        )
-                    }
-
-                    if (customWallpaperUri != null) {
-                        OutlinedButton(
-                            onClick = {
-                                viewModel.setCustomWallpaper(null)
-                                Toast.makeText(context, if (isHindi) "डिफ़ॉल्ट सीनिक थीम लागू की गई" else "Restored Scenic Picture Theme", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(if (isHindi) "गैलरी फोटो हटाएं (डिफ़ॉल्ट पिक्चर थीम दिखाएं)" else "Clear Gallery Photo (Use Scenic Theme)", color = HybridCoralRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        }
-                    }
-
-                    Text(
-                        text = if (isHindi) "🌌 डिफ़ॉल्ट सीनिक पिक्चर बैकग्राउंड (Scenic Themes)" else "🌌 System Default Scenic Picture Backdrops",
-                        color = HybridCyan,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 13.sp
-                    )
-                    ScenicBackdropPresets.PRESETS.forEach { preset ->
-                        val isSelected = scenicBackdropPreset == preset.name && customWallpaperUri == null
-                        LiquidGlassBox(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 14.dp,
-                            tintColor = preset.primaryGlow,
-                            glassAlpha = if (isSelected) 0.34f else 0.16f,
-                            isActive = isSelected,
-                            onClick = {
-                                viewModel.setCustomWallpaper(null)
-                                viewModel.selectScenicBackdropPreset(preset.name)
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clip(CircleShape)
-                                            .background(Brush.linearGradient(listOf(preset.primaryGlow, preset.secondaryGlow)))
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = if (isHindi) preset.titleHi else preset.name,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp
-                                    )
-                                }
-                                if (isSelected) {
-                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = preset.primaryGlow, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = if (isHindi) "✨ ऐप कलर एक्सेंट थीम" else "✨ App Accent Color Themes",
-                        color = HybridGold,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 13.sp
-                    )
-                    colorThemes.forEach { (tName, tColor) ->
-                        val active = activeTheme == tName
-                        LiquidGlassBox(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 12.dp,
-                            tintColor = tColor,
-                            glassAlpha = if (active) 0.32f else 0.14f,
-                            onClick = { viewModel.selectTheme(tName) }
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(tName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                if (active) {
-                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = tColor, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showThemeStudioDialog = false }) {
-                    Text(if (isHindi) "पूर्ण" else "Done", color = HybridEmerald, fontWeight = FontWeight.Bold)
                 }
             }
         )

@@ -48,7 +48,7 @@ import com.example.ui.components.LiquidGlassIconOrb
 import com.example.ui.components.VideoPlayerView
 import com.example.ui.pdf.PdfReaderScreen
 import com.example.ui.screens.*
-import com.example.ui.share.ShareKaroTransferScreen
+import com.example.ui.share.HybridShareTransferScreen
 import com.example.ui.theme.*
 import com.example.viewmodel.PlayerViewModel
 import kotlinx.coroutines.launch
@@ -230,7 +230,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            MyApplicationTheme(themeName = activeTheme) {
+            HybridPlayerTheme(themeName = activeTheme) {
                 val accentColor = MaterialTheme.colorScheme.primary
                 val coroutineScope = rememberCoroutineScope()
 
@@ -786,7 +786,7 @@ class MainActivity : ComponentActivity() {
                                                     },
                                                     onPlayMusic = { track ->
                                                         isFloatingMiniVideoActive = false
-                                                        viewModel.playMusic(track)
+                                                        viewModel.playMusic(track, queueItems = emptyList())
                                                         navigationStack.add(ActiveScreen.MusicPlayer)
                                                     },
                                                     onOpenHybridShare = { item ->
@@ -822,6 +822,12 @@ class MainActivity : ComponentActivity() {
                                                     },
                                                     onOpenPdfReader = {
                                                         navigationStack.add(ActiveScreen.PdfReader)
+                                                    },
+                                                    onOpenPlaylists = {
+                                                        navigationStack.add(ActiveScreen.Playlists)
+                                                    },
+                                                    onOpenHistory = {
+                                                        navigationStack.add(ActiveScreen.History)
                                                     },
                                                     onPlayStreamVideo = { streamItem ->
                                                         viewModel.pauseMusicForVideoPlayback()
@@ -921,7 +927,7 @@ class MainActivity : ComponentActivity() {
                                         onPlaybackError = { errorMsg ->
                                             viewModel.reportPlaybackError(errorMsg)
                                         },
-                                        showMascotOverlay = mascotInVideoPlayerEnabled,
+                                        showMascotOverlay = mascotInVideoPlayerEnabled && !(simpleModeEnabled && simpleHideMascot),
                                         onToggleMascotOverlay = { enabledNow ->
                                             viewModel.setMascotInVideoPlayerEnabled(enabledNow)
                                         }
@@ -986,7 +992,7 @@ class MainActivity : ComponentActivity() {
                             }
 
                             ActiveScreen.TurboShare -> {
-                                ShareKaroTransferScreen(
+                                HybridShareTransferScreen(
                                     allMedia = allMedia,
                                     initialPreselectedItem = preselectedShareItem,
                                     selectedLanguage = selectedLanguage,
@@ -1002,7 +1008,7 @@ class MainActivity : ComponentActivity() {
                                     videos = videos,
                                     onBackClick = { navigationStack.removeAt(navigationStack.lastIndex) },
                                     onPlayExtractedAudio = { extractedTrack ->
-                                        viewModel.playMusic(extractedTrack)
+                                        viewModel.playMusic(extractedTrack, queueItems = emptyList())
                                         navigationStack.add(ActiveScreen.MusicPlayer)
                                     },
                                     onAudioExtracted = {
@@ -1045,7 +1051,7 @@ class MainActivity : ComponentActivity() {
                                 HistoryScreen(
                                     viewModel = viewModel,
                                     onPlayMusic = { track ->
-                                        viewModel.playMusic(track)
+                                        viewModel.playMusic(track, queueItems = emptyList())
                                         navigationStack.add(ActiveScreen.MusicPlayer)
                                     },
                                     onPlayVideo = { video ->
@@ -1805,7 +1811,7 @@ class MainActivity : ComponentActivity() {
                                                 convertPlayingVideoToMp3Now()
                                             },
                                             Triple(
-                                                if (isHindi) "3. ⚡ प्लेबैक स्पीड बदलें (${String.format("%.2fx", bgSpeed)})" else "3. ⚡ Playback Speed (${String.format("%.2fx", bgSpeed)})",
+                                                if (isHindi) "3. ⚡ प्लेबैक स्पीड बदलें (${String.format(java.util.Locale.US, "%.2fx", bgSpeed)})" else "3. ⚡ Playback Speed (${String.format(java.util.Locale.US, "%.2fx", bgSpeed)})",
                                                 Color(0xFFFFD54F)
                                             ) {
                                                 val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f, 4.0f)
@@ -2565,8 +2571,8 @@ private fun formatBgTimeMs(ms: Long): String {
     val mins = (totalSec % 3600L) / 60L
     val secs = totalSec % 60L
     return if (hrs > 0L) {
-        String.format("%d:%02d:%02d", hrs, mins, secs)
+        String.format(java.util.Locale.US, "%d:%02d:%02d", hrs, mins, secs)
     } else {
-        String.format("%02d:%02d", mins, secs)
+        String.format(java.util.Locale.US, "%02d:%02d", mins, secs)
     }
 }

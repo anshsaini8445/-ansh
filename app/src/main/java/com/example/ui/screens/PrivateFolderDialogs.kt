@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.MediaItem
+import com.example.data.model.RecycledMediaItem
 import com.example.helpers.IntruderLogEntry
 import com.example.helpers.VaultAutoLockTimeout
 import com.example.helpers.VaultCryptoStorageEngine
@@ -43,6 +44,8 @@ import com.example.helpers.VaultLockType
 import com.example.helpers.VaultSecurityPrefs
 import com.example.ui.components.SimpleModeUiState
 import com.example.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
@@ -955,11 +958,50 @@ internal fun PrivateFolderIntruderLogsDialog(
                         items = logs,
                         key = { idx, entry -> "intruder_${idx}_${entry.timestamp}" }
                     ) { _, entry ->
-                        val selfieBitmap = remember(entry.photoPath) {
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        var selfieBitmap by remember(entry.photoPath) {
+                            mutableStateOf<android.graphics.Bitmap?>(null)
+                        }
+                        LaunchedEffect(entry.photoPath) {
                             val p = entry.photoPath
-                            if (!p.isNullOrBlank()) {
-                                val f = File(p)
-                                if (f.exists()) runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull() else null
+                            selfieBitmap = if (!p.isNullOrBlank()) {
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val f = File(p)
+                                        if (!f.exists()) return@runCatching null
+                                        if (p.endsWith(".hvp", ignoreCase = true)) {
+                                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                            VaultCryptoStorageEngine.openDecryptedInputStream(ctx, f).use { s ->
+                                                BitmapFactory.decodeStream(s, null, bounds)
+                                            }
+                                            var sample = 1
+                                            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+                                            while (longest / sample > 256) {
+                                                sample *= 2
+                                            }
+                                            val opts = BitmapFactory.Options().apply {
+                                                inMutable = false
+                                                inSampleSize = sample
+                                            }
+                                            VaultCryptoStorageEngine.openDecryptedInputStream(ctx, f).use { s ->
+                                                BitmapFactory.decodeStream(s, null, opts)
+                                            }
+                                        } else {
+                                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                            BitmapFactory.decodeFile(f.absolutePath, bounds)
+                                            var sample = 1
+                                            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+                                            while (longest / sample > 256) {
+                                                sample *= 2
+                                            }
+                                            val opts = BitmapFactory.Options().apply {
+                                                inMutable = false
+                                                inSampleSize = sample
+                                            }
+                                            BitmapFactory.decodeFile(f.absolutePath, opts)
+                                        }
+                                    }.getOrNull()
+                                }
                             } else null
                         }
                         Row(
@@ -971,9 +1013,10 @@ internal fun PrivateFolderIntruderLogsDialog(
                                 .padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (selfieBitmap != null) {
+                            val bmp = selfieBitmap
+                            if (bmp != null) {
                                 Image(
-                                    bitmap = selfieBitmap.asImageBitmap(),
+                                    bitmap = bmp.asImageBitmap(),
                                     contentDescription = "Intruder Selfie",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -1005,6 +1048,124 @@ internal fun PrivateFolderIntruderLogsDialog(
             if (logs.isNotEmpty()) {
                 TextButton(onClick = onClearLogs, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(if (isHindi) "साफ़ करें" else "Clear", color = HybridCoralRed, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    )
+}
+
+@Composable
+internal fun PrivateFolderVaultTrashDialog(
+    trashItems: List<RecycledMediaItem>,
+    accentColor: Color,
+    isHindi: Boolean,
+    onRestoreAll: () -> Unit,
+    onRestoreItem: (MediaItem) -> Unit,
+    onDeletePermanently: (MediaItem) -> Unit,
+    onEmptyAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isSimple = SimpleModeUiState.isEnabled
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = if (isSimple) SimpleModeUiState.elevatedSurfaceColor() else VaultPlateSurface,
+        shape = RoundedCornerShape(14.dp),
+        title = {
+            Column {
+                Text(
+                    text = if (isHindi) "वॉल्ट रीसायकल बिन (${trashItems.size})" else "Vault Recycle Bin (${trashItems.size})",
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 17.sp
+                )
+                Text(
+                    text = if (isHindi) "पिन-लॉक्ड • AES-256 एन्क्रिप्टेड • 30 दिन सुरक्षित" else "PIN-Locked • AES-256 Encrypted • 30 Days Safe",
+                    color = accentColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        text = {
+            if (trashItems.isEmpty()) {
+                Text(
+                    text = if (isHindi) "वॉल्ट रीसायकल बिन खाली है।" else "Your encrypted Vault Recycle Bin is empty.",
+                    color = HybridTextSecondary,
+                    fontSize = 13.sp
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 310.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(trashItems, key = { it.mediaItem.id }) { entry ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isSimple) SimpleModeUiState.surfaceColor() else VaultPlateSurfaceElevated)
+                                .border(
+                                    1.dp,
+                                    if (isSimple) SimpleModeUiState.dividerColor() else VaultPlateBorder,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = entry.mediaItem.cleanTitle,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${entry.mediaItem.formattedSize} • ${entry.daysRemaining}d left",
+                                    color = HybridTextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            TextButton(
+                                onClick = { onRestoreItem(entry.mediaItem) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(
+                                    text = if (isHindi) "वापस लाएँ" else "Restore",
+                                    color = accentColor,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            IconButton(
+                                onClick = { onDeletePermanently(entry.mediaItem) },
+                                modifier = Modifier.testTag("vault_trash_delete_item_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteForever,
+                                    contentDescription = "Delete Permanently",
+                                    tint = HybridCoralRed,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (trashItems.isNotEmpty()) {
+                    TextButton(onClick = onRestoreAll, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text(if (isHindi) "सब रीस्टोर" else "Restore All", color = accentColor, fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(onClick = onEmptyAll, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text(if (isHindi) "खाली करें" else "Empty", color = HybridCoralRed, fontWeight = FontWeight.Bold)
+                    }
+                }
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(if (isHindi) "बंद करें" else "Close", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

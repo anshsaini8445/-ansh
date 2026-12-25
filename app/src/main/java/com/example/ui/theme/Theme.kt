@@ -15,13 +15,14 @@ data class StudioThemePalette(
     val primary: Color,
     val secondary: Color,
     val background: Color,
-    val surface: Color
+    val surface: Color,
+    val glassAlpha: Float = 0.24f
 )
 
 val StudioThemes: List<StudioThemePalette> = LiquidThemeCatalog.ALL_60_THEMES
 
 @Composable
-fun MyApplicationTheme(
+fun HybridPlayerTheme(
     themeName: String = "Hybrid Emerald",
     content: @Composable () -> Unit
 ) {

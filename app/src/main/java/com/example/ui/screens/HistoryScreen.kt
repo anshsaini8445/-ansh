@@ -30,6 +30,7 @@ import com.example.helpers.MascotSongDropTargetRegistry
 import com.example.helpers.mascotSongDropTarget
 import com.example.ui.components.SimpleModeUiState
 import com.example.viewmodel.PlayerViewModel
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -171,10 +172,17 @@ fun HistoryScreen(
                                             .clip(RoundedCornerShape(2.dp))
                                     )
                                     
-                                    val currentSecs = savedPosMs / 1000
-                                    val totalSecs = item.duration.coerceAtLeast(0L) / 1000
+                                    val currentSecs = (savedPosMs / 1000L).coerceAtLeast(0L)
+                                    val totalSecs = (item.duration / 1000L).coerceAtLeast(0L)
+                                    val fmt = { s: Long ->
+                                        val h = s / 3600L
+                                        val m = (s % 3600L) / 60L
+                                        val sec = s % 60L
+                                        if (h > 0L) String.format(Locale.US, "%d:%02d:%02d", h, m, sec)
+                                        else String.format(Locale.US, "%d:%02d", m, sec)
+                                    }
                                     Text(
-                                        text = "${currentSecs / 60}:${String.format("%02d", currentSecs % 60)} / ${totalSecs / 60}:${String.format("%02d", totalSecs % 60)}",
+                                        text = "${fmt(currentSecs)} / ${fmt(totalSecs)}",
                                         color = Color.Gray,
                                         fontSize = 10.sp
                                     )

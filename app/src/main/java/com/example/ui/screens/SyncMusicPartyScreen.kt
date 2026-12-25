@@ -87,6 +87,9 @@ import com.example.ui.theme.HybridEmerald
 import com.example.ui.theme.HybridGold
 import com.example.ui.theme.contrastContentColor
 import com.example.viewmodel.PlayerViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.cos
@@ -107,6 +110,7 @@ fun SyncMusicPartyScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val selectedLanguage by viewModel.selectedLanguage.collectAsState()
     val isHindi = remember(selectedLanguage) { WorldLanguageEngine.isHindiActive(selectedLanguage) }
     val isSimpleMode = SimpleModeUiState.isEnabled
@@ -247,6 +251,7 @@ fun SyncMusicPartyScreen(
         mutableStateOf(WifiDirectTransferEngine.isLocationServiceEnabled(context))
     }
     var isWifiRadioOn by remember { mutableStateOf(false) }
+    var wifiBandInfo by remember { mutableStateOf("") }
     var pendingActionAfterPerm by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showSequentialPermWizard by remember { mutableStateOf(false) }
     var pendingPermForJoin by remember { mutableStateOf(false) }
@@ -254,13 +259,24 @@ fun SyncMusicPartyScreen(
     var activePromptingSyncPermKey by remember { mutableStateOf<String?>(null) }
     val answeredSyncPermKeys = remember { mutableStateListOf<String>() }
 
+    LaunchedEffect(hostIp, isLocalHotspotActive, isWifiP2pConnected, isWifiRadioOn) {
+        wifiBandInfo = withContext(Dispatchers.IO) {
+            WifiDirectTransferEngine.getWifiBandInfoLabel(context)
+        }
+    }
+
     val enableBtLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
-        hasBtPermission = WifiDirectTransferEngine.hasBluetoothPermissions(context)
+        val btPerm = WifiDirectTransferEngine.hasBluetoothPermissions(context)
+        hasBtPermission = btPerm
         isBtRadioOn = WifiDirectTransferEngine.isBluetoothRadioEnabled(context)
-        if (hasBtPermission) {
-            pairedBtDevices = HybridSyncMusicEngine.getPairedBluetoothDevices(context)
+        if (btPerm) {
+            scope.launch {
+                pairedBtDevices = withContext(Dispatchers.IO) {
+                    HybridSyncMusicEngine.getPairedBluetoothDevices(context)
+                }
+            }
         }
     }
 
@@ -281,13 +297,27 @@ fun SyncMusicPartyScreen(
             PackageManager.PERMISSION_GRANTED
         hasWifiPermission = WifiDirectTransferEngine.hasWifiPermissions(context)
         hasLocationPermission = WifiDirectTransferEngine.hasLocationPermissions(context)
-        hasBtPermission = WifiDirectTransferEngine.hasBluetoothPermissions(context)
+        val btPerm = WifiDirectTransferEngine.hasBluetoothPermissions(context)
+        hasBtPermission = btPerm
         isBtRadioOn = WifiDirectTransferEngine.isBluetoothRadioEnabled(context)
         isLocationServiceOn = WifiDirectTransferEngine.isLocationServiceEnabled(context)
-        isWifiRadioOn = WifiDirectTransferEngine.isWifiOrHotspotEnabled(context)
-        if (hasBtPermission) {
-            pairedBtDevices = HybridSyncMusicEngine.getPairedBluetoothDevices(context)
+        scope.launch {
+            val (wifiOn, band, btList) = withContext(Dispatchers.IO) {
+                val wOn = WifiDirectTransferEngine.isWifiOrHotspotEnabled(context)
+                val bandLabel = WifiDirectTransferEngine.getWifiBandInfoLabel(context)
+                val paired = if (btPerm) HybridSyncMusicEngine.getPairedBluetoothDevices(context) else emptyList()
+                Triple(wOn, bandLabel, paired)
+            }
+            isWifiRadioOn = wifiOn
+            wifiBandInfo = band
+            if (btPerm) {
+                pairedBtDevices = btList
+            }
         }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshPartyPermissions()
     }
 
     val multiPermLauncher = rememberLauncherForActivityResult(
@@ -864,7 +894,7 @@ fun SyncMusicPartyScreen(
                 // =============================================================
                 // ROLE 1: HOST PARTY STUDIO
                 // - While waiting for connections (showHostQrExpanded || connectedGuests.isEmpty()):
-                //   ONLY 1. Big Square Live QR Code + Device Name, and 2. Compact SHAREit-style Bottom Radar!
+                //   ONLY 1. Big Square Live QR Code + Device Name, and 2. Compact Hybrid Bottom Radar!
                 // - Once connected (connectedGuests.isNotEmpty() && !showHostQrExpanded):
                 //   Auto-transitions straight to Live Connected DJ Deck & Direct Audio/Video Library!
                 // =============================================================
@@ -910,8 +940,8 @@ fun SyncMusicPartyScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        val hostTransportTag = remember(isLocalHotspotActive, isWifiP2pConnected, hostIp) {
-                                            val band = WifiDirectTransferEngine.getWifiBandInfoLabel(context)
+                                        val hostTransportTag = remember(isLocalHotspotActive, isWifiP2pConnected, wifiBandInfo) {
+                                            val band = wifiBandInfo
                                             when {
                                                 isLocalHotspotActive -> if (band.contains("5 GHz", true)) "Hotspot 5G" else "Hotspot ON"
                                                 isWifiP2pConnected -> "Wi-Fi Direct"
@@ -1203,8 +1233,8 @@ fun SyncMusicPartyScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            val deckNetLabel = remember(isLocalHotspotActive, isWifiP2pConnected, hostIp) {
-                                                val band = WifiDirectTransferEngine.getWifiBandInfoLabel(context)
+                                            val deckNetLabel = remember(isLocalHotspotActive, isWifiP2pConnected, wifiBandInfo) {
+                                                val band = wifiBandInfo
                                                 when {
                                                     isLocalHotspotActive -> "HOTSPOT"
                                                     isWifiP2pConnected -> "WI-FI DIRECT"
@@ -2296,8 +2326,8 @@ fun SyncMusicPartyScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    val syncBandText = remember(isLocalHotspotActive, isWifiP2pConnected, isWifiRadioOn) {
-                                        val band = WifiDirectTransferEngine.getWifiBandInfoLabel(context)
+                                    val syncBandText = remember(isLocalHotspotActive, isWifiP2pConnected, wifiBandInfo) {
+                                        val band = wifiBandInfo
                                         when {
                                             isWifiP2pConnected -> "Wi-Fi Direct + BT"
                                             isLocalHotspotActive -> "Hotspot + Wi-Fi 5G"
@@ -2336,12 +2366,6 @@ fun SyncMusicPartyScreen(
                                             val parsed = HybridSyncMusicEngine.parseQrOrManualInput(decodedPayload)
                                             if (parsed != null && role == SyncPartyRole.IDLE) {
                                                 HybridSyncMusicEngine.joinPartyFromQrSmart(context, parsed)
-                                            }
-                                        },
-                                        onOpticalBarcodeLocked = {
-                                            val discovered = discoveredParties.firstOrNull()
-                                            if (discovered != null && role == SyncPartyRole.IDLE) {
-                                                HybridSyncMusicEngine.connectFromRadarSmart(context, discovered)
                                             }
                                         }
                                     )
@@ -2397,8 +2421,8 @@ fun SyncMusicPartyScreen(
 
                     // Slim Live Radio Readiness Plate (Wi-Fi/5GHz + Bluetooth)
                     item(key = "sync_home_radio_plate") {
-                        val idleWifiBandLabel = remember(hostIp, isLocalHotspotActive, isWifiP2pConnected, isWifiRadioOn) {
-                            val band = WifiDirectTransferEngine.getWifiBandInfoLabel(context)
+                        val idleWifiBandLabel = remember(wifiBandInfo, isLocalHotspotActive, isWifiP2pConnected, isWifiRadioOn, isHindi) {
+                            val band = wifiBandInfo
                             when {
                                 isWifiP2pConnected -> "Wi-Fi Direct 5G"
                                 isLocalHotspotActive -> if (isHindi) "हॉटस्पॉट चालू" else "Hotspot ON"
@@ -3419,6 +3443,7 @@ private fun InteractiveSyncRadarSystem(
                     Box(
                         modifier = Modifier
                             .offset(x = offsetX, y = offsetY)
+                            .minimumInteractiveComponentSize()
                             .size(30.dp)
                             .clip(CircleShape)
                             .clickable { onPartyTap(party) },
@@ -3532,9 +3557,7 @@ private fun SyncCameraQrScannerBox(
     isHindi: Boolean = false,
     discoveredCount: Int = 0,
     modifier: Modifier = Modifier,
-    onQrPayloadDecoded: (String) -> Unit = {},
-    @Suppress("UNUSED_PARAMETER")
-    onOpticalBarcodeLocked: () -> Unit = {}
+    onQrPayloadDecoded: (String) -> Unit = {}
 ) {
     val currentOnQrDecoded by rememberUpdatedState(onQrPayloadDecoded)
     var torchEnabled by remember { mutableStateOf(false) }
@@ -3722,42 +3745,6 @@ private fun SyncCameraQrScannerBox(
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun SyncWizardRadioToggleBtn(
-    label: String,
-    isReady: Boolean,
-    tint: Color,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val activeColor = if (isReady) HybridEmerald else tint
-    Surface(
-        onClick = onClick,
-        color = activeColor.copy(alpha = if (isReady) 0.18f else 0.22f),
-        shape = RoundedCornerShape(14.dp),
-        modifier = modifier
-            .height(48.dp)
-            .border(1.dp, activeColor.copy(alpha = 0.72f), RoundedCornerShape(14.dp))
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = label,
-                color = if (isReady) HybridEmerald else Color.White,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
             )
         }
     }

@@ -40,9 +40,11 @@ import com.example.helpers.WifiDirectTransferEngine
 import com.example.helpers.mascotSongDropTarget
 import com.example.ui.components.GuaranteedAlbumArt
 import com.example.ui.components.LiquidGlassBox
+import com.example.ui.components.SimpleModeUiState
 import com.example.ui.menus.MediaSevenActionDialog
 import com.example.ui.theme.*
 import com.example.viewmodel.PlayerViewModel
+import java.util.Locale
 
 private enum class SearchCategoryFilter {
     ALL, VIDEOS, AUDIO
@@ -122,7 +124,7 @@ fun SmartSearchScreen(
         when (quickTag) {
             SearchQuickTag.ALL -> categoryPool
             SearchQuickTag.HD_4K -> categoryPool.filter { item ->
-                val res = item.resolution.lowercase()
+                val res = item.resolution.lowercase(Locale.US)
                 res.contains("8k") || res.contains("4k") || res.contains("2160") ||
                     res.contains("1080") || res.contains("720") || res.contains("hd")
             }
@@ -133,19 +135,19 @@ fun SmartSearchScreen(
     }
 
     val results = remember(query, basePool) {
-        val q = query.trim().lowercase()
+        val q = query.trim().lowercase(Locale.US)
         if (q.isBlank()) {
             basePool
         } else {
             val tokens = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
             basePool
                 .mapNotNull { item ->
-                    val titleLower = item.cleanTitle.lowercase()
-                    val rawLower = item.title.lowercase()
-                    val artistLower = item.artist.lowercase()
-                    val folderLower = item.folderName.lowercase()
-                    val formatLower = item.format.lowercase()
-                    val resLower = item.resolution.lowercase()
+                    val titleLower = item.cleanTitle.lowercase(Locale.US)
+                    val rawLower = item.title.lowercase(Locale.US)
+                    val artistLower = item.artist.lowercase(Locale.US)
+                    val folderLower = item.folderName.lowercase(Locale.US)
+                    val formatLower = item.format.lowercase(Locale.US)
+                    val resLower = item.resolution.lowercase(Locale.US)
 
                     var score = 0
                     if (titleLower == q) score += 120
@@ -296,7 +298,7 @@ fun SmartSearchScreen(
             contentPadding = PaddingValues(top = 6.dp, bottom = 10.dp)
         ) {
             if (query.isBlank() && recentSearches.isNotEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "recent_searches_header", span = { GridItemSpan(maxLineSpan) }) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -352,7 +354,7 @@ fun SmartSearchScreen(
             }
 
             if (displayResults.isEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "search_empty_state", span = { GridItemSpan(maxLineSpan) }) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -433,7 +435,8 @@ fun SmartSearchScreen(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { sevenMenuTargetItem = item }
+                                    onClick = { sevenMenuTargetItem = item },
+                                    modifier = Modifier.testTag("search_result_more_${item.id}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.MoreVert,
@@ -509,7 +512,8 @@ fun SmartSearchScreen(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { sevenMenuTargetItem = item }
+                                    onClick = { sevenMenuTargetItem = item },
+                                    modifier = Modifier.testTag("search_result_more_${item.id}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.MoreVert,
@@ -563,6 +567,48 @@ fun SmartSearchScreen(
                         testTag = "search_filter_audio",
                         onClick = { categoryFilter = SearchCategoryFilter.AUDIO }
                     )
+                }
+
+                // Quick Smart Filter Chips (also available in Simple Mode)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SearchQuickTag.entries.forEach { tag ->
+                        val active = quickTag == tag
+                        val label = when (tag) {
+                            SearchQuickTag.ALL -> if (isHindi) "सभी" else "All"
+                            SearchQuickTag.HD_4K -> "4K / HD"
+                            SearchQuickTag.FAVORITES -> if (isHindi) "पसंदीदा" else "Favorites"
+                            SearchQuickTag.SHORT -> if (isHindi) "छोटे" else "Short"
+                            SearchQuickTag.LONG -> if (isHindi) "लंबे" else "Long"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(50))
+                                .background(if (active) simpleAccent.copy(alpha = 0.2f) else SimpleModeUiState.surfaceColor())
+                                .border(
+                                    1.dp,
+                                    if (active) simpleAccent else simpleDivider,
+                                    RoundedCornerShape(50)
+                                )
+                                .clickable { quickTag = tag }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) simpleAccent else simpleMuted,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
 
                 OutlinedTextField(

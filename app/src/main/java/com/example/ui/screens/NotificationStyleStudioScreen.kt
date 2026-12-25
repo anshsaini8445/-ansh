@@ -99,6 +99,21 @@ fun NotificationStyleStudioScreen(
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var savedSlotsBeforeCinema by remember {
+        mutableStateOf<Triple<NotificationSlotAction, NotificationSlotAction, Boolean>?>(null)
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                hasNotifPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -171,6 +186,7 @@ fun NotificationStyleStudioScreen(
             }
             Box(
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(50))
                     .background(activeStyle.primaryComposeColor.copy(alpha = 0.18f))
                     .border(1.dp, activeStyle.primaryComposeColor, RoundedCornerShape(50))
@@ -259,6 +275,7 @@ fun NotificationStyleStudioScreen(
                 val isSelected = selectedCategory == cat
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(50))
                         .background(if (isSelected) catActiveBg else Color.White.copy(alpha = 0.08f))
                         .border(
@@ -292,12 +309,12 @@ fun NotificationStyleStudioScreen(
                     modifier = Modifier
                         .size(8.dp)
                         .clip(CircleShape)
-                        .background(HybridEmerald)
+                        .background(if (isSimpleMode) SimpleModeUiState.accentColor() else HybridEmerald)
                 )
                 Spacer(modifier = Modifier.width(7.dp))
                 Text(
                     text = if (isHindi) "सक्रिय विजेट: ${activeStyle.titleHi}" else "Active Widget: ${activeStyle.titleEn}",
-                    color = HybridCyan,
+                    color = if (isSimpleMode) SimpleModeUiState.accentColor() else HybridCyan,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp
                 )
@@ -357,12 +374,26 @@ fun NotificationStyleStudioScreen(
                     rightSlot = rightSlot,
                     onApplyClick = {
                         if (style == HybridNotificationStyle.SEEK_10S_CINEMA) {
+                            if (savedSlotsBeforeCinema == null && activeStyle != HybridNotificationStyle.SEEK_10S_CINEMA) {
+                                savedSlotsBeforeCinema = Triple(leftSlot, rightSlot, compact10sSeek)
+                            }
                             viewModel.applyNotificationSlotPreset(
                                 left = NotificationSlotAction.REWIND_10S,
                                 right = NotificationSlotAction.FFWD_10S,
                                 compact10s = true,
                                 pushLivePreview = false
                             )
+                        } else if (activeStyle == HybridNotificationStyle.SEEK_10S_CINEMA) {
+                            val prev = savedSlotsBeforeCinema
+                            savedSlotsBeforeCinema = null
+                            if (prev != null) {
+                                viewModel.applyNotificationSlotPreset(
+                                    left = prev.first,
+                                    right = prev.second,
+                                    compact10s = prev.third,
+                                    pushLivePreview = false
+                                )
+                            }
                         }
                         if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             viewModel.selectNotificationStyle(style.id, pushLivePreview = false)
@@ -460,6 +491,7 @@ private fun LiveNotificationButtonCustomizerCard(
                 val active = leftSlot == pair.first && rightSlot == pair.second && compact10sSeek == c10
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(50))
                         .background(if (active) accent else Color.White.copy(alpha = 0.08f))
                         .border(1.dp, if (active) Color.White else Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
@@ -494,6 +526,7 @@ private fun LiveNotificationButtonCustomizerCard(
                     val selected = slot == leftSlot
                     Box(
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (selected) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f))
                             .border(
@@ -534,6 +567,7 @@ private fun LiveNotificationButtonCustomizerCard(
                     val selected = slot == rightSlot
                     Box(
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (selected) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f))
                             .border(
@@ -684,7 +718,6 @@ private fun NotificationWidgetPreviewCard(
                     .clip(RoundedCornerShape(50))
                     .background(if (isApplied) primary else primary.copy(alpha = 0.18f))
                     .border(1.dp, primary, RoundedCornerShape(50))
-                    .clickable(onClick = onApplyClick)
                     .padding(horizontal = 12.dp, vertical = 6.dp)
                     .testTag("notif_style_apply_${style.id}")
             ) {

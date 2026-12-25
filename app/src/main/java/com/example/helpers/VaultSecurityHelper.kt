@@ -64,15 +64,24 @@ object VaultSecurityPrefs {
 
     fun savePattern(context: Context, patternNodes: List<Int>) {
         val raw = patternNodes.joinToString("-")
-        val hash = SecurityDefenseEngine.hashPinSha256("PAT::$raw")
+        val hash = SecurityDefenseEngine.hashCredentialPbkdf2("PAT::$raw")
         prefs(context).edit().putString(KEY_PATTERN_HASH, hash).apply()
     }
 
     fun verifyPattern(context: Context, patternNodes: List<Int>): Boolean {
         val stored = prefs(context).getString(KEY_PATTERN_HASH, "").orEmpty()
         if (stored.isBlank()) return false
-        val candidate = SecurityDefenseEngine.hashPinSha256("PAT::${patternNodes.joinToString("-")}")
-        return candidate == stored
+        val legacy = "PAT::${patternNodes.joinToString("-")}"
+        val matched = SecurityDefenseEngine.verifyCredential(
+            raw = legacy,
+            storedHash = stored,
+            legacySaltedSha256Input = legacy,
+            legacyPlainHashInput = null
+        )
+        if (matched && !SecurityDefenseEngine.isModernCredentialHash(stored)) {
+            savePattern(context, patternNodes)
+        }
+        return matched
     }
 
     fun hasPatternConfigured(context: Context): Boolean =
@@ -114,7 +123,7 @@ object VaultSecurityPrefs {
     }
 
     fun setCustomDecoyPin(context: Context, decoyPin: String) {
-        val hash = SecurityDefenseEngine.hashPinSha256("DECOY::$decoyPin")
+        val hash = SecurityDefenseEngine.hashCredentialPbkdf2("DECOY::$decoyPin")
         prefs(context).edit()
             .putString(KEY_CUSTOM_DECOY_HASH, hash)
             .putInt(KEY_CUSTOM_DECOY_LEN, decoyPin.length)
@@ -127,7 +136,17 @@ object VaultSecurityPrefs {
     fun isCustomOrDefaultDecoyPin(context: Context, entered: String): Boolean {
         val customHash = prefs(context).getString(KEY_CUSTOM_DECOY_HASH, null)
         return if (!customHash.isNullOrBlank()) {
-            SecurityDefenseEngine.hashPinSha256("DECOY::$entered") == customHash
+            val payload = "DECOY::$entered"
+            val matched = SecurityDefenseEngine.verifyCredential(
+                raw = payload,
+                storedHash = customHash,
+                legacySaltedSha256Input = payload,
+                legacyPlainHashInput = null
+            )
+            if (matched && !SecurityDefenseEngine.isModernCredentialHash(customHash)) {
+                setCustomDecoyPin(context, entered)
+            }
+            matched
         } else {
             entered == FakeVaultHelper.DECOY_PIN || entered == FakeVaultHelper.DECOY_PIN_6
         }
@@ -333,19 +352,39 @@ object IntruderSelfieHelper {
                             imageCapture
                         )
                         val outDir = VaultCryptoStorageEngine.getIntruderPhotosDir(context)
-                        val photoFile = File(outDir, "intruder_${System.currentTimeMillis()}.jpg")
-                        val outputOptions = ImageCapture.OutputFileOptions.Builder(photoFile).build()
+                        val ts = System.currentTimeMillis()
+                        val tempPlainFile = File(outDir, "intruder_tmp_$ts.jpg")
+                        val encryptedPhotoFile = File(outDir, "intruder_$ts.jpg.hvp")
+                        val outputOptions = ImageCapture.OutputFileOptions.Builder(tempPlainFile).build()
                         imageCapture.takePicture(
                             outputOptions,
                             ContextCompat.getMainExecutor(context),
                             object : ImageCapture.OnImageSavedCallback {
                                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                                     runCatching { cameraProvider.unbindAll() }
-                                    onCaptured(if (photoFile.exists()) photoFile.absolutePath else null)
+                                    val finalPath = runCatching {
+                                        if (tempPlainFile.exists() && tempPlainFile.length() > 0L) {
+                                            tempPlainFile.inputStream().use { ins ->
+                                                VaultCryptoStorageEngine.encryptStreamToFile(
+                                                    context = context,
+                                                    inputStream = ins,
+                                                    destFile = encryptedPhotoFile,
+                                                    knownSizeHint = tempPlainFile.length()
+                                                )
+                                            }
+                                            tempPlainFile.delete()
+                                            if (encryptedPhotoFile.exists()) encryptedPhotoFile.absolutePath else null
+                                        } else null
+                                    }.getOrElse {
+                                        runCatching { tempPlainFile.delete() }
+                                        null
+                                    }
+                                    onCaptured(finalPath)
                                 }
 
                                 override fun onError(exception: ImageCaptureException) {
                                     runCatching { cameraProvider.unbindAll() }
+                                    runCatching { tempPlainFile.delete() }
                                     onCaptured(null)
                                 }
                             }

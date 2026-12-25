@@ -63,7 +63,7 @@ enum class DemographicMode(
         metaFontSize = 11.sp,
         thumbnailWidth = 128.dp,
         thumbnailHeight = 74.dp,
-        actionOrbSize = 36.dp,
+        actionOrbSize = 48.dp,
         showBigPlayButtonOnRow = false,
         showQuickFeaturePills = true,
         defaultThemeName = "Hybrid Emerald"
@@ -79,7 +79,7 @@ enum class DemographicMode(
         metaFontSize = 13.sp,
         thumbnailWidth = 136.dp,
         thumbnailHeight = 84.dp,
-        actionOrbSize = 44.dp,
+        actionOrbSize = 48.dp,
         showBigPlayButtonOnRow = true,
         showQuickFeaturePills = true,
         defaultThemeName = "Solar Gold"
@@ -95,7 +95,7 @@ enum class DemographicMode(
         metaFontSize = 12.sp,
         thumbnailWidth = 140.dp,
         thumbnailHeight = 84.dp,
-        actionOrbSize = 42.dp,
+        actionOrbSize = 48.dp,
         showBigPlayButtonOnRow = true,
         showQuickFeaturePills = false,
         defaultThemeName = "Candy Pop"
@@ -111,7 +111,7 @@ enum class DemographicMode(
         metaFontSize = 11.sp,
         thumbnailWidth = 132.dp,
         thumbnailHeight = 76.dp,
-        actionOrbSize = 38.dp,
+        actionOrbSize = 48.dp,
         showBigPlayButtonOnRow = true,
         showQuickFeaturePills = true,
         defaultThemeName = "Royal Gold Palace"
@@ -127,7 +127,7 @@ enum class DemographicMode(
         metaFontSize = 11.sp,
         thumbnailWidth = 136.dp,
         thumbnailHeight = 76.dp,
-        actionOrbSize = 36.dp,
+        actionOrbSize = 48.dp,
         showBigPlayButtonOnRow = false,
         showQuickFeaturePills = false,
         defaultThemeName = "Arctic Frost"

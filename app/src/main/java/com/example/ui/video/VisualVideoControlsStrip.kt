@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.SimpleModeUiState
 
 /**
  * Universal Video Resolution presets (used internally by decoder; no cluttered badge on HUD).
@@ -48,7 +49,7 @@ enum class VideoResolutionPreset(
 
 /**
  * Horizontal Smooth Scrollable Pro Control Strip.
- * Featuring 19 working action pills styled with crisp white icons and dark translucent glass.
+ * Featuring 17 working action pills styled with crisp white icons and dark translucent glass.
  */
 @Composable
 fun VisualVideoControlsStrip(
@@ -274,16 +275,26 @@ fun PureLiquidControlOrb(
     accentColor: Color = Color.White,
     onClick: () -> Unit
 ) {
+    val isSimpleMode = SimpleModeUiState.isEnabled
+    val resolvedAccent = if (isSimpleMode && accentColor == Color.White) SimpleModeUiState.accentColor() else accentColor
     val bgCol by animateColorAsState(
-        targetValue = if (active) accentColor.copy(alpha = 0.34f) else Color(0x4A060A12),
+        targetValue = when {
+            active -> resolvedAccent.copy(alpha = if (isSimpleMode) 0.22f else 0.34f)
+            isSimpleMode -> SimpleModeUiState.surfaceColor().copy(alpha = 0.94f)
+            else -> Color(0x4A060A12)
+        },
         label = "orbBg"
     )
     val borderCol by animateColorAsState(
-        targetValue = if (active) accentColor.copy(alpha = 0.95f) else Color(0x54FFFFFF),
+        targetValue = when {
+            active -> resolvedAccent.copy(alpha = 0.95f)
+            isSimpleMode -> SimpleModeUiState.dividerColor()
+            else -> Color(0x54FFFFFF)
+        },
         label = "orbBorder"
     )
     val contentCol by animateColorAsState(
-        targetValue = if (active) Color.White else Color.White,
+        targetValue = if (isSimpleMode && active) resolvedAccent else Color.White,
         label = "orbTint"
     )
 

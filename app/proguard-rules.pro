@@ -16,7 +16,7 @@
 
 # Hybrid Player Data Models, Room Entities, DAOs, and Database
 -keep class com.example.data.model.** { *; }
--keep class com.example.data.local.** { *; }
+-keep class com.example.data.database.** { *; }
 -keep class com.example.helpers.** {
     public *;
 }

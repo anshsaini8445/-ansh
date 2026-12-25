@@ -26,6 +26,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.ParcelUuid
 import android.provider.Settings
+import android.webkit.MimeTypeMap
 import androidx.core.content.ContextCompat
 import com.example.data.model.MediaItem
 import kotlinx.coroutines.CoroutineScope
@@ -172,7 +173,7 @@ data class RemoteSyncTrackState(
  * - Multi-Transport Connectivity:
  *   1. Mobile Hotspot / Same Wi-Fi LAN: TCP Sync Control Hub (49321) + HTTP Range Audio Stream Server (49322) + UDP Auto-Beacon (49323)
  *   2. Pure Bluetooth RFCOMM Automatic Fallback (UUID 8c6f4b2e-7b9d-4c88-a7f1-61b5d9a4c501) with automatic audio file relay + real-time sync commands
- *   3. Instant QR Code (`HMP1|ip|ctrlPort|streamPort|roomCode|hostName`) + Bi-Directional SHAREit-style Radar
+ *   3. Instant QR Code (`HMP1|ip|ctrlPort|streamPort|roomCode|hostName`) + Bi-Directional Hybrid Radar
  */
 object HybridSyncMusicEngine {
 
@@ -806,12 +807,26 @@ object HybridSyncMusicEngine {
         }
     }
 
+    private fun escapeWireField(raw: String): String {
+        return raw
+            .replace("%", "%25")
+            .replace("|", "%7C")
+            .replace("\n", " ")
+            .replace("\r", " ")
+    }
+
+    private fun unescapeWireField(raw: String): String {
+        return raw
+            .replace("%7C", "|")
+            .replace("%25", "%")
+    }
+
     private fun buildSyncLine(forceHardSync: Boolean = false): String? {
         val track = hostCurrentTrack ?: return null
         val livePos = computeLiveHostPositionMs()
-        val safeTitle = track.cleanTitle.replace("|", " ").replace("\n", " ")
-        val safeArtist = track.artist.ifBlank { "Hybrid Sync Party" }.replace("|", " ").replace("\n", " ")
-        val safeId = track.id.replace("|", "_")
+        val safeTitle = escapeWireField(track.cleanTitle)
+        val safeArtist = escapeWireField(track.artist.ifBlank { "Hybrid Sync Party" })
+        val safeId = escapeWireField(track.id)
         val flag = if (forceHardSync) "FORCE" else "NORM"
         return "SYNC|$safeId|$safeTitle|$safeArtist|${track.duration}|$livePos|$hostIsPlaying|$hostSpeed|$hostCurrentToken|${System.currentTimeMillis()}|$flag"
     }
@@ -942,6 +957,12 @@ object HybridSyncMusicEngine {
 
             if (parts.firstOrNull() != "HELLO" || parts.getOrNull(1) != APP_SIGNATURE) {
                 sendLine("REJECT|Hybrid Player Required")
+                runCatching { socket.close() }
+                return@withContext
+            }
+            val requestedRoom = parts.getOrNull(4)?.trim().orEmpty()
+            if (requestedRoom.isNotEmpty() && requestedRoom != _roomCode.value) {
+                sendLine("REJECT|Invalid Room Code")
                 runCatching { socket.close() }
                 return@withContext
             }
@@ -1711,6 +1732,12 @@ object HybridSyncMusicEngine {
                 runCatching { btSocket.close() }
                 return@withContext
             }
+            val requestedRoom = parts.getOrNull(4)?.trim().orEmpty()
+            if (requestedRoom.isNotEmpty() && requestedRoom != _roomCode.value) {
+                sendBtText("REJECT|Invalid Room Code")
+                runCatching { btSocket.close() }
+                return@withContext
+            }
 
             val guestName = parts.getOrNull(2)?.ifBlank { btSocket.remoteDevice?.name ?: "Bluetooth Phone" }
                 ?: "Bluetooth Phone"
@@ -1837,7 +1864,20 @@ object HybridSyncMusicEngine {
         val streamExt = if (extractedFile != null) {
             extractedFile.extension.ifBlank { "m4a" }
         } else {
-            track.path.substringAfterLast('.', "mp3").take(8)
+            val formatExt = track.format.trim().lowercase()
+                .takeIf { it.length in 2..5 && it.all(Char::isLetterOrDigit) }
+            val mimeExt = runCatching {
+                val mime = ctx.contentResolver.getType(Uri.parse(track.path))
+                if (mime != null) MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) else null
+            }.getOrNull()?.trim()?.lowercase()
+                ?.takeIf { it.length in 2..5 && it.all(Char::isLetterOrDigit) }
+            val pathExt = track.path.substringBefore('?').substringBefore('#')
+                .substringAfterLast('/', "")
+                .substringAfterLast('.', "")
+                .trim()
+                .lowercase()
+                .takeIf { it.length in 2..5 && it.all(Char::isLetterOrDigit) }
+            formatExt ?: mimeExt ?: pathExt ?: "mp3"
         }
         val inputStream = if (extractedFile != null && extractedFile.exists()) {
             runCatching { FileInputStream(extractedFile) }.getOrNull()
@@ -3223,6 +3263,7 @@ object HybridSyncMusicEngine {
                 socket = Socket()
                 socket.tcpNoDelay = true
                 socket.connect(InetSocketAddress(hostIp, ctrlPort), 3500)
+                socket.soTimeout = 12_000
                 guestTcpSocket = socket
 
                 val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
@@ -3395,9 +3436,9 @@ object HybridSyncMusicEngine {
     ): RemoteSyncTrackState? {
         val p = line.split("|")
         if (p.size < 10) return null
-        val trackId = p[1]
-        val title = p[2]
-        val artist = p[3]
+        val trackId = unescapeWireField(p[1])
+        val title = unescapeWireField(p[2])
+        val artist = unescapeWireField(p[3])
         val durationMs = p[4].toLongOrNull() ?: 0L
         val posMs = p[5].toLongOrNull() ?: 0L
         val isPlaying = p[6].equals("true", ignoreCase = true)
@@ -3433,7 +3474,7 @@ object HybridSyncMusicEngine {
         stopDiscovery()
         stopBlePartyAdvertising()
         WifiDirectTransferEngine.unregisterNsdService(appContext, WifiDirectTransferEngine.NSD_SYNC_TYPE)
-        WifiDirectTransferEngine.stopWifiP2p(appContext, removeGroup = false)
+        WifiDirectTransferEngine.stopWifiP2p(appContext, removeGroup = true)
         WifiDirectTransferEngine.releaseHighSpeedWifiLock()
         _role.value = SyncPartyRole.IDLE
         _isBluetoothHostActive.value = false
@@ -3591,15 +3632,14 @@ object HybridSyncMusicEngine {
                 object : WifiManager.LocalOnlyHotspotCallback() {
                     override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation?) {
                         localHotspotReservation = reservation
-                        val config = reservation?.softApConfiguration
                         val ssid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            config?.ssid.orEmpty()
+                            reservation?.softApConfiguration?.ssid.orEmpty()
                         } else {
                             @Suppress("DEPRECATION")
                             reservation?.wifiConfiguration?.SSID.orEmpty().trim('"')
                         }
                         val pass = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            config?.passphrase.orEmpty()
+                            reservation?.softApConfiguration?.passphrase.orEmpty()
                         } else {
                             @Suppress("DEPRECATION")
                             reservation?.wifiConfiguration?.preSharedKey.orEmpty().trim('"')
@@ -3649,7 +3689,9 @@ object HybridSyncMusicEngine {
     }
 
     fun stopLocalPartyHotspot() {
-        runCatching { localHotspotReservation?.close() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { localHotspotReservation?.close() }
+        }
         localHotspotReservation = null
         _isLocalHotspotActive.value = false
         _localHotspotSsid.value = ""

@@ -29,17 +29,42 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        private const val DB_NAME = "hybrid_player_database"
+        private const val LEGACY_DB_NAME = "max_player_database"
+
+        private fun migrateLegacyDbFileIfNeeded(appContext: Context) {
+            try {
+                val targetDb = appContext.getDatabasePath(DB_NAME)
+                val legacyDb = appContext.getDatabasePath(LEGACY_DB_NAME)
+                if (!targetDb.exists() && legacyDb.exists()) {
+                    targetDb.parentFile?.mkdirs()
+                    legacyDb.copyTo(targetDb, overwrite = false)
+                    listOf("-wal", "-shm", "-journal").forEach { suffix ->
+                        val legacySide = java.io.File(legacyDb.absolutePath + suffix)
+                        if (legacySide.exists()) {
+                            legacySide.copyTo(java.io.File(targetDb.absolutePath + suffix), overwrite = false)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    AppDatabase::class.java,
-                    "max_player_database"
-                )
-                    .fallbackToDestructiveMigration(dropAllTables = true)
-                    .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
-                    .build()
-                    .also { INSTANCE = it }
+                INSTANCE ?: run {
+                    val appCtx = context.applicationContext
+                    migrateLegacyDbFileIfNeeded(appCtx)
+                    Room.databaseBuilder(
+                        appCtx,
+                        AppDatabase::class.java,
+                        DB_NAME
+                    )
+                        .fallbackToDestructiveMigration(dropAllTables = true)
+                        .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
+                        .build()
+                        .also { INSTANCE = it }
+                }
             }
         }
     }

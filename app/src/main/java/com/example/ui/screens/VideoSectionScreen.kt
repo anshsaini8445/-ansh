@@ -124,22 +124,8 @@ fun VideoSectionScreen(
     var initialStatusReelIndex by remember { mutableIntStateOf(0) }
 
     var showSortDialog by remember { mutableStateOf(false) }
-    var showThemeStudioDialog by remember { mutableStateOf(false) }
     var isHistoryCollapsed by remember { mutableStateOf(false) }
     var actionTargetVideo by remember { mutableStateOf<MediaItem?>(null) }
-
-    val galleryWallpaperLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            viewModel.saveCustomGalleryWallpaperFromUri(uri)
-            Toast.makeText(
-                context,
-                if (isHindi) "✨ आपकी फोटो हर स्क्रीन पर स्थायी रूप से सेट हो गई!" else "✨ Your Gallery Photo is set permanently across all screens!",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
-    }
 
     val pickVideosLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -1517,32 +1503,6 @@ fun VideoSectionScreen(
         )
     }
 
-    // --- THEME & GALLERY PHOTO WALLPAPER STUDIO DIALOG ---
-    if (showThemeStudioDialog) {
-        ThemeStudio60Dialog(
-            activeTheme = activeTheme,
-            onSelectTheme = { themeName ->
-                viewModel.selectTheme(themeName)
-            },
-            onPickGalleryWallpaper = {
-                galleryWallpaperLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-            },
-            onClearGalleryWallpaper = {
-                viewModel.setCustomWallpaper(null)
-                viewModel.selectTheme("Hybrid Emerald")
-                Toast.makeText(
-                    context,
-                    if (isHindi) "डिफ़ॉल्ट थीम (Hybrid Emerald) लागू की गई" else "Default Theme (Hybrid Emerald) Restored",
-                    Toast.LENGTH_SHORT
-                ).show()
-            },
-            hasCustomWallpaper = customWallpaperUri != null,
-            onDismiss = { showThemeStudioDialog = false }
-        )
-    }
-
     // --- MULTI-SELECT DETAILS DIALOG (Option 3 in Bottom Action Bar) ---
     if (showMultiSelectDetailsDialog) {
         val selectedItems = remember(selectedIds.toList(), videos) {
@@ -1819,6 +1779,7 @@ fun VideoSectionScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color(0xFF192436))
                             .clickable {
@@ -1827,19 +1788,83 @@ fun VideoSectionScreen(
                                 selectedIds.clear()
                                 Toast.makeText(
                                     context,
-                                    if (isHindi) "♻️ रीसायकल बिन में भेजा गया" else "♻️ Moved ${selectedItems.size} video(s) to Recycle Bin",
+                                    if (isHindi) "♻️ रीसायकल बिन में भेजा गया (30 दिन सुरक्षित)" else "♻️ Moved ${selectedItems.size} video(s) to Recycle Bin (30 Days Safe)",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.RestoreFromTrash, contentDescription = null, tint = HybridCoralRed)
+                        Icon(Icons.Default.RestoreFromTrash, contentDescription = null, tint = HybridGold)
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
-                            text = if (isHindi) "रीसायकल बिन में डालें (Recycle Bin)" else "Move to Recycle Bin",
-                            color = HybridCoralRed,
+                            text = if (isHindi) "रीसायकल बिन में डालें (30 दिन सुरक्षित)" else "Move to Recycle Bin (30 Days Safe)",
+                            color = Color.White,
                             fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
+                    }
+
+                    // 8. Direct Permanent Delete from Phone
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(HybridCoralRed.copy(alpha = 0.14f))
+                            .border(1.dp, HybridCoralRed.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .clickable {
+                                val batchToDelete = selectedItems.toList()
+                                showMultiSelectMoreDialog = false
+                                coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    val deletedNow = mutableListOf<MediaItem>()
+                                    val remainingItems = batchToDelete.filter { item ->
+                                        val deleted = PermanentDeleteHelper.deletePermanently(context, item)
+                                        if (deleted) deletedNow.add(item)
+                                        !deleted
+                                    }
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                        if (deletedNow.isNotEmpty()) {
+                                            viewModel.notifyExternalPermanentDeleteSuccess(deletedNow)
+                                        }
+                                        if (remainingItems.isNotEmpty()) {
+                                            val sysPending = PermanentDeleteHelper.createSystemPermanentDeleteRequest(context, remainingItems)
+                                            if (sysPending != null) {
+                                                pendingSystemBatchDeleteItems = remainingItems
+                                                try {
+                                                    systemBatchDeleteLauncher.launch(
+                                                        androidx.activity.result.IntentSenderRequest.Builder(sysPending.intentSender).build()
+                                                    )
+                                                    return@withContext
+                                                } catch (_: Exception) {
+                                                    pendingSystemBatchDeleteItems = emptyList()
+                                                }
+                                            }
+                                            Toast.makeText(
+                                                context,
+                                                if (isHindi) "कुछ फ़ाइलें डिलीट नहीं हो सकीं" else "Some files could not be deleted directly",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        } else {
+                                            selectedIds.clear()
+                                            Toast.makeText(
+                                                context,
+                                                if (isHindi) "${batchToDelete.size} वीडियो हमेशा के लिए हटा दिए गए" else "Deleted ${batchToDelete.size} Video(s) Permanently",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.DeleteForever, contentDescription = null, tint = HybridCoralRed)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = if (isHindi) "फ़ोन से हमेशा के लिए हटाएं (Permanent Delete)" else "Permanent Delete from Phone",
+                            color = HybridCoralRed,
+                            fontWeight = FontWeight.ExtraBold,
                             fontSize = 14.sp
                         )
                     }
@@ -2400,48 +2425,72 @@ private fun StatusReelsVerticalPagerView(
                                         }
 
                                         fun startReelFdFallback(): Boolean {
-                                            var rawMp: android.media.MediaPlayer? = null
                                             return try {
                                                 fallbackReelMediaPlayer?.let { prev ->
                                                     runCatching { prev.stop(); prev.release() }
                                                 }
-                                                rawMp = android.media.MediaPlayer()
+                                                val rawMp = android.media.MediaPlayer()
                                                 fallbackReelMediaPlayer = rawMp
-                                                val pfd = if (video.path.startsWith("content://")) {
-                                                    ctx.contentResolver.openFileDescriptor(Uri.parse(video.path), "r")
-                                                } else {
-                                                    runCatching {
-                                                        android.os.ParcelFileDescriptor.open(
-                                                            File(video.path),
-                                                            android.os.ParcelFileDescriptor.MODE_READ_ONLY
-                                                        )
-                                                    }.getOrNull()
-                                                }
-                                                if (pfd != null) {
-                                                    try {
-                                                        rawMp.setDataSource(pfd.fileDescriptor)
-                                                    } finally {
-                                                        runCatching { pfd.close() }
+                                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                                    val pfd = try {
+                                                        if (video.path.startsWith("content://")) {
+                                                            ctx.contentResolver.openFileDescriptor(Uri.parse(video.path), "r")
+                                                        } else {
+                                                            runCatching {
+                                                                android.os.ParcelFileDescriptor.open(
+                                                                    File(video.path),
+                                                                    android.os.ParcelFileDescriptor.MODE_READ_ONLY
+                                                                )
+                                                            }.getOrNull()
+                                                        }
+                                                    } catch (_: Exception) {
+                                                        null
                                                     }
-                                                    capReelSurfaceBuffer(1280, 720)
-                                                    rawMp.setDisplay(holder)
-                                                    rawMp.setOnPreparedListener { mp -> configureReelMp(mp) }
-                                                    rawMp.setOnErrorListener { failedMp, _, _ ->
-                                                        runCatching { failedMp.release() }
-                                                        if (fallbackReelMediaPlayer === failedMp) fallbackReelMediaPlayer = null
-                                                        isSoftwareReelFallback = true
-                                                        true
+                                                    if (pfd != null) {
+                                                        val dsOk = try {
+                                                            rawMp.setDataSource(pfd.fileDescriptor)
+                                                            true
+                                                        } catch (_: Exception) {
+                                                            false
+                                                        } finally {
+                                                            runCatching { pfd.close() }
+                                                        }
+                                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                                            if (!dsOk || fallbackReelMediaPlayer !== rawMp) {
+                                                                runCatching { rawMp.release() }
+                                                                if (fallbackReelMediaPlayer === rawMp) {
+                                                                    fallbackReelMediaPlayer = null
+                                                                    isSoftwareReelFallback = true
+                                                                }
+                                                                return@withContext
+                                                            }
+                                                            runCatching {
+                                                                capReelSurfaceBuffer(1280, 720)
+                                                                rawMp.setDisplay(holder)
+                                                                rawMp.setOnPreparedListener { mp -> configureReelMp(mp) }
+                                                                rawMp.setOnErrorListener { failedMp, _, _ ->
+                                                                    runCatching { failedMp.release() }
+                                                                    if (fallbackReelMediaPlayer === failedMp) fallbackReelMediaPlayer = null
+                                                                    isSoftwareReelFallback = true
+                                                                    true
+                                                                }
+                                                                rawMp.prepareAsync()
+                                                            }.onFailure {
+                                                                runCatching { rawMp.release() }
+                                                                if (fallbackReelMediaPlayer === rawMp) fallbackReelMediaPlayer = null
+                                                                isSoftwareReelFallback = true
+                                                            }
+                                                        }
+                                                    } else {
+                                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                                            runCatching { rawMp.release() }
+                                                            if (fallbackReelMediaPlayer === rawMp) fallbackReelMediaPlayer = null
+                                                            isSoftwareReelFallback = true
+                                                        }
                                                     }
-                                                    rawMp.prepareAsync()
-                                                    true
-                                                } else {
-                                                    runCatching { rawMp.release() }
-                                                    fallbackReelMediaPlayer = null
-                                                    isSoftwareReelFallback = true
-                                                    false
                                                 }
+                                                true
                                             } catch (_: Exception) {
-                                                runCatching { rawMp?.release() }
                                                 fallbackReelMediaPlayer = null
                                                 isSoftwareReelFallback = true
                                                 false
@@ -2700,58 +2749,7 @@ private fun StatusReelsVerticalPagerView(
                                 .minimumInteractiveComponentSize()
                                 .clickable {
                                     coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                        val savedOk = try {
-                                            val safeFileName = "${video.cleanTitle.replace(Regex("[^a-zA-Z0-9 _-]"), "").take(30).ifBlank { "Status" }}_${video.id.hashCode()}.mp4"
-                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                                                val values = android.content.ContentValues().apply {
-                                                    put(android.provider.MediaStore.Video.Media.DISPLAY_NAME, safeFileName)
-                                                    put(android.provider.MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                                                    put(android.provider.MediaStore.Video.Media.RELATIVE_PATH, "${android.os.Environment.DIRECTORY_MOVIES}/HybridStatus")
-                                                    put(android.provider.MediaStore.Video.Media.IS_PENDING, 1)
-                                                }
-                                                val uri = context.contentResolver.insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                                                if (uri != null) {
-                                                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                                                        if (video.path.startsWith("content://")) {
-                                                            context.contentResolver.openInputStream(Uri.parse(video.path))?.use { it.copyTo(out) }
-                                                        } else {
-                                                            val src = File(video.path)
-                                                            if (src.exists()) src.inputStream().use { it.copyTo(out) }
-                                                        }
-                                                    }
-                                                    values.clear()
-                                                    values.put(android.provider.MediaStore.Video.Media.IS_PENDING, 0)
-                                                    context.contentResolver.update(uri, values, null, null)
-                                                    true
-                                                } else false
-                                            } else {
-                                                val moviesDir = android.os.Environment.getExternalStoragePublicDirectory(
-                                                    android.os.Environment.DIRECTORY_MOVIES
-                                                )
-                                                val statusSaveDir = File(moviesDir, "HybridStatus")
-                                                if (!statusSaveDir.exists()) statusSaveDir.mkdirs()
-                                                val dstFile = File(statusSaveDir, safeFileName)
-                                                if (!dstFile.exists()) {
-                                                    if (video.path.startsWith("content://")) {
-                                                        context.contentResolver.openInputStream(Uri.parse(video.path))?.use { input ->
-                                                            dstFile.outputStream().use { output -> input.copyTo(output) }
-                                                        }
-                                                    } else {
-                                                        val src = File(video.path)
-                                                        if (src.exists()) src.copyTo(dstFile, overwrite = true)
-                                                    }
-                                                    android.media.MediaScannerConnection.scanFile(
-                                                        context,
-                                                        arrayOf(dstFile.absolutePath),
-                                                        arrayOf("video/mp4"),
-                                                        null
-                                                    )
-                                                }
-                                                dstFile.exists() && dstFile.length() > 0L
-                                            }
-                                        } catch (_: Exception) {
-                                            false
-                                        }
+                                        val savedOk = com.example.helpers.StatusSaveHelper.saveStatusVideoToGallery(context, video)
                                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                                             if (savedOk) {
                                                 if (!isLiked) onToggleLike(video)

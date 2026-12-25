@@ -76,9 +76,47 @@ fun MediaSevenActionDialog(
     val sheetAccent = if (isSimple) SimpleModeUiState.accentColor() else HybridEmerald
     val mutedTextCol = if (isSimple) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
     var showTrackDetailsSubView by remember { mutableStateOf(false) }
-    var showPermanentDeleteConfirm by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameText by remember(item.cleanTitle) { mutableStateOf(item.cleanTitle) }
+    var pendingRenameValues by remember { mutableStateOf<Pair<android.net.Uri, android.content.ContentValues>?>(null) }
+    var pendingRenameLabel by remember { mutableStateOf("") }
+
+    val renamePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val pending = pendingRenameValues
+        pendingRenameValues = null
+        if (result.resultCode == Activity.RESULT_OK && pending != null) {
+            actionScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching { context.contentResolver.update(pending.first, pending.second, null, null) > 0 }
+                        .getOrDefault(false)
+                }
+                if (ok) {
+                    onRenameCompleted?.invoke()
+                    Toast.makeText(
+                        context,
+                        if (isHindi) "नाम बदल दिया गया: $pendingRenameLabel" else "Renamed to $pendingRenameLabel",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        context,
+                        if (isHindi) "नाम नहीं बदला जा सका" else "Could not rename file",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                showRenameDialog = false
+                onDismiss()
+            }
+        } else {
+            Toast.makeText(
+                context,
+                if (isHindi) "नाम बदलने की परमिशन रद्द की गई" else "Rename permission cancelled",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 
     val systemDeleteLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
@@ -128,6 +166,7 @@ fun MediaSevenActionDialog(
                         val trimmed = renameText.trim()
                         if (trimmed.isNotEmpty()) {
                             actionScope.launch {
+                                var pendingSender: android.content.IntentSender? = null
                                 val renamedOk = withContext(Dispatchers.IO) {
                                     var ok = false
                                     try {
@@ -162,13 +201,37 @@ fun MediaSevenActionDialog(
                                                         if (ext.isNotEmpty() && !safeName.endsWith(".$ext", true)) "$safeName.$ext" else safeName
                                                     )
                                                 }
-                                                ok = context.contentResolver.update(msUri, values, null, null) > 0
+                                                try {
+                                                    ok = context.contentResolver.update(msUri, values, null, null) > 0
+                                                } catch (rse: SecurityException) {
+                                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+                                                        rse is android.app.RecoverableSecurityException
+                                                    ) {
+                                                        pendingRenameValues = msUri to values
+                                                        pendingRenameLabel = trimmed
+                                                        pendingSender = rse.userAction.actionIntent.intentSender
+                                                    }
+                                                }
                                             }
                                         }
                                     } catch (_: Exception) {
                                         ok = false
                                     }
                                     ok
+                                }
+                                if (pendingSender != null) {
+                                    runCatching {
+                                        renamePermissionLauncher.launch(
+                                            IntentSenderRequest.Builder(pendingSender!!).build()
+                                        )
+                                    }.onFailure {
+                                        Toast.makeText(
+                                            context,
+                                            if (isHindi) "रीनेम परमिशन नहीं खुल सकी" else "Could not open rename permission prompt",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                    return@launch
                                 }
                                 if (renamedOk) {
                                     onRenameCompleted?.invoke()
@@ -188,8 +251,11 @@ fun MediaSevenActionDialog(
                                 onDismiss()
                             }
                         } else {
-                            showRenameDialog = false
-                            onDismiss()
+                            Toast.makeText(
+                                context,
+                                if (isHindi) "कृपया सही फ़ाइल नाम दर्ज करें" else "Please enter a valid file name",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = sheetAccent)
@@ -314,7 +380,7 @@ fun MediaSevenActionDialog(
                             icon = Icons.Default.Edit,
                             title = if (isHindi) "नाम बदलें" else "Rename",
                             tint = HybridGold,
-                            testTag = "menu_action_copy_link",
+                            testTag = "menu_action_rename",
                             onClick = { showRenameDialog = true }
                         )
                     }
@@ -356,7 +422,7 @@ fun MediaSevenActionDialog(
                         title = if (isHindi) "फ़ाइल का नाम बदलें" else "Rename File",
                         subtitle = item.cleanTitle,
                         tint = HybridGold,
-                        testTag = "menu_action_copy_link",
+                        testTag = "menu_action_rename",
                         onClick = { showRenameDialog = true }
                     )
                 }
@@ -588,8 +654,8 @@ private fun TrackCodecDetailsDialog(
         }
     }
     val bitrateKbps = remember(exactBytes, item.duration) {
-        val secs = (item.duration / 1000L).coerceAtLeast(1L)
-        ((exactBytes * 8L) / 1000L / secs).coerceAtLeast(128L)
+        if (item.duration <= 0L || exactBytes <= 0L) 0L
+        else ((exactBytes * 8L) / item.duration).coerceAtLeast(1L)
     }
 
     val isSimple = SimpleModeUiState.isEnabled
@@ -632,7 +698,7 @@ private fun TrackCodecDetailsDialog(
                 )
                 DetailKeyValueRow(
                     if (isHindi) "बिटरेट" else "Bitrate",
-                    "$bitrateKbps kbps",
+                    if (bitrateKbps > 0L) "$bitrateKbps kbps" else (if (isHindi) "अज्ञात" else "Unknown"),
                     Color.White
                 )
                 DetailKeyValueRow(

@@ -1,13 +1,10 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
--->
+<?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="sharedpref" path="HYBRID_VAULT_SECURITY_V3.xml" />
+    <exclude domain="sharedpref" path="HYBRID_SECURITY_FORTRESS_V2.xml" />
+    <exclude domain="sharedpref" path="HYBRID_VAULT_PRIVATE_META_V2.xml" />
+    <exclude domain="sharedpref" path="HYBRID_RECYCLE_BIN_PREFS.xml" />
+    <exclude domain="sharedpref" path="hybrid_media_notif_snapshot_v1.xml" />
+    <exclude domain="file" path=".hybrid_vault" />
+    <exclude domain="file" path=".vault_intruders" />
 </full-backup-content>

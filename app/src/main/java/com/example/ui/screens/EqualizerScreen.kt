@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,13 +32,17 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.SimpleModeUiState
 import com.example.ui.theme.contrastContentColor
 import com.example.viewmodel.PlayerViewModel
+import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -49,6 +54,7 @@ fun EqualizerScreen(
     val activePreset by viewModel.equalizerPreset.collectAsState()
     val bands by viewModel.equalizerBands.collectAsState()
     val bassBoostEnabled by viewModel.bassBoostEnabled.collectAsState()
+    BackHandler(onBack = onBackClick)
     val is200BoostEnabled by viewModel.is200BoostEnabled.collectAsState()
 
     val bandLabels = listOf("60Hz", "230Hz", "910Hz", "4kHz", "14kHz")
@@ -179,7 +185,7 @@ fun EqualizerScreen(
                             shape = RoundedCornerShape(50)
                         ) {
                             Text(
-                                text = activePreset.uppercase(),
+                                text = activePreset.uppercase(Locale.US),
                                 color = effectiveAccent,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -195,7 +201,6 @@ fun EqualizerScreen(
                     ) {
                         val width = size.width
                         val height = size.height
-                        val midY = height / 2f
 
                         // Draw +12dB, 0dB, -12dB horizontal grid lines
                         listOf(0.15f, 0.5f, 0.85f).forEach { ratio ->
@@ -329,7 +334,7 @@ fun EqualizerScreen(
                             borderColor = effectiveDivider,
                             selectedBorderColor = effectiveAccent
                         ),
-                        modifier = Modifier.testTag("eq_preset_${preset.lowercase().replace(" ", "_")}")
+                        modifier = Modifier.testTag("eq_preset_${preset.lowercase(Locale.US).replace(" ", "_")}")
                     )
                 }
             }
@@ -386,7 +391,7 @@ fun EqualizerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         bands.forEachIndexed { idx, valPct ->
-                            val dbVal = ((valPct - 50) * 12) / 50
+                            val dbVal = (((valPct - 50) * 12f) / 50f).roundToInt()
                             val dbText = when {
                                 dbVal > 0 -> "+$dbVal dB"
                                 dbVal < 0 -> "$dbVal dB"
@@ -464,7 +469,24 @@ fun EqualizerScreen(
                                             .graphicsLayer {
                                                 rotationZ = 270f
                                             }
+                                            .layout { measurable, constraints ->
+                                                val placeable = measurable.measure(
+                                                    Constraints(
+                                                        minWidth = constraints.minHeight,
+                                                        maxWidth = constraints.maxHeight,
+                                                        minHeight = constraints.minWidth,
+                                                        maxHeight = constraints.maxWidth
+                                                    )
+                                                )
+                                                layout(placeable.height, placeable.width) {
+                                                    placeable.place(
+                                                        x = -(placeable.width - placeable.height) / 2,
+                                                        y = -(placeable.height - placeable.width) / 2
+                                                    )
+                                                }
+                                            }
                                             .width(175.dp)
+                                            .height(48.dp)
                                             .testTag("eq_band_slider_$idx")
                                     )
                                 }
@@ -529,7 +551,7 @@ fun EqualizerScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
                                 Text(
-                                    text = "MAX Mega Bass Boost",
+                                    text = "Hybrid Mega Bass Boost",
                                     color = Color.White,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold
@@ -615,32 +637,5 @@ fun EqualizerScreen(
 
             Spacer(modifier = Modifier.height(28.dp))
         }
-    }
-}
-
-@Composable
-fun PresetChip(
-    name: String,
-    isActive: Boolean,
-    onClick: () -> Unit,
-    accentColor: Color,
-    modifier: Modifier = Modifier
-) {
-    val resolvedAccent = if (SimpleModeUiState.isEnabled) SimpleModeUiState.accentColor() else accentColor
-    val resolvedSurface = if (SimpleModeUiState.isEnabled) SimpleModeUiState.surfaceColor() else MaterialTheme.colorScheme.surface
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (isActive) resolvedAccent else resolvedSurface)
-            .clickable { onClick() }
-            .padding(vertical = 12.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = name,
-            color = if (isActive) contrastContentColor(resolvedAccent) else Color.White,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold
-        )
     }
 }

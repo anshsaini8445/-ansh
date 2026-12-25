@@ -93,8 +93,8 @@ object LiquidThemeCatalog {
         StudioThemePalette("Hypercar Lime", Color(0xFFAEEA00), Color(0xFF00E676), Color(0xFF090E04), Color(0xFF17240B)),
         StudioThemePalette("Formula Rosso", Color(0xFFFF1744), Color(0xFFFF9100), Color(0xFF120406), Color(0xFF280B10)),
         StudioThemePalette("Miami Vice 80s", Color(0xFF00E5FF), Color(0xFFFF4081), Color(0xFF070B16), Color(0xFF151E36)),
-        StudioThemePalette("Razer Venom Green", Color(0xFF00FF00), Color(0xFF00E676), Color(0xFF030A03), Color(0xFF0B1E0B)),
-        StudioThemePalette("PlayStation Cobalt", Color(0xFF2962FF), Color(0xFF00E5FF), Color(0xFF040814), Color(0xFF0D1730)),
+        StudioThemePalette("Venom Neon Green", Color(0xFF00FF00), Color(0xFF00E676), Color(0xFF030A03), Color(0xFF0B1E0B)),
+        StudioThemePalette("Console Cobalt", Color(0xFF2962FF), Color(0xFF00E5FF), Color(0xFF040814), Color(0xFF0D1730)),
         StudioThemePalette("Sunset Horizon", Color(0xFFFF7043), Color(0xFFFFCA28), Color(0xFF120806), Color(0xFF26130E)),
         StudioThemePalette("Glacier Mint", Color(0xFF80CBC4), Color(0xFF4DD0E1), Color(0xFF060E0E), Color(0xFF112222)),
         StudioThemePalette("Velvet Orchid", Color(0xFFBA68C8), Color(0xFFF06292), Color(0xFF0F0712), Color(0xFF221129)),
@@ -125,6 +125,7 @@ object LiquidThemeCatalog {
         val prim = Color(prefs.getInt(PREF_CUSTOM_PRIMARY, Color(0xFFFF2A4B).toArgb()))
         val sec = Color(prefs.getInt(PREF_CUSTOM_SECONDARY, Color(0xFF00E5FF).toArgb()))
         val bg = Color(prefs.getInt(PREF_CUSTOM_BG, Color(0xFF080D16).toArgb()))
+        val glassAlpha = prefs.getFloat(PREF_CUSTOM_GLASS_ALPHA, 0.24f).coerceIn(0.10f, 0.55f)
         val surface = Color(
             red = (bg.red + prim.red * 0.12f).coerceIn(0f, 1f),
             green = (bg.green + prim.green * 0.12f).coerceIn(0f, 1f),
@@ -136,7 +137,8 @@ object LiquidThemeCatalog {
             primary = prim,
             secondary = sec,
             background = bg,
-            surface = surface
+            surface = surface,
+            glassAlpha = glassAlpha
         )
     }
 
@@ -180,8 +182,16 @@ fun ThemeStudio60Dialog(
     val initialCustom = remember { LiquidThemeCatalog.getCustomPalette(context) }
     var customPrimary by remember { mutableStateOf(initialCustom.primary) }
     var customSecondary by remember { mutableStateOf(initialCustom.secondary) }
-    var customBgMode by remember { mutableStateOf(0) } // 0 = Deep Glass, 1 = AMOLED Black, 2 = Midnight Navy
-    var customGlassAlpha by remember { mutableStateOf(0.24f) }
+    var customBgMode by remember {
+        mutableStateOf(
+            when (initialCustom.background) {
+                Color(0xFF000000) -> 1
+                Color(0xFF050B18) -> 2
+                else -> 0
+            }
+        )
+    } // 0 = Deep Glass, 1 = AMOLED Black, 2 = Midnight Navy
+    var customGlassAlpha by remember { mutableStateOf(initialCustom.glassAlpha.coerceIn(0.12f, 0.48f)) }
 
     val filteredThemes = remember(searchFilter) {
         if (searchFilter.isBlank()) LiquidThemeCatalog.ALL_60_THEMES
@@ -230,6 +240,7 @@ fun ThemeStudio60Dialog(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(if (active) HybridEmerald else Color.Transparent)
                                 .clickable { selectedTab = idx }
@@ -356,16 +367,23 @@ fun ThemeStudio60Dialog(
                             val isSelected = customPrimary == swatch
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .minimumInteractiveComponentSize()
                                     .clip(CircleShape)
-                                    .background(swatch)
-                                    .border(
-                                        width = if (isSelected) 3.dp else 1.dp,
-                                        color = if (isSelected) Color.White else Color.Black.copy(alpha = 0.4f),
-                                        shape = CircleShape
-                                    )
-                                    .clickable { customPrimary = swatch }
-                            )
+                                    .clickable { customPrimary = swatch },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch)
+                                        .border(
+                                            width = if (isSelected) 3.dp else 1.dp,
+                                            color = if (isSelected) Color.White else Color.Black.copy(alpha = 0.4f),
+                                            shape = CircleShape
+                                        )
+                                )
+                            }
                         }
                     }
 
@@ -380,16 +398,23 @@ fun ThemeStudio60Dialog(
                             val isSelected = customSecondary == swatch
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .minimumInteractiveComponentSize()
                                     .clip(CircleShape)
-                                    .background(swatch)
-                                    .border(
-                                        width = if (isSelected) 3.dp else 1.dp,
-                                        color = if (isSelected) Color.White else Color.Black.copy(alpha = 0.4f),
-                                        shape = CircleShape
-                                    )
-                                    .clickable { customSecondary = swatch }
-                            )
+                                    .clickable { customSecondary = swatch },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch)
+                                        .border(
+                                            width = if (isSelected) 3.dp else 1.dp,
+                                            color = if (isSelected) Color.White else Color.Black.copy(alpha = 0.4f),
+                                            shape = CircleShape
+                                        )
+                                )
+                            }
                         }
                     }
 
@@ -409,6 +434,7 @@ fun ThemeStudio60Dialog(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
+                                    .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (active) customPrimary else HybridCardAlt)
                                     .clickable { customBgMode = mode }
@@ -417,7 +443,7 @@ fun ThemeStudio60Dialog(
                             ) {
                                 Text(
                                     text = label,
-                                    color = if (active) Color.Black else Color.White,
+                                    color = if (active) contrastContentColor(customPrimary) else Color.White,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
@@ -462,11 +488,12 @@ fun ThemeStudio60Dialog(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color.Black)
+                        val onCustomPrimary = contrastContentColor(customPrimary)
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = onCustomPrimary)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Apply My Custom Liquid Theme",
-                            color = Color.Black,
+                            color = onCustomPrimary,
                             fontWeight = FontWeight.ExtraBold
                         )
                     }

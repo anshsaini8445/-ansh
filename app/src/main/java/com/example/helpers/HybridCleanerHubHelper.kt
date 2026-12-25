@@ -169,15 +169,32 @@ object HybridCleanerHubHelper {
         return freed.coerceAtLeast(0L)
     }
 
+    internal fun shouldPreserveTempCacheFile(
+        file: File,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val name = file.name
+        if (name.startsWith(".vault_") || name.startsWith("vault_stream_") || name.startsWith("hybrid_intruder")) {
+            return true
+        }
+        val ageMs = nowMs - file.lastModified()
+        return ageMs in 0L..(5L * 60L * 1000L)
+    }
+
     private fun clearDirectoryContents(dir: File?): Long {
         if (dir == null || !dir.exists()) return 0L
         var freed = 0L
+        val nowMs = System.currentTimeMillis()
         try {
             dir.listFiles()?.forEach { child ->
                 if (child.isDirectory) {
-                    freed += clearDirectoryContents(child)
-                    child.delete()
-                } else {
+                    if (!child.name.startsWith(".vault_") && !child.name.startsWith("vault_")) {
+                        freed += clearDirectoryContents(child)
+                        if (child.listFiles().isNullOrEmpty()) {
+                            child.delete()
+                        }
+                    }
+                } else if (!shouldPreserveTempCacheFile(child, nowMs)) {
                     val len = child.length()
                     if (child.delete()) freed += len
                 }

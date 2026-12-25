@@ -48,13 +48,18 @@ fun PlaylistsScreen(
     var newPlaylistName by remember { mutableStateOf("") }
     
     var selectedPlaylist by remember { mutableStateOf<PlaylistEntity?>(null) }
-    val playlistItems by if (selectedPlaylist != null) {
-        viewModel.getPlaylistItemsFlow(selectedPlaylist!!.id, musicItems).collectAsState(emptyList())
-    } else {
-        remember { mutableStateOf(emptyList<MediaItem>()) }
+    val activePlaylistId = selectedPlaylist?.id
+    val playlistItemsFlow = remember(activePlaylistId, musicItems) {
+        if (activePlaylistId != null) {
+            viewModel.getPlaylistItemsFlow(activePlaylistId, musicItems)
+        } else {
+            kotlinx.coroutines.flow.flowOf(emptyList())
+        }
     }
+    val playlistItems by playlistItemsFlow.collectAsState(initial = emptyList())
 
     var showAddSongsDialog by remember { mutableStateOf(false) }
+    var showDeletePlaylistConfirm by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val handler: (MediaItem) -> Unit = { dropped ->
@@ -105,10 +110,7 @@ fun PlaylistsScreen(
                         IconButton(onClick = { showAddSongsDialog = true }) {
                             Icon(Icons.Default.Add, contentDescription = "Add Track", tint = effectiveAccent)
                         }
-                        IconButton(onClick = {
-                            viewModel.removePlaylist(selectedPlaylist!!.id)
-                            selectedPlaylist = null
-                        }) {
+                        IconButton(onClick = { showDeletePlaylistConfirm = true }) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete Playlist", tint = Color.Gray)
                         }
                     }
@@ -211,7 +213,10 @@ fun PlaylistsScreen(
                                     .mascotSongDropTarget(song)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(effectiveSurface)
-                                    .clickable { onPlayMusic(song) }
+                                    .clickable {
+                                        viewModel.setActiveAudioQueue(playlistItems)
+                                        onPlayMusic(song)
+                                    }
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -294,9 +299,46 @@ fun PlaylistsScreen(
         )
     }
 
+    // --- Delete Playlist Confirmation Dialog ---
+    if (showDeletePlaylistConfirm && selectedPlaylist != null) {
+        val targetPlaylist = selectedPlaylist!!
+        AlertDialog(
+            onDismissRequest = { showDeletePlaylistConfirm = false },
+            containerColor = effectiveSurface,
+            title = { Text("Delete Playlist?", color = Color.White) },
+            text = {
+                Text(
+                    text = "Remove \"${targetPlaylist.name}\"? Your audio files will remain safe on your phone.",
+                    color = Color.LightGray,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.removePlaylist(targetPlaylist.id)
+                        selectedPlaylist = null
+                        showDeletePlaylistConfirm = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeletePlaylistConfirm = false }) {
+                    Text("Cancel", color = Color.White)
+                }
+            }
+        )
+    }
+
     // --- Add Songs to Playlist Dialog ---
     if (showAddSongsDialog && selectedPlaylist != null) {
-        val nonPlaylistSongs = musicItems.filter { song -> playlistItems.none { it.id == song.id } }
+        val nonPlaylistSongs = remember(musicItems, playlistItems) {
+            val existingIds = playlistItems.mapTo(HashSet(playlistItems.size * 2)) { it.id }
+            musicItems.filter { it.id !in existingIds }
+        }
 
         AlertDialog(
             onDismissRequest = { showAddSongsDialog = false },

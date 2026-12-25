@@ -251,8 +251,15 @@ object QrBarcodeDecoderHelper {
         val w = bitmap.width
         val h = bitmap.height
         if (w <= 8 || h <= 8) return null
+        val isHw = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            bitmap.config == Bitmap.Config.HARDWARE
+        val readableBmp = if (isHw) bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null else bitmap
         val pixels = obtainIntBuffer(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        try {
+            readableBmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        } finally {
+            if (isHw) runCatching { readableBmp.recycle() }
+        }
         val reader = getReader()
         val source = RGBLuminanceSource(w, h, pixels)
         return try {

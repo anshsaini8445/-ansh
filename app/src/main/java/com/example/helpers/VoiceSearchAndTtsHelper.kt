@@ -307,13 +307,13 @@ fun VoiceAndTtsSearchBarActions(
     val googleSpeechIntentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        showLiveVoiceSheet = false
         if (result.resultCode == Activity.RESULT_OK) {
             val spokenList = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
             val bestSpoken = spokenList?.firstOrNull()?.trim().orEmpty()
             if (bestSpoken.isNotEmpty()) {
                 onQueryChange(bestSpoken)
                 onSearchConfirmed(bestSpoken)
-                showLiveVoiceSheet = false
                 val spokenFeedback = if (isHindi) {
                     "$bestSpoken खोजा गया"
                 } else {
@@ -353,7 +353,12 @@ fun VoiceAndTtsSearchBarActions(
             // LiveBolkarVoiceSearchDialog sequences the TTS prompt BEFORE starting SpeechRecognizer
             showLiveVoiceSheet = true
         } else {
-            showLiveVoiceSheet = true
+            showLiveVoiceSheet = false
+            Toast.makeText(
+                context,
+                if (isHindi) "माइक परमिशन नहीं मिली — Google Voice Popup खोल रहे हैं" else "Mic permission denied — opening Google Voice Popup",
+                Toast.LENGTH_SHORT
+            ).show()
             launchSystemGoogleVoiceDialog()
         }
     }
@@ -600,10 +605,38 @@ private fun LiveBolkarVoiceSearchDialog(
                     if (liveTranscript.isNotBlank()) {
                         onVoiceResultSelected(liveTranscript)
                     } else {
-                        statusLabel = if (isHindi) {
-                            "फिर से बोलने के लिए माइक टैप करें या 'Google Voice' दबाएं"
-                        } else {
-                            "Tap Mic to speak again or use 'Google Voice Popup'"
+                        statusLabel = when (error) {
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> if (isHindi) {
+                                "माइक परमिशन आवश्यक है — Settings में अनुमति दें"
+                            } else {
+                                "Microphone permission required — grant it in Settings"
+                            }
+                            SpeechRecognizer.ERROR_NETWORK,
+                            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> if (isHindi) {
+                                "इंटरनेट कनेक्शन जाँचें या फिर से प्रयास करें"
+                            } else {
+                                "Network error — check connection and try again"
+                            }
+                            SpeechRecognizer.ERROR_NO_MATCH -> if (isHindi) {
+                                "आवाज़ साफ़ नहीं सुनाई दी — फिर से बोलने के लिए माइक दबाएं"
+                            } else {
+                                "No match heard — tap Mic and speak clearly"
+                            }
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> if (isHindi) {
+                                "कोई आवाज़ नहीं मिली — माइक दबाकर फिर बोलें"
+                            } else {
+                                "Listening timed out — tap Mic to speak again"
+                            }
+                            SpeechRecognizer.ERROR_AUDIO -> if (isHindi) {
+                                "ऑडियो रिकॉर्डिंग त्रुटि — फिर प्रयास करें"
+                            } else {
+                                "Audio recording error — please try again"
+                            }
+                            else -> if (isHindi) {
+                                "फिर से बोलने के लिए माइक टैप करें या 'Google Voice' दबाएं"
+                            } else {
+                                "Tap Mic to speak again or use 'Google Voice Popup'"
+                            }
                         }
                     }
                 }
@@ -641,6 +674,11 @@ private fun LiveBolkarVoiceSearchDialog(
             sr.startListening(recognizerIntent)
         } catch (_: Exception) {
             isListeningActive = false
+            statusLabel = if (isHindi) {
+                "वॉइस माइक शुरू नहीं हो सका — 'Google Voice' दबाएं"
+            } else {
+                "Could not start mic — tap 'Google Voice Popup' below"
+            }
         }
     }
 
@@ -826,6 +864,7 @@ private fun LiveBolkarVoiceSearchDialog(
                                     color = accentColor.copy(alpha = 0.16f),
                                     shape = RoundedCornerShape(50),
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(50))
                                         .clickable {
                                             onVoiceResultSelected(term)

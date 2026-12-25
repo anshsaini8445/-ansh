@@ -190,7 +190,13 @@ object HybridMediaEngineFactory {
                 return builder.build()
             }
         }
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setExtensionRendererMode(
+                if (preferSoftwareAudio) {
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                } else {
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                }
+            )
             .setEnableDecoderFallback(true)
             .setMediaCodecSelector(
                 createHybridMediaCodecSelector(

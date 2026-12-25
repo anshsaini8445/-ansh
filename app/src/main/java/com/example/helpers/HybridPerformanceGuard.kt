@@ -58,26 +58,21 @@ object HybridPerformanceGuard {
         } catch (_: Exception) {
         }
 
-        // Built-in low-battery optimization is always enabled out-of-the-box without requiring a toggle.
-        _ultraBatterySaverEnabled.value = true
-        try {
+        val savedEnabled = runCatching {
             appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(KEY_ULTRA_BATTERY_SAVER, true)
-                .apply()
-        } catch (_: Exception) {
-        }
+                .getBoolean(KEY_ULTRA_BATTERY_SAVER, true)
+        }.getOrDefault(true)
+        _ultraBatterySaverEnabled.value = savedEnabled
     }
 
     fun setUltraBatterySaverEnabled(context: Context, enabled: Boolean) {
         appContextRef = context.applicationContext
-        // Built-in optimization stays permanently active so users get automatic battery savings seamlessly.
-        _ultraBatterySaverEnabled.value = true
+        _ultraBatterySaverEnabled.value = enabled
         try {
             context.applicationContext
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
-                .putBoolean(KEY_ULTRA_BATTERY_SAVER, true)
+                .putBoolean(KEY_ULTRA_BATTERY_SAVER, enabled)
                 .apply()
         } catch (_: Exception) {
         }
@@ -93,9 +88,9 @@ object HybridPerformanceGuard {
         return isUltraLowRamDevice() || totalRamMb <= 3450L || memoryClassMb <= 192
     }
 
-    /** Built-in Eco Battery Engine is permanently active across the app. */
+    /** Reflects whether Eco Battery Engine is currently enabled (defaults to true). */
     fun isEcoModeActive(context: Context? = appContextRef): Boolean {
-        return true
+        return _ultraBatterySaverEnabled.value
     }
 
     // --- Adaptive Media3 Video Buffering (prevents OOM & excessive disk/radio wakeups) ---

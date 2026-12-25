@@ -5,6 +5,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -111,6 +112,7 @@ fun MusicPlayerScreen(
     val musicItems by viewModel.musicItems.collectAsState()
     val videoItems by viewModel.videoItems.collectAsState()
     val privateItems by viewModel.privateItems.collectAsState()
+    val activeAudioQueue by viewModel.activeAudioQueue.collectAsState()
     val favoriteItems by viewModel.favoriteItems.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
     val playbackSpeed by viewModel.playbackSpeed.collectAsState()
@@ -148,7 +150,7 @@ fun MusicPlayerScreen(
 
     BackHandler(onBack = onBack)
 
-    val activeQueue = remember(nowPlaying, musicItems, videoItems, privateItems, isPrivateVaultMode) {
+    val activeQueue = remember(nowPlaying, musicItems, videoItems, privateItems, isPrivateVaultMode, activeAudioQueue) {
         if (isPrivateVaultMode) {
             val vaultPool = privateItems
             if (nowPlaying?.isVideo == true) {
@@ -157,7 +159,9 @@ fun MusicPlayerScreen(
                 vaultPool.filter { !it.isVideo }.ifEmpty { vaultPool }
             }
         } else if (nowPlaying?.isVideo == true) {
-            (musicItems + videoItems).distinctBy { it.id }
+            videoItems.ifEmpty { musicItems }
+        } else if (activeAudioQueue.isNotEmpty() && (nowPlaying == null || activeAudioQueue.any { it.id == nowPlaying?.id })) {
+            activeAudioQueue
         } else {
             musicItems.ifEmpty { videoItems }
         }
@@ -287,8 +291,9 @@ fun MusicPlayerScreen(
         val simpleAccent = com.example.ui.components.SimpleModeUiState.accentColor()
         val simpleMuted = com.example.ui.components.SimpleModeUiState.secondaryTextColor()
 
-        // 1. In Simple Mode render a clean flat dark backdrop (zero 3D visualizer/scenic clutter).
-        //    In Full Hybrid Mode render the 15-theme 3D Animated Visualizer OR Scenic Theme / Custom Wallpaper.
+        // 1. In Simple Mode render a clean flat dark backdrop.
+        //    In Full Hybrid Mode render the 15-theme 3D Animated Visualizer when enabled;
+        //    otherwise rely on MainActivity's shared scenic/wallpaper backdrop to avoid duplicate overdraw.
         if (isSimpleMode) {
             Box(
                 modifier = Modifier
@@ -302,21 +307,6 @@ fun MusicPlayerScreen(
                 isPlaying = isPlaying,
                 modifier = Modifier.fillMaxSize()
             )
-        } else {
-            GlobalScenicThemeBackdrop(
-                presetName = scenicBackdropPreset,
-                accentColor = accentColor,
-                modifier = Modifier.fillMaxSize()
-            )
-            if (customWallpaperUri != null) {
-                AsyncImage(
-                    model = customWallpaperUri,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    alpha = 0.42f,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
         }
 
         BoxWithConstraints(
@@ -419,7 +409,7 @@ fun MusicPlayerScreen(
                             }
                         }
 
-                        // Compact Cover / Lyrics Switcher (hides 3D Mascot tab in Simple Mode)
+                        // Compact Cover / 3D Gudda Stage / Lyrics Switcher (hides 3D Mascot tab in Simple Mode)
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(if (isSimpleMode) 12.dp else 18.dp))
@@ -438,7 +428,8 @@ fun MusicPlayerScreen(
                         ) {
                             val activePillColor = if (isSimpleMode) simpleAccent else HybridEmerald
                             val activePillContent = contrastContentColor(activePillColor)
-                            val coverSelected = centerMode != CenterDisplayMode.LYRICS
+                            val coverSelected = centerMode == CenterDisplayMode.TURNTABLE ||
+                                (isSimpleMode && centerMode == CenterDisplayMode.MASCOT_STAGE)
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(if (isSimpleMode) 9.dp else 15.dp))
@@ -453,6 +444,23 @@ fun MusicPlayerScreen(
                                     tint = if (coverSelected) activePillContent else Color.White,
                                     modifier = Modifier.size(17.dp)
                                 )
+                            }
+                            if (!isSimpleMode) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(15.dp))
+                                        .background(if (centerMode == CenterDisplayMode.MASCOT_STAGE) activePillColor else Color.Transparent)
+                                        .clickable { centerMode = CenterDisplayMode.MASCOT_STAGE }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Pets,
+                                        contentDescription = "3D Gudda Stage",
+                                        tint = if (centerMode == CenterDisplayMode.MASCOT_STAGE) activePillContent else Color.White,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
                             }
                             Box(
                                 modifier = Modifier
@@ -479,7 +487,7 @@ fun MusicPlayerScreen(
                     modifier = stageModifier,
                     contentAlignment = Alignment.Center
                 ) {
-                    val effectiveCenterMode = if (centerMode == CenterDisplayMode.MASCOT_STAGE) {
+                    val effectiveCenterMode = if (isSimpleMode && centerMode == CenterDisplayMode.MASCOT_STAGE) {
                         CenterDisplayMode.TURNTABLE
                     } else {
                         centerMode
@@ -705,11 +713,12 @@ fun MusicPlayerScreen(
                             )
 
                             // 3. Sleep Timer Orb (⏱️ — Live MM:SS.d Countdown)
+                            val sleepActiveTint = if (isSimpleMode) simpleAccent else HybridGold
                             Box(contentAlignment = Alignment.TopEnd) {
                                 LiquidGlassIconOrb(
                                     icon = Icons.Default.Timer,
                                     contentDescription = "Sleep Timer",
-                                    tintColor = if (sleepTimerRemainingMs > 0L) HybridGold else Color.White,
+                                    tintColor = if (sleepTimerRemainingMs > 0L) sleepActiveTint else Color.White,
                                     size = orbSize,
                                     iconSize = orbIconSize,
                                     isActive = sleepTimerRemainingMs > 0L,
@@ -721,12 +730,12 @@ fun MusicPlayerScreen(
                                         modifier = Modifier
                                             .offset(x = 6.dp, y = (-4).dp)
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(HybridGold)
+                                            .background(sleepActiveTint)
                                             .padding(horizontal = 4.dp, vertical = 1.dp)
                                     ) {
                                         Text(
                                             text = formatLiveSleepTimerMs(sleepTimerRemainingMs),
-                                            color = Color.Black,
+                                            color = contrastContentColor(sleepActiveTint),
                                             fontWeight = FontWeight.Black,
                                             fontSize = 10.sp
                                         )
@@ -801,8 +810,8 @@ fun MusicPlayerScreen(
                                     }
                                 )
                                 .clickable {
-                                    viewModel.toggleShuffleMode()
-                                    val msg = if (!isShuffleMode) {
+                                    val nextShuffle = viewModel.toggleShuffleMode()
+                                    val msg = if (nextShuffle) {
                                         if (isHindi) "🔀 रैंडम शफ़ल चालू (Shuffle Mode)" else "🔀 Shuffle Mode ON (Random)"
                                     } else {
                                         if (isHindi) "➡️ सीधा क्रम चालू (1→2 Line-by-Line)" else "➡️ Straight Line-by-Line Order (1→2)"
@@ -819,13 +828,6 @@ fun MusicPlayerScreen(
                                     tint = if (isSimpleMode) simpleAccent else HybridEmerald,
                                     modifier = Modifier.size(23.dp)
                                 )
-                            } else if (isSimpleMode) {
-                                Icon(
-                                    imageVector = Icons.Default.Shuffle,
-                                    contentDescription = "Straight Line Order",
-                                    tint = simpleMuted,
-                                    modifier = Modifier.size(22.dp)
-                                )
                             } else {
                                 // Straight Line-by-Line Sequential Icon + "1→2" Badge
                                 Column(
@@ -835,12 +837,12 @@ fun MusicPlayerScreen(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.TrendingFlat,
                                         contentDescription = "Straight Line Order",
-                                        tint = HybridCyan,
+                                        tint = if (isSimpleMode) simpleMuted else HybridCyan,
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Text(
                                         text = "1→2",
-                                        color = Color.White,
+                                        color = if (isSimpleMode) simpleMuted else Color.White,
                                         fontWeight = FontWeight.Black,
                                         fontSize = 10.sp
                                     )
@@ -910,8 +912,7 @@ fun MusicPlayerScreen(
                         // Rightmost ("Seedhe Haath"): Repeat Mode Cycle Button (Order -> Repeat All -> Repeat One)
                         IconButton(
                             onClick = {
-                                viewModel.cycleRepeatMode()
-                                val nextMode = (repeatMode + 1) % 3
+                                val nextMode = viewModel.cycleRepeatMode()
                                 val msg = when (nextMode) {
                                     2 -> if (isHindi) "एक गाना रिपीट (Repeat 1)" else "Repeat One Song 🔂"
                                     1 -> if (isHindi) "सभी गाने रिपीट (Repeat All)" else "Repeat All Songs 🔁"
@@ -923,9 +924,24 @@ fun MusicPlayerScreen(
                                 .size(48.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (repeatMode > 0) {
-                                        if (isSimpleMode) simpleAccent.copy(alpha = 0.16f) else HybridCyan.copy(alpha = 0.22f)
-                                    } else Color.Transparent
+                                    when {
+                                        repeatMode == 2 && isSimpleMode -> simpleAccent.copy(alpha = 0.22f)
+                                        repeatMode == 1 && isSimpleMode -> simpleAccent.copy(alpha = 0.14f)
+                                        repeatMode == 2 -> HybridGold.copy(alpha = 0.24f)
+                                        repeatMode == 1 -> HybridCyan.copy(alpha = 0.22f)
+                                        else -> Color.Transparent
+                                    }
+                                )
+                                .then(
+                                    if (!isSimpleMode && repeatMode > 0) {
+                                        Modifier.border(
+                                            1.2.dp,
+                                            if (repeatMode == 2) HybridGold else HybridCyan,
+                                            CircleShape
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
                                 )
                                 .testTag("music_repeat_btn")
                         ) {
@@ -934,13 +950,17 @@ fun MusicPlayerScreen(
                                     2 -> Icons.Default.RepeatOne
                                     else -> Icons.Default.Repeat
                                 },
-                                contentDescription = "Repeat Mode",
+                                contentDescription = when (repeatMode) {
+                                    2 -> "Repeat One Song"
+                                    1 -> "Repeat All Songs"
+                                    else -> "Play in Order (Repeat Off)"
+                                },
                                 tint = when {
                                     isSimpleMode && repeatMode > 0 -> simpleAccent
                                     isSimpleMode -> simpleMuted
                                     repeatMode == 2 -> HybridGold
                                     repeatMode == 1 -> HybridCyan
-                                    else -> Color.White.copy(alpha = 0.7f)
+                                    else -> Color.White.copy(alpha = 0.58f)
                                 },
                                 modifier = Modifier.size(24.dp)
                             )
@@ -948,15 +968,8 @@ fun MusicPlayerScreen(
                     }
 
                     // Up Next Queue Bar with Real Song Photo Thumbnail
-                    LiquidGlassBox(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("music_up_next_bar"),
-                        cornerRadius = 18.dp,
-                        tintColor = HybridEmerald,
-                        glassAlpha = 0.18f,
-                        onClick = { showUpNextQueueSheet = true }
-                    ) {
+                    val upNextAccent = if (isSimpleMode) simpleAccent else HybridEmerald
+                    val upNextContent: @Composable () -> Unit = {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -970,14 +983,14 @@ fun MusicPlayerScreen(
                                     isVideo = nextTrackInQueue.isVideo,
                                     modifier = Modifier.size(32.dp),
                                     cornerRadius = 8.dp,
-                                    accentColor = HybridEmerald
+                                    accentColor = upNextAccent
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                             } else {
                                 Icon(
                                     imageVector = Icons.Default.SkipNext,
                                     contentDescription = null,
-                                    tint = HybridEmerald,
+                                    tint = upNextAccent,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -994,9 +1007,34 @@ fun MusicPlayerScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                                 contentDescription = "Open Queue",
-                                tint = HybridEmerald,
+                                tint = upNextAccent,
                                 modifier = Modifier.size(20.dp)
                             )
+                        }
+                    }
+                    if (isSimpleMode) {
+                        Surface(
+                            onClick = { showUpNextQueueSheet = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("music_up_next_bar"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = SimpleModeUiState.surfaceColor(),
+                            border = BorderStroke(0.8.dp, SimpleModeUiState.dividerColor())
+                        ) {
+                            upNextContent()
+                        }
+                    } else {
+                        LiquidGlassBox(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("music_up_next_bar"),
+                            cornerRadius = 18.dp,
+                            tintColor = HybridEmerald,
+                            glassAlpha = 0.18f,
+                            onClick = { showUpNextQueueSheet = true }
+                        ) {
+                            upNextContent()
                         }
                     }
                 }
@@ -1064,8 +1102,11 @@ fun MusicPlayerScreen(
         var customMinutesText by remember { mutableStateOf("") }
         val presets = listOf(5, 10, 15, 30, 45, 60)
 
-        val sleepDlgBg = if (SimpleModeUiState.isEnabled) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg
-        val sleepStartAccent = if (SimpleModeUiState.isEnabled) SimpleModeUiState.accentColor() else HybridEmerald
+        val isSimpleSleep = SimpleModeUiState.isEnabled
+        val sleepDlgBg = if (isSimpleSleep) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg
+        val sleepStartAccent = if (isSimpleSleep) SimpleModeUiState.accentColor() else HybridEmerald
+        val sleepTimerAccent = if (isSimpleSleep) SimpleModeUiState.accentColor() else HybridGold
+        val sleepMuted = if (isSimpleSleep) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
         AlertDialog(
             onDismissRequest = { showSleepTimerSheet = false },
             containerColor = sleepDlgBg,
@@ -1074,7 +1115,7 @@ fun MusicPlayerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.Timer, contentDescription = null, tint = HybridGold)
+                    Icon(Icons.Default.Timer, contentDescription = null, tint = sleepTimerAccent)
                     Text(
                         text = if (isHindi) "लाइव स्लीप टाइमर (Live Countdown)" else "Live Sleep Timer Countdown",
                         color = Color.White,
@@ -1086,10 +1127,10 @@ fun MusicPlayerScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (sleepTimerRemainingMs > 0L) {
-                        LiquidGlassBox(
-                            modifier = Modifier.fillMaxWidth(),
+                        MusicAdaptiveDialogCard(
+                            isSimple = isSimpleSleep,
                             cornerRadius = 16.dp,
-                            tintColor = HybridGold,
+                            tintColor = sleepTimerAccent,
                             glassAlpha = 0.28f
                         ) {
                             Column(
@@ -1100,7 +1141,7 @@ fun MusicPlayerScreen(
                             ) {
                                 Text(
                                     text = if (isHindi) "लाइव उल्टी गिनती (मिनट : सेकंड : नैनो)" else "LIVE COUNTDOWN (MIN : SEC . TENTHS)",
-                                    color = HybridGold,
+                                    color = sleepTimerAccent,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -1117,7 +1158,7 @@ fun MusicPlayerScreen(
                     } else {
                         Text(
                             text = if (isHindi) "समय चुनें या नीचे अपना समय लिखें:" else "Select a preset or enter custom minutes below:",
-                            color = HybridTextSecondary,
+                            color = sleepMuted,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -1134,11 +1175,11 @@ fun MusicPlayerScreen(
                                     .weight(1f)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(
-                                        if (selected) HybridGold.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.08f)
+                                        if (selected) sleepTimerAccent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f)
                                     )
                                     .border(
                                         1.dp,
-                                        if (selected) HybridGold else Color.White.copy(alpha = 0.16f),
+                                        if (selected) sleepTimerAccent else if (isSimpleSleep) SimpleModeUiState.dividerColor() else Color.White.copy(alpha = 0.16f),
                                         RoundedCornerShape(12.dp)
                                     )
                                     .clickable {
@@ -1154,7 +1195,7 @@ fun MusicPlayerScreen(
                             ) {
                                 Text(
                                     text = "${mins}m",
-                                    color = if (selected) HybridGold else Color.White,
+                                    color = if (selected) sleepTimerAccent else Color.White,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 12.sp
                                 )
@@ -1205,8 +1246,8 @@ fun MusicPlayerScreen(
                     }
 
                     if (sleepTimerRemainingMs > 0L) {
-                        LiquidGlassBox(
-                            modifier = Modifier.fillMaxWidth(),
+                        MusicAdaptiveDialogCard(
+                            isSimple = isSimpleSleep,
                             cornerRadius = 12.dp,
                             tintColor = HybridCoralRed,
                             glassAlpha = 0.22f,
@@ -1242,7 +1283,7 @@ fun MusicPlayerScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showSleepTimerSheet = false }) {
-                    Text(if (isHindi) "बंद करें" else "Close", color = HybridEmerald, fontWeight = FontWeight.Bold)
+                    Text(if (isHindi) "बंद करें" else "Close", color = sleepStartAccent, fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -1250,9 +1291,15 @@ fun MusicPlayerScreen(
 
     // --- Expanded 16-Tool 3-Dot More Options Studio Sheet ---
     if (showMoreOptionsSheet) {
+        val isSimpleMore = SimpleModeUiState.isEnabled
+        val moreAccent = if (isSimpleMore) SimpleModeUiState.accentColor() else HybridEmerald
+        val moreAccentAlt = if (isSimpleMore) SimpleModeUiState.accentColor() else HybridCyan
+        val moreGold = if (isSimpleMore) SimpleModeUiState.accentColor() else HybridGold
+        val morePurple = if (isSimpleMore) SimpleModeUiState.accentColor() else HybridPurple
+        val moreMuted = if (isSimpleMore) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
         AlertDialog(
             onDismissRequest = { showMoreOptionsSheet = false },
-            containerColor = if (SimpleModeUiState.isEnabled) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
+            containerColor = if (isSimpleMore) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
             title = {
                 Column {
                     Text(
@@ -1265,7 +1312,7 @@ fun MusicPlayerScreen(
                     )
                     Text(
                         text = if (isHindi) "16+ एडवांस ऑडियो और डीजे फीचर्स" else "16+ Advanced Audio & DJ Controls",
-                        color = HybridEmerald,
+                        color = moreAccent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -1284,10 +1331,11 @@ fun MusicPlayerScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        LiquidGlassBox(
+                        MusicAdaptiveDialogCard(
+                            isSimple = isSimpleMore,
                             modifier = Modifier.weight(1f),
                             cornerRadius = 14.dp,
-                            tintColor = HybridEmerald,
+                            tintColor = moreAccent,
                             glassAlpha = 0.24f,
                             onClick = {
                                 showMoreOptionsSheet = false
@@ -1299,15 +1347,16 @@ fun MusicPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Default.Bolt, contentDescription = null, tint = HybridEmerald, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Default.Bolt, contentDescription = null, tint = moreAccent, modifier = Modifier.size(20.dp))
                                 Text(if (isHindi) "तेज़ शेयर" else "Fast Share", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                             }
                         }
 
-                        LiquidGlassBox(
+                        MusicAdaptiveDialogCard(
+                            isSimple = isSimpleMore,
                             modifier = Modifier.weight(1f),
                             cornerRadius = 14.dp,
-                            tintColor = HybridCyan,
+                            tintColor = moreAccentAlt,
                             glassAlpha = 0.24f,
                             onClick = {
                                 showMoreOptionsSheet = false
@@ -1321,105 +1370,110 @@ fun MusicPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Default.Share, contentDescription = null, tint = HybridCyan, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Default.Share, contentDescription = null, tint = moreAccentAlt, modifier = Modifier.size(20.dp))
                                 Text(if (isHindi) "ऐप शेयर" else "Share Song", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                             }
                         }
                     }
 
                     // Row 2: Permanent 3D Visualizer ON/OFF Switch
-                    LiquidGlassBox(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = 14.dp,
-                        tintColor = if (visualizer3DEnabled) HybridEmerald else Color.White,
-                        glassAlpha = if (visualizer3DEnabled) 0.26f else 0.14f,
-                        onClick = { viewModel.toggleVisualizer3DEnabled() }
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                    if (!isSimpleMore) {
+                        MusicAdaptiveDialogCard(
+                            isSimple = false,
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 14.dp,
+                            tintColor = if (visualizer3DEnabled) HybridEmerald else Color.White,
+                            glassAlpha = if (visualizer3DEnabled) 0.26f else 0.14f,
+                            onClick = { viewModel.toggleVisualizer3DEnabled() }
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.weight(1f)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(
-                                    Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = if (visualizer3DEnabled) HybridEmerald else HybridTextSecondary
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = if (visualizer3DEnabled) HybridEmerald else HybridTextSecondary
+                                    )
+                                    Column {
+                                        Text(
+                                            text = if (isHindi) "3D इक्वलाइज़र और विज़ुअलाइज़र" else "3D Visualizer Animation",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(
+                                            text = if (visualizer3DEnabled) {
+                                                if (isHindi) "चालू है • बंद करने के लिए टैप करें" else "Active • Runs only when ON"
+                                            } else {
+                                                if (isHindi) "बंद है (जब ऑन करेंगे तभी चलेगा)" else "OFF (Only runs when turned ON)"
+                                            },
+                                            color = HybridTextSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = visualizer3DEnabled,
+                                    onCheckedChange = { viewModel.setVisualizer3DEnabled(it) },
+                                    colors = SwitchDefaults.colors(checkedThumbColor = HybridEmerald)
                                 )
-                                Column {
-                                    Text(
-                                        text = if (isHindi) "3D इक्वलाइज़र और विज़ुअलाइज़र" else "3D Visualizer Animation",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 13.sp
-                                    )
-                                    Text(
-                                        text = if (visualizer3DEnabled) {
-                                            if (isHindi) "चालू है • बंद करने के लिए टैप करें" else "Active • Runs only when ON"
-                                        } else {
-                                            if (isHindi) "बंद है (जब ऑन करेंगे तभी चलेगा)" else "OFF (Only runs when turned ON)"
-                                        },
-                                        color = HybridTextSecondary,
-                                        fontSize = 11.sp
-                                    )
-                                }
                             }
-                            Switch(
-                                checked = visualizer3DEnabled,
-                                onCheckedChange = { viewModel.setVisualizer3DEnabled(it) },
-                                colors = SwitchDefaults.colors(checkedThumbColor = HybridEmerald)
-                            )
                         }
-                    }
 
-                    // Row 3: 15 Distinct 3D Visualizer Themes Picker
-                    LiquidGlassBox(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = 14.dp,
-                        tintColor = Color(0xFFB388FF),
-                        glassAlpha = 0.20f,
-                        onClick = {
-                            showMoreOptionsSheet = false
-                            show3DThemePickerDialog = true
-                        }
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        // Row 3: 15 Distinct 3D Visualizer Themes Picker
+                        MusicAdaptiveDialogCard(
+                            isSimple = false,
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 14.dp,
+                            tintColor = Color(0xFFB388FF),
+                            glassAlpha = 0.20f,
+                            onClick = {
+                                showMoreOptionsSheet = false
+                                show3DThemePickerDialog = true
+                            }
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(Icons.Default.Palette, contentDescription = null, tint = Color(0xFFB388FF))
-                                Column {
-                                    Text(
-                                        text = if (isHindi) "15 अलग-अलग 3D थीम्स चुनें" else "15 Distinct 3D Visualizer Themes",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp
-                                    )
-                                    Text(
-                                        text = active3DThemeName,
-                                        color = Color(0xFFB388FF),
-                                        fontSize = 11.sp
-                                    )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Default.Palette, contentDescription = null, tint = Color(0xFFB388FF))
+                                    Column {
+                                        Text(
+                                            text = if (isHindi) "15 अलग-अलग 3D थीम्स चुनें" else "15 Distinct 3D Visualizer Themes",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(
+                                            text = active3DThemeName,
+                                            color = Color(0xFFB388FF),
+                                            fontSize = 11.sp
+                                        )
+                                    }
                                 }
+                                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color.White)
                             }
-                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color.White)
                         }
                     }
 
                     // Row 4: 5-Second DJ Crossfade / Slow Mix Toggle
-                    LiquidGlassBox(
+                    MusicAdaptiveDialogCard(
+                        isSimple = isSimpleMore,
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = 14.dp,
-                        tintColor = if (djCrossfadeEnabled) HybridCyan else Color.White,
+                        tintColor = if (djCrossfadeEnabled) moreAccentAlt else Color.White,
                         glassAlpha = if (djCrossfadeEnabled) 0.24f else 0.12f,
                         onClick = { viewModel.toggleDjCrossfade() }
                     ) {
@@ -1433,7 +1487,7 @@ fun MusicPlayerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Default.Album, contentDescription = null, tint = if (djCrossfadeEnabled) HybridCyan else HybridTextSecondary)
+                                Icon(Icons.Default.Album, contentDescription = null, tint = if (djCrossfadeEnabled) moreAccentAlt else moreMuted)
                                 Column {
                                     Text(
                                         text = if (isHindi) "5s DJ क्रॉसफ़ेड रीमिक्स ट्रांज़िशन" else "5-Second DJ Crossfade Transition",
@@ -1443,7 +1497,7 @@ fun MusicPlayerScreen(
                                     )
                                     Text(
                                         text = if (isHindi) "आखिरी 5 सेकंड में स्मूथ स्लो फेड और अगला गाना मिक्स" else "Smooth 5s slow fade-out & DJ mix into next track",
-                                        color = HybridTextSecondary,
+                                        color = moreMuted,
                                         fontSize = 11.sp
                                     )
                                 }
@@ -1451,7 +1505,7 @@ fun MusicPlayerScreen(
                             Switch(
                                 checked = djCrossfadeEnabled,
                                 onCheckedChange = { viewModel.toggleDjCrossfade() },
-                                colors = SwitchDefaults.colors(checkedThumbColor = HybridCyan)
+                                colors = SwitchDefaults.colors(checkedThumbColor = moreAccentAlt, checkedTrackColor = moreAccentAlt.copy(alpha = 0.45f))
                             )
                         }
                     }
@@ -1461,10 +1515,12 @@ fun MusicPlayerScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        LiquidGlassBox(
+                        val volTint = if (isSimpleMore) moreAccent else if (audioVolumePercent > 100) Color(0xFFFF6D00) else HybridGold
+                        MusicAdaptiveDialogCard(
+                            isSimple = isSimpleMore,
                             modifier = Modifier.weight(1f),
                             cornerRadius = 14.dp,
-                            tintColor = if (audioVolumePercent > 100) Color(0xFFFF6D00) else HybridGold,
+                            tintColor = volTint,
                             glassAlpha = 0.22f,
                             onClick = { viewModel.toggle200Boost() }
                         ) {
@@ -1476,17 +1532,18 @@ fun MusicPlayerScreen(
                                 Icon(
                                     Icons.AutoMirrored.Filled.VolumeUp,
                                     contentDescription = null,
-                                    tint = if (audioVolumePercent > 100) Color(0xFFFF6D00) else HybridGold,
+                                    tint = volTint,
                                     modifier = Modifier.size(19.dp)
                                 )
                                 Text("Vol $audioVolumePercent%", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                         }
 
-                        LiquidGlassBox(
+                        MusicAdaptiveDialogCard(
+                            isSimple = isSimpleMore,
                             modifier = Modifier.weight(1f),
                             cornerRadius = 14.dp,
-                            tintColor = HybridCyan,
+                            tintColor = moreAccentAlt,
                             glassAlpha = 0.22f,
                             onClick = {
                                 showMoreOptionsSheet = false
@@ -1498,7 +1555,7 @@ fun MusicPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Default.Speed, contentDescription = null, tint = HybridCyan, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Default.Speed, contentDescription = null, tint = moreAccentAlt, modifier = Modifier.size(19.dp))
                                 Text("${playbackSpeed}x Speed", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                         }
@@ -1509,10 +1566,11 @@ fun MusicPlayerScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        LiquidGlassBox(
+                        MusicAdaptiveDialogCard(
+                            isSimple = isSimpleMore,
                             modifier = Modifier.weight(1f),
                             cornerRadius = 14.dp,
-                            tintColor = HybridEmerald,
+                            tintColor = moreAccent,
                             glassAlpha = 0.22f,
                             onClick = {
                                 showMoreOptionsSheet = false
@@ -1524,15 +1582,16 @@ fun MusicPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Default.Equalizer, contentDescription = null, tint = HybridEmerald, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Default.Equalizer, contentDescription = null, tint = moreAccent, modifier = Modifier.size(19.dp))
                                 Text("EQ: $equalizerPreset", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                             }
                         }
 
-                        LiquidGlassBox(
+                        MusicAdaptiveDialogCard(
+                            isSimple = isSimpleMore,
                             modifier = Modifier.weight(1f),
                             cornerRadius = 14.dp,
-                            tintColor = if (bassBoostEnabled) HybridGold else Color.White,
+                            tintColor = if (bassBoostEnabled) moreGold else Color.White,
                             glassAlpha = if (bassBoostEnabled) 0.28f else 0.16f,
                             onClick = { viewModel.toggleBassBoost() }
                         ) {
@@ -1541,7 +1600,7 @@ fun MusicPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Default.Speaker, contentDescription = null, tint = if (bassBoostEnabled) HybridGold else Color.White, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Default.Speaker, contentDescription = null, tint = if (bassBoostEnabled) moreGold else Color.White, modifier = Modifier.size(19.dp))
                                 Text(if (bassBoostEnabled) "Bass: ON" else "Bass: OFF", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                         }
@@ -1552,10 +1611,11 @@ fun MusicPlayerScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        LiquidGlassBox(
+                        MusicAdaptiveDialogCard(
+                            isSimple = isSimpleMore,
                             modifier = Modifier.weight(1f),
                             cornerRadius = 14.dp,
-                            tintColor = HybridPurple,
+                            tintColor = morePurple,
                             glassAlpha = 0.22f,
                             onClick = { viewModel.cycleAudioBalanceMode() }
                         ) {
@@ -1564,15 +1624,16 @@ fun MusicPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Default.SurroundSound, contentDescription = null, tint = HybridPurple, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Default.SurroundSound, contentDescription = null, tint = morePurple, modifier = Modifier.size(19.dp))
                                 Text(audioBalanceMode, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
-                        LiquidGlassBox(
+                        MusicAdaptiveDialogCard(
+                            isSimple = isSimpleMore,
                             modifier = Modifier.weight(1f),
                             cornerRadius = 14.dp,
-                            tintColor = HybridGold,
+                            tintColor = moreGold,
                             glassAlpha = 0.22f,
                             onClick = {
                                 showMoreOptionsSheet = false
@@ -1584,7 +1645,7 @@ fun MusicPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Default.Timer, contentDescription = null, tint = HybridGold, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Default.Timer, contentDescription = null, tint = moreGold, modifier = Modifier.size(19.dp))
                                 Text(
                                     text = if (sleepTimerRemainingMs > 0L) formatLiveSleepTimerMs(sleepTimerRemainingMs) else "Sleep Timer",
                                     color = Color.White,
@@ -1601,10 +1662,11 @@ fun MusicPlayerScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        LiquidGlassBox(
+                        MusicAdaptiveDialogCard(
+                            isSimple = isSimpleMore,
                             modifier = Modifier.weight(1f),
                             cornerRadius = 14.dp,
-                            tintColor = HybridCyan,
+                            tintColor = moreAccentAlt,
                             glassAlpha = 0.20f,
                             onClick = {
                                 showMoreOptionsSheet = false
@@ -1616,15 +1678,16 @@ fun MusicPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Default.Lyrics, contentDescription = null, tint = HybridCyan, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Lyrics, contentDescription = null, tint = moreAccentAlt, modifier = Modifier.size(18.dp))
                                 Text(if (isHindi) "लिरिक्स (.LRC)" else "Edit Lyrics", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                         }
 
-                        LiquidGlassBox(
+                        MusicAdaptiveDialogCard(
+                            isSimple = isSimpleMore,
                             modifier = Modifier.weight(1f),
                             cornerRadius = 14.dp,
-                            tintColor = HybridEmerald,
+                            tintColor = moreAccent,
                             glassAlpha = 0.20f,
                             onClick = {
                                 showMoreOptionsSheet = false
@@ -1636,7 +1699,7 @@ fun MusicPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = HybridEmerald, modifier = Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = moreAccent, modifier = Modifier.size(18.dp))
                                 Text("Queue (${activeQueue.size})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                         }
@@ -1647,10 +1710,11 @@ fun MusicPlayerScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        LiquidGlassBox(
+                        MusicAdaptiveDialogCard(
+                            isSimple = isSimpleMore,
                             modifier = Modifier.weight(1f),
                             cornerRadius = 14.dp,
-                            tintColor = HybridEmerald,
+                            tintColor = moreAccent,
                             glassAlpha = 0.20f,
                             onClick = { viewModel.toggleAbRepeatPoint() }
                         ) {
@@ -1659,7 +1723,7 @@ fun MusicPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Default.Repeat, contentDescription = null, tint = HybridEmerald, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Repeat, contentDescription = null, tint = moreAccent, modifier = Modifier.size(18.dp))
                                 Text(
                                     text = when {
                                         abPointAMs != null && abPointBMs != null -> "A-B ON"
@@ -1673,7 +1737,8 @@ fun MusicPlayerScreen(
                             }
                         }
 
-                        LiquidGlassBox(
+                        MusicAdaptiveDialogCard(
+                            isSimple = isSimpleMore,
                             modifier = Modifier.weight(1f),
                             cornerRadius = 14.dp,
                             tintColor = HybridCoralRed,
@@ -1697,7 +1762,7 @@ fun MusicPlayerScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showMoreOptionsSheet = false }) {
-                    Text(if (isHindi) "बंद करें" else "Close", color = HybridEmerald, fontWeight = FontWeight.Bold)
+                    Text(if (isHindi) "बंद करें" else "Close", color = moreAccent, fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -1705,9 +1770,11 @@ fun MusicPlayerScreen(
 
     // --- 15 3D Visualizer Themes Picker Dialog ---
     if (show3DThemePickerDialog) {
+        val themeDlgSimple = SimpleModeUiState.isEnabled
+        val themeDlgAccent = if (themeDlgSimple) SimpleModeUiState.accentColor() else HybridEmerald
         AlertDialog(
             onDismissRequest = { show3DThemePickerDialog = false },
-            containerColor = if (SimpleModeUiState.isEnabled) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
+            containerColor = if (themeDlgSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
             title = {
                 Text(
                     text = if (isHindi) "15 3D विज़ुअलाइज़र थीम्स" else "15 3D Visualizer Themes",
@@ -1727,10 +1794,12 @@ fun MusicPlayerScreen(
                 ) {
                     items(Music3DThemeEngine.THEMES_3D, key = { it.id }) { spec ->
                         val active = spec.name == active3DThemeName && visualizer3DEnabled
-                        LiquidGlassBox(
+                        val tileTint = if (themeDlgSimple) themeDlgAccent else spec.primaryColor
+                        MusicAdaptiveDialogCard(
+                            isSimple = themeDlgSimple,
                             modifier = Modifier.fillMaxWidth(),
                             cornerRadius = 14.dp,
-                            tintColor = spec.primaryColor,
+                            tintColor = tileTint,
                             glassAlpha = if (active) 0.34f else 0.16f,
                             onClick = {
                                 viewModel.setVisualizer3DEnabled(true)
@@ -1749,7 +1818,7 @@ fun MusicPlayerScreen(
                                 )
                                 Text(
                                     text = spec.subtitle,
-                                    color = spec.primaryColor,
+                                    color = tileTint,
                                     fontSize = 10.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -1761,7 +1830,7 @@ fun MusicPlayerScreen(
             },
             confirmButton = {
                 TextButton(onClick = { show3DThemePickerDialog = false }) {
-                    Text(if (isHindi) "बंद करें" else "Close", color = HybridEmerald)
+                    Text(if (isHindi) "बंद करें" else "Close", color = themeDlgAccent)
                 }
             }
         )
@@ -1769,6 +1838,8 @@ fun MusicPlayerScreen(
 
     // --- Speed & Pitch Studio Dialog ---
     if (showSpeedPitchSheet) {
+        val spSimple = SimpleModeUiState.isEnabled
+        val spAccent = if (spSimple) SimpleModeUiState.accentColor() else HybridCyan
         val presets = listOf(
             Triple("Normal Studio", 1.0f, 1.0f),
             Triple("Slowed + Reverb", 0.85f, 0.90f),
@@ -1778,7 +1849,7 @@ fun MusicPlayerScreen(
         )
         AlertDialog(
             onDismissRequest = { showSpeedPitchSheet = false },
-            containerColor = if (SimpleModeUiState.isEnabled) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
+            containerColor = if (spSimple) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
             title = {
                 Text(
                     text = if (isHindi) "स्पीड और पिच स्टूडियो" else "Speed & Pitch Studio",
@@ -1791,10 +1862,11 @@ fun MusicPlayerScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     presets.forEach { (name, spd, ptc) ->
                         val selected = activePitchPreset == name
-                        LiquidGlassBox(
+                        MusicAdaptiveDialogCard(
+                            isSimple = spSimple,
                             modifier = Modifier.fillMaxWidth(),
                             cornerRadius = 14.dp,
-                            tintColor = if (selected) HybridCyan else Color.White,
+                            tintColor = if (selected) spAccent else Color.White,
                             glassAlpha = if (selected) 0.28f else 0.12f,
                             onClick = {
                                 viewModel.applyPitchPreset(name, spd, ptc)
@@ -1809,7 +1881,7 @@ fun MusicPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(text = name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Text(text = "${spd}x", color = HybridCyan, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                                Text(text = "${spd}x", color = spAccent, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
                             }
                         }
                     }
@@ -1817,7 +1889,7 @@ fun MusicPlayerScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showSpeedPitchSheet = false }) {
-                    Text(if (isHindi) "बंद करें" else "Close", color = HybridCyan)
+                    Text(if (isHindi) "बंद करें" else "Close", color = spAccent)
                 }
             }
         )
@@ -2000,6 +2072,9 @@ fun MusicPlayerScreen(
     if (showUpNextQueueSheet) {
         val queueSimpleMode = SimpleModeUiState.isEnabled
         val queueAccent = if (queueSimpleMode) SimpleModeUiState.accentColor() else HybridEmerald
+        val queueSecondaryAccent = if (queueSimpleMode) SimpleModeUiState.accentColor() else HybridCyan
+        val queueRepeatOneAccent = if (queueSimpleMode) SimpleModeUiState.accentColor() else HybridGold
+        val queueMutedColor = if (queueSimpleMode) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary
         AlertDialog(
             onDismissRequest = { showUpNextQueueSheet = false },
             containerColor = if (queueSimpleMode) SimpleModeUiState.elevatedSurfaceColor() else HybridCardBg,
@@ -2025,14 +2100,20 @@ fun MusicPlayerScreen(
                     }
 
                     // Compact Queue Control Bar: Shuffle / Straight Order Toggle + Repeat Mode Toggle
+                    val repeatBtnTint = when (repeatMode) {
+                        2 -> queueRepeatOneAccent
+                        1 -> queueSecondaryAccent
+                        else -> queueMutedColor
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        LiquidGlassBox(
+                        MusicAdaptiveDialogCard(
+                            isSimple = queueSimpleMode,
                             modifier = Modifier.weight(1f),
                             cornerRadius = 10.dp,
-                            tintColor = if (isShuffleMode) HybridEmerald else HybridCyan,
+                            tintColor = if (isShuffleMode) queueAccent else queueSecondaryAccent,
                             glassAlpha = 0.24f,
                             onClick = { viewModel.toggleShuffleMode() }
                         ) {
@@ -2044,24 +2125,25 @@ fun MusicPlayerScreen(
                                 Icon(
                                     imageVector = if (isShuffleMode) Icons.Default.Shuffle else Icons.AutoMirrored.Filled.TrendingFlat,
                                     contentDescription = null,
-                                    tint = if (isShuffleMode) HybridEmerald else HybridCyan,
+                                    tint = if (isShuffleMode) queueAccent else if (queueSimpleMode) queueMutedColor else queueSecondaryAccent,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = if (isShuffleMode) (if (isHindi) "शफ़ल ON" else "Shuffle ON") else (if (isHindi) "क्रम 1→2" else "Order 1→2"),
-                                    color = Color.White,
+                                    color = if (isShuffleMode || !queueSimpleMode) Color.White else queueMutedColor,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 11.sp
                                 )
                             }
                         }
 
-                        LiquidGlassBox(
+                        MusicAdaptiveDialogCard(
+                            isSimple = queueSimpleMode,
                             modifier = Modifier.weight(1f),
                             cornerRadius = 10.dp,
-                            tintColor = if (repeatMode == 2) HybridGold else HybridCyan,
-                            glassAlpha = 0.24f,
+                            tintColor = repeatBtnTint,
+                            glassAlpha = if (repeatMode > 0) 0.24f else 0.12f,
                             onClick = { viewModel.cycleRepeatMode() }
                         ) {
                             Row(
@@ -2072,7 +2154,7 @@ fun MusicPlayerScreen(
                                 Icon(
                                     imageVector = if (repeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
                                     contentDescription = null,
-                                    tint = if (repeatMode == 2) HybridGold else HybridCyan,
+                                    tint = repeatBtnTint,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
@@ -2082,7 +2164,7 @@ fun MusicPlayerScreen(
                                         1 -> if (isHindi) "रिपीट ऑल" else "Repeat All"
                                         else -> if (isHindi) "एक बार" else "Play Once"
                                     },
-                                    color = Color.White,
+                                    color = if (repeatMode > 0) Color.White else queueMutedColor,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 11.sp
                                 )
@@ -2100,10 +2182,11 @@ fun MusicPlayerScreen(
                 ) {
                     itemsIndexed(activeQueue, key = { idx, item -> "${item.id}_$idx" }) { idx, item ->
                         val isCurrent = item.id == currentTrack?.id
-                        LiquidGlassBox(
+                        MusicAdaptiveDialogCard(
+                            isSimple = queueSimpleMode,
                             modifier = Modifier.fillMaxWidth(),
                             cornerRadius = 11.dp,
-                            tintColor = if (isCurrent) HybridEmerald else Color.White,
+                            tintColor = if (isCurrent) queueAccent else Color.White,
                             glassAlpha = if (isCurrent) 0.28f else 0.12f,
                             onClick = {
                                 viewModel.playMusic(item)
@@ -2118,7 +2201,7 @@ fun MusicPlayerScreen(
                             ) {
                                 Text(
                                     text = "${idx + 1}",
-                                    color = if (isCurrent) HybridEmerald else HybridTextSecondary,
+                                    color = if (isCurrent) queueAccent else if (queueSimpleMode) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 10.sp,
                                     modifier = Modifier.width(18.dp)
@@ -2129,13 +2212,13 @@ fun MusicPlayerScreen(
                                     isVideo = item.isVideo,
                                     modifier = Modifier.size(34.dp),
                                     cornerRadius = 8.dp,
-                                    accentColor = if (isCurrent) HybridEmerald else HybridCyan
+                                    accentColor = if (isCurrent) queueAccent else queueSecondaryAccent
                                 )
                                 Spacer(modifier = Modifier.width(7.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = item.cleanTitle,
-                                        color = if (isCurrent) HybridEmerald else Color.White,
+                                        color = if (isCurrent) queueAccent else Color.White,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.sp,
                                         maxLines = 1,
@@ -2143,7 +2226,7 @@ fun MusicPlayerScreen(
                                     )
                                     Text(
                                         text = "${item.artist.ifBlank { if (item.isVideo) "Video Song" else "Local Artist" }} • ${item.formattedDuration}",
-                                        color = HybridTextSecondary,
+                                        color = if (queueSimpleMode) SimpleModeUiState.secondaryTextColor() else HybridTextSecondary,
                                         fontSize = 10.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -2805,6 +2888,57 @@ private fun formatLiveSleepTimerMs(remMs: Long): String {
     val secs = (safe % 60_000L) / 1000L
     val tenths = (safe % 1000L) / 100L
     return String.format(Locale.US, "%02d:%02d.%d", mins, secs, tenths)
+}
+
+@Composable
+private fun MusicAdaptiveDialogCard(
+    isSimple: Boolean,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 14.dp,
+    tintColor: Color = Color.White,
+    glassAlpha: Float = 0.20f,
+    isActive: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    content: @Composable BoxScope.() -> Unit
+) {
+    if (isSimple) {
+        val isHighlighted = isActive || glassAlpha >= 0.24f
+        val container = if (isHighlighted) {
+            SimpleModeUiState.elevatedSurfaceColor()
+        } else {
+            SimpleModeUiState.surfaceColor()
+        }
+        val borderColor = if (isHighlighted && tintColor != Color.White) {
+            tintColor.copy(alpha = 0.55f)
+        } else {
+            SimpleModeUiState.dividerColor()
+        }
+        Surface(
+            modifier = modifier
+                .then(
+                    if (onClick != null) {
+                        Modifier.minimumInteractiveComponentSize().clickable(onClick = onClick)
+                    } else {
+                        Modifier
+                    }
+                ),
+            shape = RoundedCornerShape(cornerRadius),
+            color = container,
+            border = androidx.compose.foundation.BorderStroke(1.dp, borderColor)
+        ) {
+            Box(content = content)
+        }
+    } else {
+        LiquidGlassBox(
+            modifier = modifier,
+            cornerRadius = cornerRadius,
+            tintColor = tintColor,
+            glassAlpha = glassAlpha,
+            isActive = isActive,
+            onClick = onClick,
+            content = content
+        )
+    }
 }
 
 /**

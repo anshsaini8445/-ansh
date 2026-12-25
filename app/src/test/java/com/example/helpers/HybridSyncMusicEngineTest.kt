@@ -81,6 +81,13 @@ class HybridSyncMusicEngineTest {
         val forceState = HybridSyncMusicEngine.parseSyncLine(forceLine) { tok -> "http://192.168.43.1:49322/track/$tok" }
         assertNotNull(forceState)
         assertTrue(forceState!!.forceHardSync)
+
+        val escapedLine = "SYNC|trk%7C1|Love%7CMix 100%25|DJ%7CPro|180000|12000|true|1.0|tok77|${System.currentTimeMillis()}|NORM"
+        val escapedState = HybridSyncMusicEngine.parseSyncLine(escapedLine) { tok -> "http://192.168.43.1:49322/track/$tok" }
+        assertNotNull(escapedState)
+        assertEquals("trk|1", escapedState!!.trackId)
+        assertEquals("Love|Mix 100%", escapedState.title)
+        assertEquals("DJ|Pro", escapedState.artist)
     }
 
     @Test

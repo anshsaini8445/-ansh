@@ -92,18 +92,39 @@ internal fun PrivatePhotoViewerScreen(
         bitmap = null
         val decoded = withContext(Dispatchers.IO) {
             runCatching {
-                val encFile = VaultCryptoStorageEngine.resolveEncryptedFileForUri(context, currentItem.path)
-                val bytes = encFile?.let {
-                    VaultCryptoStorageEngine.decryptFileToBytes(context, it, maxBytes = 42 * 1024 * 1024)
+                val maxEdgePx = 1600
+                fun computeSampleSize(width: Int, height: Int): Int {
+                    var sample = 1
+                    val longest = maxOf(width, height)
+                    while (longest / sample > maxEdgePx * 2) {
+                        sample *= 2
+                    }
+                    return sample
                 }
-                if (bytes != null) {
+                val encFile = VaultCryptoStorageEngine.resolveEncryptedFileForUri(context, currentItem.path)
+                if (encFile != null) {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    VaultCryptoStorageEngine.openDecryptedInputStream(context, encFile).use { stream ->
+                        BitmapFactory.decodeStream(stream, null, bounds)
+                    }
                     val opts = BitmapFactory.Options().apply {
                         inMutable = false
+                        inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight)
                     }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    VaultCryptoStorageEngine.openDecryptedInputStream(context, encFile).use { stream ->
+                        BitmapFactory.decodeStream(stream, null, opts)
+                    }
                 } else {
                     val rawFile = File(currentItem.path)
-                    if (rawFile.exists()) BitmapFactory.decodeFile(rawFile.absolutePath) else null
+                    if (rawFile.exists()) {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(rawFile.absolutePath, bounds)
+                        val opts = BitmapFactory.Options().apply {
+                            inMutable = false
+                            inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight)
+                        }
+                        BitmapFactory.decodeFile(rawFile.absolutePath, opts)
+                    } else null
                 }
             }.getOrNull()
         }
@@ -365,16 +386,52 @@ internal fun PrivateDocumentViewerScreen(
                 }
             } else {
                 try {
-                    val bytes = encFile?.let {
-                        VaultCryptoStorageEngine.decryptFileToBytes(context, it, maxBytes = 4 * 1024 * 1024)
-                    } ?: run {
-                        val rawFile = File(item.path)
-                        if (rawFile.exists()) rawFile.readBytes() else null
-                    }
-                    if (bytes == null) {
-                        errorMsg = if (isHindi) "दस्तावेज़ खाली या बड़ा है" else "Unable to preview document"
+                    val maxPreviewBytes = 1024 * 1024
+                    var wasTruncated = false
+                    val previewBytes: ByteArray? = if (encFile != null) {
+                        val total = VaultCryptoStorageEngine.getEncryptedPayloadSize(encFile)
+                        if (total <= 0L) {
+                            null
+                        } else {
+                            wasTruncated = total > maxPreviewBytes
+                            val cap = minOf(total, maxPreviewBytes.toLong()).toInt()
+                            val out = ByteArray(cap)
+                            VaultCryptoStorageEngine.openDecryptedInputStream(context, encFile).use { stream ->
+                                var pos = 0
+                                while (pos < cap) {
+                                    val r = stream.read(out, pos, cap - pos)
+                                    if (r <= 0) break
+                                    pos += r
+                                }
+                                if (pos == 0) null else out.copyOf(pos)
+                            }
+                        }
                     } else {
-                        textContent = bytes.toString(Charsets.UTF_8)
+                        val rawFile = File(item.path)
+                        if (rawFile.exists() && rawFile.length() > 0L) {
+                            wasTruncated = rawFile.length() > maxPreviewBytes
+                            val cap = minOf(rawFile.length(), maxPreviewBytes.toLong()).toInt()
+                            val out = ByteArray(cap)
+                            rawFile.inputStream().use { stream ->
+                                var pos = 0
+                                while (pos < cap) {
+                                    val r = stream.read(out, pos, cap - pos)
+                                    if (r <= 0) break
+                                    pos += r
+                                }
+                                if (pos == 0) null else out.copyOf(pos)
+                            }
+                        } else null
+                    }
+                    if (previewBytes == null) {
+                        errorMsg = if (isHindi) "दस्तावेज़ खाली या अनुपलब्ध है" else "Unable to preview document"
+                    } else {
+                        val decodedText = previewBytes.toString(Charsets.UTF_8)
+                        textContent = if (wasTruncated) {
+                            decodedText + if (isHindi) "\n\n… (स्मूथ प्रीव्यू के लिए पहले 1 MB दिखाया गया)" else "\n\n… (Preview capped at 1 MB for smooth scrolling)"
+                        } else {
+                            decodedText
+                        }
                     }
                 } catch (t: Throwable) {
                     errorMsg = t.localizedMessage ?: "Document error"

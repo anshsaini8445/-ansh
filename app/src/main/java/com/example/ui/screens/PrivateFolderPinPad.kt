@@ -915,7 +915,7 @@ internal fun PrivateFolderStealthCalculatorPad(
             }
         }
 
-        // Recessed Matte Display Plate
+        // Recessed Matte Display Plate (strictly preserves genuine calculator cover even during cooldown)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -928,15 +928,6 @@ internal fun PrivateFolderStealthCalculatorPad(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.Bottom
         ) {
-            if (isLockedOut) {
-                Text(
-                    text = if (isHindi) "सुरक्षा प्रतीक्षा: ${lockoutSeconds}s" else "Locked • Wait ${lockoutSeconds}s",
-                    color = HybridCoralRed,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-            }
             Text(
                 text = expression.ifBlank { displayResult },
                 color = Color.White,
@@ -1188,16 +1179,21 @@ internal fun PrivateFolderRecoverySetupDialog(
 internal fun PrivateFolderForgotPinDialog(
     hasRecoveryQuestion: Boolean,
     recoveryQuestion: String,
+    vaultLockType: com.example.helpers.VaultLockType = com.example.helpers.VaultLockType.PIN_4,
     accentColor: Color,
     isHindi: Boolean,
     onVerifyAnswer: (String) -> Boolean,
     onResetPin: (String) -> Unit,
+    onSwitchToPatternSetup: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var step by remember { mutableIntStateOf(1) }
     var answerInput by remember { mutableStateOf("") }
     var newPin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
+    var resetToPattern by remember(vaultLockType) {
+        mutableStateOf(vaultLockType == com.example.helpers.VaultLockType.PATTERN)
+    }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     val isSimple = SimpleModeUiState.isEnabled
 
@@ -1207,7 +1203,7 @@ internal fun PrivateFolderForgotPinDialog(
         shape = RoundedCornerShape(14.dp),
         title = {
             Text(
-                text = if (isHindi) "पिन रीसेट करें" else "Reset Privacy Access",
+                text = if (isHindi) "वॉल्ट लॉक रीसेट करें" else "Reset Privacy Access",
                 color = Color.White,
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 18.sp
@@ -1257,47 +1253,77 @@ internal fun PrivateFolderForgotPinDialog(
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = if (isHindi) "नया 4 या 6 अंकों का पिन डालें" else "Create a new 4 or 6-digit PIN",
-                        color = HybridTextSecondary,
-                        fontSize = 13.sp
-                    )
-                    OutlinedTextField(
-                        value = newPin,
-                        onValueChange = { value ->
-                            if (value.length <= 6 && value.all { it.isDigit() }) {
-                                newPin = value
-                                errorMsg = null
-                            }
-                        },
-                        label = { Text(if (isHindi) "नया पिन (4 या 6 अंक)" else "New PIN (4 or 6 digits)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = accentColor,
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        FilterChip(
+                            selected = !resetToPattern,
+                            onClick = { resetToPattern = false },
+                            label = { Text(if (isHindi) "नया पिन" else "New PIN", fontWeight = FontWeight.Bold) },
+                            modifier = Modifier.weight(1f)
                         )
-                    )
-                    OutlinedTextField(
-                        value = confirmPin,
-                        onValueChange = { value ->
-                            if (value.length <= 6 && value.all { it.isDigit() }) {
-                                confirmPin = value
-                                errorMsg = null
-                            }
-                        },
-                        label = { Text(if (isHindi) "पिन कन्फर्म करें" else "Confirm PIN") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = accentColor,
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
+                        FilterChip(
+                            selected = resetToPattern,
+                            onClick = { resetToPattern = true },
+                            label = { Text(if (isHindi) "नया पैटर्न" else "New Pattern", fontWeight = FontWeight.Bold) },
+                            modifier = Modifier.weight(1f)
                         )
-                    )
+                    }
+                    if (resetToPattern) {
+                        Text(
+                            text = if (isHindi) {
+                                "नीचे बटन दबाकर नया 4+ डॉट पैटर्न लॉक ड्रॉ करें।"
+                            } else {
+                                "Tap below to draw and save a new 4+ dot Pattern Lock."
+                            },
+                            color = HybridTextSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        )
+                    } else {
+                        Text(
+                            text = if (isHindi) "नया 4 या 6 अंकों का पिन डालें" else "Create a new 4 or 6-digit PIN",
+                            color = HybridTextSecondary,
+                            fontSize = 13.sp
+                        )
+                        OutlinedTextField(
+                            value = newPin,
+                            onValueChange = { value ->
+                                if (value.length <= 6 && value.all { it.isDigit() }) {
+                                    newPin = value
+                                    errorMsg = null
+                                }
+                            },
+                            label = { Text(if (isHindi) "नया पिन (4 या 6 अंक)" else "New PIN (4 or 6 digits)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = accentColor,
+                                unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            )
+                        )
+                        OutlinedTextField(
+                            value = confirmPin,
+                            onValueChange = { value ->
+                                if (value.length <= 6 && value.all { it.isDigit() }) {
+                                    confirmPin = value
+                                    errorMsg = null
+                                }
+                            },
+                            label = { Text(if (isHindi) "पिन कन्फर्म करें" else "Confirm PIN") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = accentColor,
+                                unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            )
+                        )
+                    }
                     if (errorMsg != null) {
                         Text(errorMsg!!, color = HybridCoralRed, fontSize = 12.sp)
                     }
@@ -1326,6 +1352,17 @@ internal fun PrivateFolderForgotPinDialog(
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text(if (isHindi) "सत्यापित करें" else "Verify", fontWeight = FontWeight.Bold)
+                }
+            } else if (resetToPattern) {
+                Button(
+                    onClick = onSwitchToPatternSetup,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accentColor,
+                        contentColor = contrastContentColor(accentColor)
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(if (isHindi) "नया पैटर्न सेट करें" else "Draw New Pattern", fontWeight = FontWeight.Bold)
                 }
             } else {
                 Button(

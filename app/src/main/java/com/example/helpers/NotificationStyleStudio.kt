@@ -263,9 +263,15 @@ object NotificationStyleStudio {
     private const val PREF_KEY_RIGHT_SLOT = "hybrid_notification_right_slot_v1"
     private const val PREF_KEY_COMPACT_SEEK_10S = "hybrid_notification_compact_10s_v1"
 
-    private val bgBitmapCache = LruCache<String, Bitmap>(32)
-    private val progressBitmapCache = LruCache<String, Bitmap>(32)
-    private val framedArtworkCache = LruCache<String, Bitmap>(32)
+    private val bgBitmapCache = object : LruCache<String, Bitmap>(8 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+    private val progressBitmapCache = object : LruCache<String, Bitmap>(2 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+    private val framedArtworkCache = object : LruCache<String, Bitmap>(6 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
 
     fun getSavedStyle(context: Context): HybridNotificationStyle {
         val prefs = context.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
@@ -924,6 +930,11 @@ object NotificationStyleStudio {
     ): String? {
         return try {
             if (source.isRecycled || source.width <= 0 || source.height <= 0) return null
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                source.config == Bitmap.Config.HARDWARE
+            ) {
+                return "${style.id}_${if (isVinylSpotlight) "v" else "s"}_${size}_hw_${source.generationId}_${source.width}x${source.height}"
+            }
             val maxX = (source.width - 1).coerceAtLeast(0)
             val maxY = (source.height - 1).coerceAtLeast(0)
             val midX = maxX / 2
@@ -1007,6 +1018,13 @@ object NotificationStyleStudio {
 
     private fun formatMs(ms: Long): String {
         val sec = (ms / 1000L).coerceAtLeast(0L)
-        return "%02d:%02d".format(sec / 60L, sec % 60L)
+        val hours = sec / 3600L
+        val mins = (sec % 3600L) / 60L
+        val remSec = sec % 60L
+        return if (hours > 0L) {
+            String.format(java.util.Locale.US, "%d:%02d:%02d", hours, mins, remSec)
+        } else {
+            String.format(java.util.Locale.US, "%02d:%02d", mins, remSec)
+        }
     }
 }

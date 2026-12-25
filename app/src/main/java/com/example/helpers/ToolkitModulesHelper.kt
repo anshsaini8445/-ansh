@@ -204,7 +204,11 @@ object Mp3ConverterHelper {
                         MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
                     }
                     muxer = MediaMuxer(outFile.absolutePath, muxerFormat)
-                    val dstTrack = muxer.addTrack(audioFormat)
+                    val dstTrack = try {
+                        muxer.addTrack(audioFormat)
+                    } catch (trackErr: Exception) {
+                        throw IllegalStateException("Audio codec ($audioMime) is not supported for direct track extraction", trackErr)
+                    }
                     muxer.start()
 
                     val bufferInfo = MediaCodec.BufferInfo()
@@ -247,23 +251,41 @@ object Mp3ConverterHelper {
             )
         }
 
-        try {
-            android.media.MediaScannerConnection.scanFile(
-                context,
-                arrayOf(outFile.absolutePath),
-                arrayOf(finalMime),
-                null
+        val finalSize = outFile.length().coerceAtLeast(512L)
+        var resolvedOutputPath = outFile.absolutePath
+
+        if (publicMusicDir == null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            // Publish into public Music/HybridPlayer via Scoped Storage MediaStore so Files/Music apps see it
+            val publishedPathOrUri = publishExtractedAudioToMediaStore(
+                context = context,
+                sourceFile = outFile,
+                fileName = outFile.name,
+                mimeType = finalMime,
+                durationMs = video.duration.coerceAtLeast(1000L)
             )
-        } catch (_: Exception) {
+            if (!publishedPathOrUri.isNullOrBlank()) {
+                resolvedOutputPath = publishedPathOrUri
+                runCatching { outFile.delete() }
+            }
+        } else {
+            try {
+                android.media.MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(outFile.absolutePath),
+                    arrayOf(finalMime),
+                    null
+                )
+            } catch (_: Exception) {
+            }
         }
 
         val extractedItem = MediaItem(
-            id = "extracted_aud_${outFile.absolutePath.hashCode()}",
+            id = "extracted_aud_${resolvedOutputPath.hashCode()}",
             title = "${safeName} (${finalExt.uppercase()})",
             artist = "Extracted from Video • Hybrid Studio",
             duration = video.duration.coerceAtLeast(1000L),
-            size = outFile.length().coerceAtLeast(512L),
-            path = outFile.absolutePath,
+            size = finalSize,
+            path = resolvedOutputPath,
             isVideo = false,
             folderName = "Hybrid Extracted Audio",
             albumName = "Video to Audio",
@@ -275,9 +297,62 @@ object Mp3ConverterHelper {
         return@withContext ExtractedAudioResult(
             success = true,
             fileName = outFile.name,
-            outputPath = outFile.absolutePath,
+            outputPath = resolvedOutputPath,
             mediaItem = extractedItem
         )
+    }
+
+    private fun publishExtractedAudioToMediaStore(
+        context: Context,
+        sourceFile: File,
+        fileName: String,
+        mimeType: String,
+        durationMs: Long
+    ): String? {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return null
+        val resolver = context.contentResolver
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Audio.Media.DISPLAY_NAME, fileName)
+            put(android.provider.MediaStore.Audio.Media.MIME_TYPE, mimeType)
+            put(android.provider.MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/HybridPlayer")
+            put(android.provider.MediaStore.Audio.Media.IS_MUSIC, 1)
+            put(android.provider.MediaStore.Audio.Media.DURATION, durationMs)
+            put(android.provider.MediaStore.Audio.Media.IS_PENDING, 1)
+        }
+        val insertedUri = resolver.insert(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return null
+        return try {
+            resolver.openOutputStream(insertedUri)?.use { out ->
+                sourceFile.inputStream().use { input ->
+                    input.copyTo(out)
+                }
+            } ?: return null
+            val finishValues = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Audio.Media.IS_PENDING, 0)
+            }
+            resolver.update(insertedUri, finishValues, null, null)
+            var filePath: String? = null
+            runCatching {
+                resolver.query(
+                    insertedUri,
+                    arrayOf(android.provider.MediaStore.Audio.Media.DATA),
+                    null,
+                    null,
+                    null
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val candidate = c.getString(0)
+                        if (!candidate.isNullOrBlank() && File(candidate).exists()) {
+                            filePath = candidate
+                        }
+                    }
+                }
+            }
+            filePath ?: insertedUri.toString()
+        } catch (_: Exception) {
+            runCatching { resolver.delete(insertedUri, null, null) }
+            null
+        }
     }
 }
 
@@ -764,7 +839,7 @@ fun StatusSaverScreen(
                             onClick = {
                                 scope.launch {
                                     val savedOk = withContext(Dispatchers.IO) {
-                                        copyStatusVideoToGallery(context, statusVideo)
+                                        StatusSaveHelper.saveStatusVideoToGallery(context, statusVideo)
                                     }
                                     if (savedOk) {
                                         if (!isSaved) savedIds.add(statusVideo.id)
@@ -809,43 +884,56 @@ private suspend fun scanRealStatusVideos(
     }.sortedByDescending { it.dateAdded }
 }
 
-private fun copyStatusVideoToGallery(context: Context, video: MediaItem): Boolean {
-    return try {
-        val safeTitle = video.cleanTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "Status_${System.currentTimeMillis()}" }
-        val fileName = if (safeTitle.endsWith(".mp4", ignoreCase = true)) safeTitle else "$safeTitle.mp4"
-        val resolver = context.contentResolver
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-            val values = android.content.ContentValues().apply {
-                put(android.provider.MediaStore.Video.Media.DISPLAY_NAME, fileName)
-                put(android.provider.MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(android.provider.MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/HybridStatus")
-                put(android.provider.MediaStore.Video.Media.IS_PENDING, 1)
-            }
-            val uri = resolver.insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return false
-            val copied = resolver.openOutputStream(uri)?.use { out ->
-                if (video.path.startsWith("content://")) {
-                    resolver.openInputStream(android.net.Uri.parse(video.path))?.use { it.copyTo(out) } ?: 0L
-                } else {
-                    val src = File(video.path)
-                    if (!src.exists()) return false
-                    src.inputStream().use { it.copyTo(out) }
+object StatusSaveHelper {
+    fun saveStatusVideoToGallery(context: Context, video: MediaItem): Boolean {
+        return try {
+            val safeTitle = video.cleanTitle
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .take(36)
+                .ifBlank { "Status_${System.currentTimeMillis()}" }
+            val fileName = if (safeTitle.endsWith(".mp4", ignoreCase = true)) safeTitle else "$safeTitle.mp4"
+            val resolver = context.contentResolver
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Video.Media.DISPLAY_NAME, fileName)
+                    put(android.provider.MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                    put(android.provider.MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/HybridStatus")
+                    put(android.provider.MediaStore.Video.Media.IS_PENDING, 1)
                 }
-            } ?: 0L
-            values.clear()
-            values.put(android.provider.MediaStore.Video.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            copied > 0L
-        } else {
-            val destDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "HybridStatus")
-            if (!destDir.exists()) destDir.mkdirs()
-            val outFile = File(destDir, fileName)
-            val src = File(video.path)
-            if (!src.exists()) return false
-            src.inputStream().use { input -> outFile.outputStream().use { input.copyTo(it) } }
-            android.media.MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf("video/mp4"), null)
-            outFile.exists() && outFile.length() > 0L
+                val uri = resolver.insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+                val copied = resolver.openOutputStream(uri)?.use { out ->
+                    if (video.path.startsWith("content://")) {
+                        resolver.openInputStream(android.net.Uri.parse(video.path))?.use { it.copyTo(out) } ?: 0L
+                    } else {
+                        val src = File(video.path)
+                        if (!src.exists()) return false
+                        src.inputStream().use { it.copyTo(out) }
+                    }
+                } ?: 0L
+                values.clear()
+                values.put(android.provider.MediaStore.Video.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                copied > 0L
+            } else {
+                val destDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "HybridStatus")
+                if (!destDir.exists()) destDir.mkdirs()
+                val outFile = File(destDir, fileName)
+                if (!outFile.exists()) {
+                    if (video.path.startsWith("content://")) {
+                        resolver.openInputStream(android.net.Uri.parse(video.path))?.use { input ->
+                            outFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                    } else {
+                        val src = File(video.path)
+                        if (!src.exists()) return false
+                        src.inputStream().use { input -> outFile.outputStream().use { input.copyTo(it) } }
+                    }
+                    android.media.MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf("video/mp4"), null)
+                }
+                outFile.exists() && outFile.length() > 0L
+            }
+        } catch (_: Exception) {
+            false
         }
-    } catch (_: Exception) {
-        false
     }
 }

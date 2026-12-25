@@ -136,7 +136,8 @@ object WifiDirectTransferEngine {
     const val BT_SHARE_SERVICE = "HybridPlayerFileShare"
     val BT_SHARE_UUID: UUID = UUID.fromString("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")
     val BT_RECV_UUID: UUID = UUID.fromString("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6e")
-    val BLE_SHARE_SERVICE_UUID: UUID = UUID.fromString("0000fd82-0000-1000-8000-00805f9b34fb")
+    val BLE_SHARE_SERVICE_UUID: UUID = UUID.fromString("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6f")
+    private const val MAX_HTTP_UPLOAD_BYTES = 2L * 1024L * 1024L * 1024L // 2 GB safety cap
     private const val CHUNK_BUFFER_SIZE = 512 * 1024 // 512KB turbo socket buffer for 4K/8K multi-GB videos
     private val discoveredBtCache = ConcurrentHashMap<String, BluetoothDevice>()
     private val discoveredBleSharePsmCache = ConcurrentHashMap<String, Int>()
@@ -1899,6 +1900,7 @@ object WifiDirectTransferEngine {
         val cleanLeaf = File(rawName.replace('\\', '/')).name
             .replace(Regex("[\\r\\n\\t:*?\"<>|]"), "_")
             .trim()
+            .let { if (it == "." || it == "..") "" else it }
             .ifBlank { "received_file_${System.currentTimeMillis()}" }
         val mime = guessMimeType(cleanLeaf)
 
@@ -3064,6 +3066,7 @@ object WifiDirectTransferEngine {
         onBrowserClientConnected: (clientIp: String, fileName: String) -> Unit = { _, _ -> },
         onBrowserFileUploaded: (File) -> Unit = {}
     ) = withContext(Dispatchers.IO) {
+        val sessionToken = UUID.randomUUID().toString().replace("-", "").take(16)
         acquireHighSpeedWifiLock(context)
         var server: ServerSocket? = null
         try {
@@ -3085,6 +3088,7 @@ object WifiDirectTransferEngine {
                             client = client,
                             senderDeviceName = senderDeviceName,
                             items = itemsProvider(),
+                            sessionToken = sessionToken,
                             onBrowserClientConnected = onBrowserClientConnected,
                             onBrowserFileUploaded = onBrowserFileUploaded
                         )
@@ -3165,6 +3169,7 @@ object WifiDirectTransferEngine {
         client: Socket,
         senderDeviceName: String,
         items: List<MediaItem>,
+        sessionToken: String = "",
         onBrowserClientConnected: (clientIp: String, fileName: String) -> Unit,
         onBrowserFileUploaded: (File) -> Unit
     ) {
@@ -3175,7 +3180,13 @@ object WifiDirectTransferEngine {
             val (requestLine, headers) = parsed
             val parts = requestLine.split(" ")
             val method = parts.getOrNull(0)?.uppercase(Locale.US) ?: "GET"
-            val path = parts.getOrNull(1) ?: "/"
+            val rawTarget = parts.getOrNull(1) ?: "/"
+            val path = rawTarget.substringBefore('?')
+            val queryString = rawTarget.substringAfter('?', "")
+            val requestToken = queryString.split('&')
+                .firstOrNull { it.startsWith("token=") }
+                ?.removePrefix("token=")
+                .orEmpty()
             val rangeHeader = headers["range"]
 
             fun escapeHtml(text: String): String {
@@ -3191,7 +3202,21 @@ object WifiDirectTransferEngine {
 
             // Handle Browser/iPhone/PC Two-Way Upload: POST /upload
             if (method == "POST" && path.startsWith("/upload")) {
+                if (sessionToken.isNotEmpty() && requestToken != sessionToken) {
+                    val body = "{\"ok\":false,\"error\":\"forbidden\"}".toByteArray(Charsets.UTF_8)
+                    out.write("HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
+                    out.write(body)
+                    out.flush()
+                    return
+                }
                 val contentLen = headers["content-length"]?.toLongOrNull() ?: 0L
+                if (contentLen > MAX_HTTP_UPLOAD_BYTES) {
+                    val body = "{\"ok\":false,\"error\":\"payload_too_large\"}".toByteArray(Charsets.UTF_8)
+                    out.write("HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
+                    out.write(body)
+                    out.flush()
+                    return
+                }
                 val cType = headers["content-type"].orEmpty()
                 val boundaryToken = cType.substringAfter("boundary=", "")
                     .substringBefore(';')
@@ -3302,7 +3327,7 @@ object WifiDirectTransferEngine {
                         }
                     }
                     val okJson = "{\"ok\":true,\"uploaded\":$uploadedCount}".toByteArray(Charsets.UTF_8)
-                    val okResp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: ${okJson.size}\r\nConnection: close\r\n\r\n"
+                    val okResp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${okJson.size}\r\nConnection: close\r\n\r\n"
                     out.write(okResp.toByteArray(Charsets.UTF_8))
                     out.write(okJson)
                     out.flush()
@@ -3311,6 +3336,13 @@ object WifiDirectTransferEngine {
             }
 
             if (path.startsWith("/download/")) {
+                if (sessionToken.isNotEmpty() && requestToken != sessionToken) {
+                    val body = "Forbidden".toByteArray(Charsets.UTF_8)
+                    out.write("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.UTF_8))
+                    out.write(body)
+                    out.flush()
+                    return
+                }
                 val idx = path.removePrefix("/download/").substringBefore('?').toIntOrNull() ?: -1
                 val media = items.getOrNull(idx)
                 if (media != null) {
@@ -3339,11 +3371,22 @@ object WifiDirectTransferEngine {
                         var isPartial = false
                         if (rangeHeader != null && rangeHeader.startsWith("bytes=") && totalLen > 0L) {
                             val spec = rangeHeader.removePrefix("bytes=").substringBefore(",").trim()
-                            val startParsed = spec.substringBefore("-").trim().toLongOrNull() ?: 0L
-                            val endParsed = spec.substringAfter("-", "").trim().toLongOrNull() ?: (totalLen - 1L)
-                            rangeStart = startParsed.coerceIn(0L, (totalLen - 1L).coerceAtLeast(0L))
-                            rangeEnd = endParsed.coerceIn(rangeStart, (totalLen - 1L).coerceAtLeast(rangeStart))
-                            isPartial = true
+                            val startRaw = spec.substringBefore("-").trim()
+                            val endRaw = spec.substringAfter("-", "").trim()
+                            if (startRaw.isEmpty() && endRaw.isNotEmpty()) {
+                                val suffixLen = endRaw.toLongOrNull() ?: 0L
+                                if (suffixLen > 0L) {
+                                    rangeStart = (totalLen - suffixLen).coerceAtLeast(0L)
+                                    rangeEnd = totalLen - 1L
+                                    isPartial = true
+                                }
+                            } else {
+                                val startParsed = startRaw.toLongOrNull() ?: 0L
+                                val endParsed = endRaw.toLongOrNull() ?: (totalLen - 1L)
+                                rangeStart = startParsed.coerceIn(0L, (totalLen - 1L).coerceAtLeast(0L))
+                                rangeEnd = endParsed.coerceIn(rangeStart, (totalLen - 1L).coerceAtLeast(rangeStart))
+                                isPartial = true
+                            }
                         }
 
                         val respHeaders = buildString {
@@ -3359,7 +3402,6 @@ object WifiDirectTransferEngine {
                             append("Content-Type: $mime\r\n")
                             append("Accept-Ranges: bytes\r\n")
                             append("Content-Disposition: attachment; filename=\"$safeName\"\r\n")
-                            append("Access-Control-Allow-Origin: *\r\n")
                             append("Connection: close\r\n\r\n")
                         }
                         out.write(respHeaders.toByteArray(Charsets.UTF_8))
@@ -3441,12 +3483,14 @@ object WifiDirectTransferEngine {
                         append("<div class='card'><div>")
                         append("<div class='title'>${escapeHtml(item.cleanTitle)}</div>")
                         append("<div class='meta'>$badge • ${item.formattedSize} • ${item.formattedDuration}</div>")
-                        append("</div><a class='btn' href='/download/$index'>⬇ Download</a></div>")
+                        val tokenSuffix = if (sessionToken.isNotEmpty()) "?token=$sessionToken" else ""
+                        append("</div><a class='btn' href='/download/$index$tokenSuffix'>⬇ Download</a></div>")
                     }
                 }
+                val uploadPath = if (sessionToken.isNotEmpty()) "/upload?token=$sessionToken" else "/upload"
                 append("<script>")
                 append("function downloadAll(){const links=document.querySelectorAll('a.btn');links.forEach((a,i)=>{setTimeout(()=>{const f=document.createElement('a');f.href=a.href;f.download='';document.body.appendChild(f);f.click();f.remove();},i*450);});}")
-                append("function uploadFiles(e){e.preventDefault();const inp=document.getElementById('upInput');const st=document.getElementById('upStatus');if(!inp.files.length){st.innerText='Select 1 or more files first.';return false;}const fd=new FormData();for(const f of inp.files){fd.append('file',f);}const xhr=new XMLHttpRequest();xhr.open('POST','/upload',true);xhr.upload.onprogress=function(ev){if(ev.lengthComputable){st.innerText='Uploading '+Math.round((ev.loaded/ev.total)*100)+'%...';}};xhr.onload=function(){st.innerText=xhr.status===200?'✅ Sent to Downloads/HybridShare!':'Upload failed ('+xhr.status+')';inp.value='';};xhr.onerror=function(){st.innerText='Upload error';};xhr.send(fd);return false;}")
+                append("function uploadFiles(e){e.preventDefault();const inp=document.getElementById('upInput');const st=document.getElementById('upStatus');if(!inp.files.length){st.innerText='Select 1 or more files first.';return false;}const fd=new FormData();for(const f of inp.files){fd.append('file',f);}const xhr=new XMLHttpRequest();xhr.open('POST','$uploadPath',true);xhr.upload.onprogress=function(ev){if(ev.lengthComputable){st.innerText='Uploading '+Math.round((ev.loaded/ev.total)*100)+'%...';}};xhr.onload=function(){st.innerText=xhr.status===200?'✅ Sent to Downloads/HybridShare!':'Upload failed ('+xhr.status+')';inp.value='';};xhr.onerror=function(){st.innerText='Upload error';};xhr.send(fd);return false;}")
                 append("</script></body></html>")
             }
             val bodyBytes = html.toByteArray(Charsets.UTF_8)
@@ -3484,15 +3528,14 @@ object WifiDirectTransferEngine {
                 object : WifiManager.LocalOnlyHotspotCallback() {
                     override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation?) {
                         shareHotspotReservation = reservation
-                        val config = reservation?.softApConfiguration
                         val ssid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            config?.ssid.orEmpty()
+                            reservation?.softApConfiguration?.ssid.orEmpty()
                         } else {
                             @Suppress("DEPRECATION")
                             reservation?.wifiConfiguration?.SSID.orEmpty().trim('"')
                         }
                         val pass = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            config?.passphrase.orEmpty()
+                            reservation?.softApConfiguration?.passphrase.orEmpty()
                         } else {
                             @Suppress("DEPRECATION")
                             reservation?.wifiConfiguration?.preSharedKey.orEmpty().trim('"')
@@ -3537,7 +3580,9 @@ object WifiDirectTransferEngine {
     }
 
     fun stopShareLocalHotspot() {
-        runCatching { shareHotspotReservation?.close() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { shareHotspotReservation?.close() }
+        }
         shareHotspotReservation = null
         _isShareHotspotActive.value = false
         _shareHotspotSsid.value = ""

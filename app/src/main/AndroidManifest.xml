@@ -71,8 +71,8 @@
         android:resizeableActivity="true"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:usesCleartextTraffic="true"
-        android:theme="@style/Theme.MyApplication">
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:theme="@style/Theme.HybridPlayer">
 
         <!-- Single Unified Compose MainActivity with Full Multi-Window, Split-Screen, Freeform & PiP Support -->
         <activity
@@ -84,7 +84,7 @@
             android:resizeableActivity="true"
             android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.MyApplication">
+            android:theme="@style/Theme.HybridPlayer">
             <layout
                 android:defaultHeight="680dp"
                 android:defaultWidth="420dp"
@@ -114,23 +114,7 @@
         <receiver
             android:name="com.example.helpers.MediaNotificationReceiver"
             android:enabled="true"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MEDIA_BUTTON" />
-                <action android:name="com.example.action.MEDIA_SHUFFLE" />
-                <action android:name="com.example.action.MEDIA_PREV" />
-                <action android:name="com.example.action.MEDIA_REWIND_10S" />
-                <action android:name="com.example.action.MEDIA_PLAY_PAUSE" />
-                <action android:name="com.example.action.MEDIA_PLAY" />
-                <action android:name="com.example.action.MEDIA_PAUSE" />
-                <action android:name="com.example.action.MEDIA_FFWD_10S" />
-                <action android:name="com.example.action.MEDIA_NEXT" />
-                <action android:name="com.example.action.MEDIA_REPEAT" />
-                <action android:name="com.example.action.MEDIA_FAVORITE" />
-                <action android:name="com.example.action.MEDIA_SPEED" />
-                <action android:name="com.example.action.MEDIA_STOP" />
-            </intent-filter>
-        </receiver>
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -228,7 +228,7 @@ object DeepMediaScanner {
 
     /**
      * Ultra-fast (<0.05ms) 6x6 pixel grid check to detect pure black or flat fade-in intro frames
-     * (common on 8K/4K/WebM YouTube & SnapTube downloads at t=0s).
+     * (common on 8K/4K/WebM online video downloads at t=0s).
      */
     private fun isLikelyBlackOrSolidFrame(bmp: Bitmap?): Boolean {
         if (bmp == null || bmp.isRecycled || bmp.width <= 4 || bmp.height <= 4) return true
@@ -1990,18 +1990,20 @@ object DeepMediaScanner {
     private fun saveSnapshot(context: Context, isVideo: Boolean, items: List<MediaItem>) {
         val realOnly = items.filterNot { it.path.startsWith("http", ignoreCase = true) }
         val serialized = realOnly.take(250).joinToString("\n") { item ->
+            val sanitize = { s: String -> s.replace("|", " ").replace("\r", " ").replace("\n", " ") }
+            val sanitizeTight = { s: String -> s.replace("|", "").replace("\r", "").replace("\n", "") }
             listOf(
-                item.id.replace("|", ""),
-                item.title.replace("|", " "),
-                item.artist.replace("|", " "),
+                sanitizeTight(item.id),
+                sanitize(item.title),
+                sanitize(item.artist),
                 item.duration.toString(),
                 item.size.toString(),
-                item.path.replace("|", ""),
-                item.folderName.replace("|", " "),
-                item.albumName.replace("|", " "),
-                item.resolution.replace("|", ""),
+                sanitizeTight(item.path),
+                sanitize(item.folderName),
+                sanitize(item.albumName),
+                sanitizeTight(item.resolution),
                 item.isPartialDownload.toString(),
-                item.format.replace("|", ""),
+                sanitizeTight(item.format),
                 item.dateAdded.toString()
             ).joinToString("|")
         }

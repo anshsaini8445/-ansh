@@ -23,6 +23,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import com.example.data.model.MediaItem
+import com.example.data.model.RecycledMediaItem
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -119,6 +120,8 @@ object VaultCryptoStorageEngine {
     private const val VAULT_DIR_NAME = ".hybrid_vault"
     private const val INTRUDERS_DIR_NAME = ".vault_intruders"
     private const val MANIFEST_FILE_NAME = "vault_manifest_v2.json"
+    private const val VAULT_TRASH_FILE_NAME = "vault_trash_v2.json"
+    private const val VAULT_TRASH_TTL_MS = 30L * 24L * 60L * 60L * 1000L
     private const val CUSTOM_FOLDERS_FILE_NAME = "vault_folders_v2.json"
     private const val KEYSTORE_ALIAS = "HybridPlayerPrivateVaultMasterKeyV2"
     private const val PREFS_VAULT_META = "HYBRID_VAULT_PRIVATE_META_V2"
@@ -365,7 +368,15 @@ object VaultCryptoStorageEngine {
     }
 
     fun decryptFileToStream(context: Context, encryptedFile: File, outputStream: java.io.OutputStream): Boolean {
-        if (!encryptedFile.exists()) return false
+        if (!encryptedFile.exists() || encryptedFile.length() < HEADER_SIZE) return false
+        val header = ByteArray(MAGIC_HEADER.size)
+        val magicOk = runCatching {
+            RandomAccessFile(encryptedFile, "r").use { raf ->
+                raf.readFully(header)
+                header.contentEquals(MAGIC_HEADER)
+            }
+        }.getOrDefault(false)
+        if (!magicOk) return false
         val total = getEncryptedPayloadSize(encryptedFile)
         val chunk = ByteArray(128 * 1024)
         var offset = 0L
@@ -377,7 +388,64 @@ object VaultCryptoStorageEngine {
             offset += got
         }
         outputStream.flush()
-        return offset > 0L || total == 0L
+        return offset == total
+    }
+
+    /**
+     * Memory-safe streaming InputStream over an encrypted `.hvp` vault payload so
+     * BitmapFactory and decoders can inspect bounds and downsample directly without
+     * allocating the full decrypted file into a ByteArray.
+     */
+    fun openDecryptedInputStream(context: Context, encryptedFile: File): InputStream {
+        val appCtx = context.applicationContext
+        val totalSize = getEncryptedPayloadSize(encryptedFile)
+        return object : InputStream() {
+            private var position = 0L
+            private val chunkBuf = ByteArray(64 * 1024)
+            private var bufPos = 0
+            private var bufLimit = 0
+
+            private fun fillBuffer(): Boolean {
+                if (position >= totalSize) return false
+                val req = minOf(chunkBuf.size.toLong(), totalSize - position).toInt()
+                if (req <= 0) return false
+                val read = readDecryptedRange(appCtx, encryptedFile, position, chunkBuf, 0, req)
+                if (read <= 0) return false
+                position += read
+                bufPos = 0
+                bufLimit = read
+                return true
+            }
+
+            override fun read(): Int {
+                if (bufPos >= bufLimit && !fillBuffer()) return -1
+                return chunkBuf[bufPos++].toInt() and 0xFF
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (len <= 0) return 0
+                if (bufPos >= bufLimit && !fillBuffer()) return -1
+                val avail = bufLimit - bufPos
+                val toCopy = minOf(len, avail)
+                System.arraycopy(chunkBuf, bufPos, b, off, toCopy)
+                bufPos += toCopy
+                return toCopy
+            }
+
+            override fun skip(n: Long): Long {
+                if (n <= 0L) return 0L
+                val bufferedLeft = (bufLimit - bufPos).toLong()
+                if (n <= bufferedLeft) {
+                    bufPos += n.toInt()
+                    return n
+                }
+                bufPos = 0
+                bufLimit = 0
+                val skippedFromFile = minOf(n - bufferedLeft, (totalSize - position).coerceAtLeast(0L))
+                position += skippedFromFile
+                return bufferedLeft + skippedFromFile
+            }
+        }
     }
 
     // ========================================================================
@@ -445,6 +513,73 @@ object VaultCryptoStorageEngine {
             file.writeText(arr.toString())
             cachedManifest = entries.toList()
         }
+    }
+
+    private fun entryToJson(e: VaultManifestEntry): JSONObject = JSONObject().apply {
+        put("id", e.id)
+        put("title", e.title)
+        put("artist", e.artist)
+        put("duration", e.duration)
+        put("size", e.size)
+        put("originalPath", e.originalPath)
+        put("originalFolderName", e.originalFolderName)
+        put("vaultFolder", e.vaultFolder)
+        put("encryptedFileName", e.encryptedFileName)
+        put("mediaKind", e.mediaKind.id)
+        put("mimeType", e.mimeType)
+        put("resolution", e.resolution)
+        put("format", e.format)
+        put("dateAdded", e.dateAdded)
+        put("isDecoyVisible", e.isDecoyVisible)
+    }
+
+    private data class VaultTrashRecord(
+        val entry: VaultManifestEntry,
+        val deletedAt: Long
+    )
+
+    private fun getTrashRecordsLocked(context: Context): List<VaultTrashRecord> {
+        val trashFile = File(getVaultDir(context), VAULT_TRASH_FILE_NAME)
+        if (!trashFile.exists()) return emptyList()
+        val raw = runCatching { trashFile.readText() }.getOrNull() ?: return emptyList()
+        val now = System.currentTimeMillis()
+        val active = mutableListOf<VaultTrashRecord>()
+        val expired = mutableListOf<VaultTrashRecord>()
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val deletedAt = obj.optLong("deletedAt", now)
+                val entryJson = obj.optJSONObject("entry") ?: continue
+                val parsed = parseManifestJson("[$entryJson]").firstOrNull() ?: continue
+                val rec = VaultTrashRecord(entry = parsed, deletedAt = deletedAt)
+                if (now - deletedAt <= VAULT_TRASH_TTL_MS) {
+                    active.add(rec)
+                } else {
+                    expired.add(rec)
+                }
+            }
+        }
+        if (expired.isNotEmpty()) {
+            val vaultDir = getVaultDir(context)
+            expired.forEach { rec ->
+                runCatching { File(vaultDir, rec.entry.encryptedFileName).delete() }
+                runCatching { PermanentDeleteHelper.markItemsPermanentlyDeleted(context, listOf(rec.entry.toMediaItem())) }
+            }
+            saveTrashRecordsLocked(context, active)
+        }
+        return active
+    }
+
+    private fun saveTrashRecordsLocked(context: Context, records: List<VaultTrashRecord>) {
+        val arr = JSONArray()
+        records.forEach { rec ->
+            arr.put(JSONObject().apply {
+                put("deletedAt", rec.deletedAt)
+                put("entry", entryToJson(rec.entry))
+            })
+        }
+        File(getVaultDir(context), VAULT_TRASH_FILE_NAME).writeText(arr.toString())
     }
 
     private fun parseManifestJson(raw: String?): List<VaultManifestEntry> {
@@ -663,7 +798,8 @@ object VaultCryptoStorageEngine {
     }
 
     /**
-     * Decrypts [ids] back out to public storage (original path or MediaStore) and removes from Vault.
+     * Decrypts [ids] back out to public storage (original path or MediaStore) and removes ONLY
+     * successfully restored entries from the Vault manifest.
      */
     fun unlockEntriesFromVault(context: Context, ids: List<String>): Int {
         val idSet = ids.toSet()
@@ -672,7 +808,7 @@ object VaultCryptoStorageEngine {
         if (targets.isEmpty()) return 0
 
         val vaultDir = getVaultDir(context)
-        var restoredCount = 0
+        val restoredIds = mutableSetOf<String>()
         for (entry in targets) {
             val encFile = File(vaultDir, entry.encryptedFileName)
             val restoredOk = if (encFile.exists()) {
@@ -683,54 +819,90 @@ object VaultCryptoStorageEngine {
             if (restoredOk) {
                 runCatching { encFile.delete() }
                 clearPrivateProgress(context, entry.id)
-                restoredCount++
+                restoredIds.add(entry.id)
             }
         }
-        saveManifestEntries(context, entries.filterNot { it.id in idSet })
-        com.example.data.scanner.DeepMediaScanner.invalidateMemoryCache()
-        return restoredCount
+        if (restoredIds.isNotEmpty()) {
+            saveManifestEntries(context, entries.filterNot { it.id in restoredIds })
+            com.example.data.scanner.DeepMediaScanner.invalidateMemoryCache()
+        }
+        return restoredIds.size
     }
 
     /**
-     * Moves Vault items into the 30-day Recycle Bin (by restoring decrypted temp/public representation
-     * OR keeping a recoverable encrypted copy in Recycle Bin? Better: keep encrypted or restore to RecycleBin?
-     * Even cleaner & safer: move encrypted payload into `.hybrid_trash/` or restore path to RecycleBin?
-     * Wait: If user clicks "Restore" from RecycleBin, the item should go back to Library or Vault!
-     * Let's copy decrypted file into public/app-private trash path for RecycleBin so both Play and Restore work cleanly!)
+     * Moves Vault items into the PIN-protected 30-day Encrypted Vault Recycle Bin.
+     * Keeps every `.hvp` payload AES-256 encrypted inside `filesDir/.hybrid_vault/`
+     * so confidential files NEVER decrypt to plaintext or leak into unauthenticated Recycle Bin.
      */
     fun moveVaultEntriesToRecycleBin(context: Context, ids: List<String>): Int {
         val idSet = ids.toSet()
-        val entries = getManifestEntries(context)
-        val targets = entries.filter { it.id in idSet }
-        if (targets.isEmpty()) return 0
+        synchronized(lock) {
+            val entries = getManifestEntries(context)
+            val targets = entries.filter { it.id in idSet }
+            if (targets.isEmpty()) return 0
 
-        val trashDir = File(context.filesDir, ".hybrid_recycle_payloads").apply { if (!exists()) mkdirs() }
-        val vaultDir = getVaultDir(context)
-        val toRecycle = mutableListOf<MediaItem>()
-
-        for (entry in targets) {
-            val encFile = File(vaultDir, entry.encryptedFileName)
-            val ext = entry.format.lowercase().ifBlank { "bin" }
-            val safeTitle = entry.title.replace(Regex("[^a-zA-Z0-9._ -]"), "_").take(40)
-            val trashFile = File(trashDir, "${entry.id}_$safeTitle.$ext")
-            val exported = if (encFile.exists()) {
-                runCatching {
-                    FileOutputStream(trashFile).use { fos -> decryptFileToStream(context, encFile, fos) }
-                }.getOrDefault(false)
-            } else {
-                false
+            val now = System.currentTimeMillis()
+            val currentTrash = getTrashRecordsLocked(context).toMutableList()
+            for (entry in targets) {
+                if (currentTrash.none { it.entry.id == entry.id }) {
+                    currentTrash.add(0, VaultTrashRecord(entry = entry, deletedAt = now))
+                }
+                clearPrivateProgress(context, entry.id)
             }
-            val itemForBin = entry.toMediaItem().copy(
-                path = if (exported && trashFile.exists()) trashFile.absolutePath else entry.originalPath,
-                isPrivate = false
-            )
-            toRecycle.add(itemForBin)
-            runCatching { encFile.delete() }
-            clearPrivateProgress(context, entry.id)
+            saveTrashRecordsLocked(context, currentTrash)
+            saveManifestEntries(context, entries.filterNot { it.id in idSet })
+            return targets.size
         }
-        PermanentDeleteHelper.moveBatchToRecycleBin(context, toRecycle)
-        saveManifestEntries(context, entries.filterNot { it.id in idSet })
-        return targets.size
+    }
+
+    fun getVaultTrashItems(context: Context): List<RecycledMediaItem> {
+        synchronized(lock) {
+            return getTrashRecordsLocked(context).map { rec ->
+                RecycledMediaItem(mediaItem = rec.entry.toMediaItem(), deletedAt = rec.deletedAt)
+            }
+        }
+    }
+
+    fun restoreVaultTrashEntries(context: Context, ids: List<String>): Int {
+        val idSet = ids.toSet()
+        if (idSet.isEmpty()) return 0
+        synchronized(lock) {
+            val trash = getTrashRecordsLocked(context)
+            val toRestore = trash.filter { it.entry.id in idSet }
+            if (toRestore.isEmpty()) return 0
+            val currentManifest = getManifestEntries(context).toMutableList()
+            toRestore.forEach { rec ->
+                if (currentManifest.none { it.id == rec.entry.id }) {
+                    currentManifest.add(0, rec.entry)
+                }
+            }
+            saveManifestEntries(context, currentManifest)
+            saveTrashRecordsLocked(context, trash.filterNot { it.entry.id in idSet })
+            return toRestore.size
+        }
+    }
+
+    fun deleteVaultTrashEntriesPermanently(context: Context, ids: List<String>): Int {
+        val idSet = ids.toSet()
+        if (idSet.isEmpty()) return 0
+        synchronized(lock) {
+            val trash = getTrashRecordsLocked(context)
+            val targets = trash.filter { it.entry.id in idSet }
+            if (targets.isEmpty()) return 0
+            val vaultDir = getVaultDir(context)
+            for (rec in targets) {
+                val encFile = File(vaultDir, rec.entry.encryptedFileName)
+                if (encFile.exists()) {
+                    runCatching { encFile.delete() }
+                }
+                clearPrivateProgress(context, rec.entry.id)
+                runCatching {
+                    PermanentDeleteHelper.markItemsPermanentlyDeleted(context, listOf(rec.entry.toMediaItem()))
+                }
+            }
+            saveTrashRecordsLocked(context, trash.filterNot { it.entry.id in idSet })
+            return targets.size
+        }
     }
 
     /**

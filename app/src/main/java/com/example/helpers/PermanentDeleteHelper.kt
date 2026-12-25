@@ -67,7 +67,7 @@ object PermanentDeleteHelper {
 
     fun moveToRecycleBin(context: Context, item: MediaItem) {
         hideItemsImmediatelyInMemory(listOf(item))
-        val current = getRecycledItems(context).toMutableList()
+        val current = getRecycledItems(context, includePrivate = true).toMutableList()
         if (current.none { it.mediaItem.id == item.id }) {
             current.add(0, RecycledMediaItem(mediaItem = item, deletedAt = System.currentTimeMillis()))
             saveRecycledItems(context, current)
@@ -77,7 +77,7 @@ object PermanentDeleteHelper {
 
     fun moveBatchToRecycleBin(context: Context, items: List<MediaItem>) {
         hideItemsImmediatelyInMemory(items)
-        val current = getRecycledItems(context).toMutableList()
+        val current = getRecycledItems(context, includePrivate = true).toMutableList()
         val now = System.currentTimeMillis()
         items.forEach { item ->
             if (current.none { it.mediaItem.id == item.id }) {
@@ -89,7 +89,7 @@ object PermanentDeleteHelper {
     }
 
     fun restoreFromRecycleBin(context: Context, mediaId: String) {
-        val current = getRecycledItems(context)
+        val current = getRecycledItems(context, includePrivate = true)
         val restored = current.filter { it.mediaItem.id == mediaId }.map { it.mediaItem }
         unhideItemsInMemory(restored)
         if (restored.isEmpty()) {
@@ -100,9 +100,11 @@ object PermanentDeleteHelper {
     }
 
     fun restoreAll(context: Context) {
-        val current = getRecycledItems(context).map { it.mediaItem }
-        unhideItemsInMemory(current)
-        saveRecycledItems(context, emptyList())
+        val all = getRecycledItems(context, includePrivate = true)
+        val publicItems = all.filterNot { it.mediaItem.isPrivate }.map { it.mediaItem }
+        val preservedPrivate = all.filter { it.mediaItem.isPrivate }
+        unhideItemsInMemory(publicItems)
+        saveRecycledItems(context, preservedPrivate)
         com.example.data.scanner.DeepMediaScanner.invalidateMemoryCache()
     }
 
@@ -176,7 +178,7 @@ object PermanentDeleteHelper {
         if (items.isEmpty()) return
         hideItemsImmediatelyInMemory(items)
         val targetIdSet = items.map { it.id }.toSet()
-        val current = getRecycledItems(context).filterNot { it.mediaItem.id in targetIdSet }
+        val current = getRecycledItems(context, includePrivate = true).filterNot { it.mediaItem.id in targetIdSet }
         saveRecycledItems(context, current)
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -259,18 +261,20 @@ object PermanentDeleteHelper {
      * Retains any items that require Android 11+ system delete confirmation and returns them.
      */
     fun emptyRecycleBinPermanently(context: Context): List<MediaItem> {
-        val current = getRecycledItems(context)
+        val current = getRecycledItems(context, includePrivate = true)
         val remaining = mutableListOf<RecycledMediaItem>()
         current.forEach { recycled ->
-            if (!deletePermanently(context, recycled.mediaItem)) {
+            if (recycled.mediaItem.isPrivate) {
+                remaining.add(recycled)
+            } else if (!deletePermanently(context, recycled.mediaItem)) {
                 remaining.add(recycled)
             }
         }
         saveRecycledItems(context, remaining)
-        return remaining.map { it.mediaItem }
+        return remaining.filterNot { it.mediaItem.isPrivate }.map { it.mediaItem }
     }
 
-    fun getRecycledItems(context: Context): List<RecycledMediaItem> {
+    fun getRecycledItems(context: Context, includePrivate: Boolean = false): List<RecycledMediaItem> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val raw = prefs.getString(KEY_RECYCLED_ITEMS, null) ?: return emptyList()
         val now = System.currentTimeMillis()
@@ -280,7 +284,8 @@ object PermanentDeleteHelper {
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
                 val deletedAt = obj.optLong("deletedAt", now)
-                if (now - deletedAt <= THIRTY_DAYS_MS) {
+                val isPrivateItem = obj.optBoolean("isPrivate", false)
+                if (now - deletedAt <= THIRTY_DAYS_MS && (includePrivate || !isPrivateItem)) {
                     val item = MediaItem(
                         id = obj.getString("id"),
                         title = obj.getString("title"),
@@ -290,6 +295,7 @@ object PermanentDeleteHelper {
                         path = obj.getString("path"),
                         isVideo = obj.optBoolean("isVideo", true),
                         folderName = obj.optString("folderName", "Internal Storage"),
+                        isPrivate = isPrivateItem,
                         coverUrl = obj.optString("coverUrl", "").takeIf { it.isNotEmpty() },
                         resolution = obj.optString("resolution", "4k"),
                         format = obj.optString("format", "MP4"),
@@ -351,6 +357,7 @@ object PermanentDeleteHelper {
                 put("path", item.path)
                 put("isVideo", item.isVideo)
                 put("folderName", item.folderName)
+                put("isPrivate", item.isPrivate)
                 put("coverUrl", item.coverUrl ?: "")
                 put("resolution", item.resolution)
                 put("format", item.format)
